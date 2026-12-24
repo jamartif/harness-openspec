@@ -61,6 +61,8 @@ export function makeConfig(overrides: Partial<ProjectConfig> = {}): ProjectConfi
     setup: [],
     checks: [],
     checkTimeoutSecs: 1800,
+    documents: [],
+    documentExclusions: [],
     ...overrides,
   };
 }

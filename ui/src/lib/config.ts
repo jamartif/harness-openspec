@@ -10,6 +10,8 @@ export type ConfigFormState = {
   setup: string[];
   checks: Check[];
   timeoutMinutes: string;
+  documents: string[];
+  documentExclusions: string[];
   models: Models;
 };
 
@@ -51,6 +53,12 @@ export function formFromProject(source: Project): ConfigFormState {
     setup: [...source.config.setup],
     checks: cloneChecks(source.config.checks),
     timeoutMinutes: minutesFromSeconds(source.config.checkTimeoutSecs),
+    documents: Array.isArray(source.config.documents)
+      ? [...source.config.documents]
+      : [],
+    documentExclusions: Array.isArray(source.config.documentExclusions)
+      ? [...source.config.documentExclusions]
+      : [],
     models: cloneModels(source.models),
   };
 }
@@ -67,6 +75,14 @@ function parseChoice(value: unknown): ModelChoice | null {
   if (!isExecCli(value.cli)) return null;
   if (typeof value.model !== 'string') return null;
   return { cli: value.cli, model: value.model };
+}
+
+function parseStringList(value: unknown): string[] | null {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    return null;
+  }
+  return [...value];
 }
 
 export function parseForm(value: unknown): ConfigFormState | null {
@@ -91,6 +107,10 @@ export function parseForm(value: unknown): ConfigFormState | null {
   ) {
     return null;
   }
+  const documents = parseStringList(value.documents);
+  if (!documents) return null;
+  const documentExclusions = parseStringList(value.documentExclusions);
+  if (!documentExclusions) return null;
   if (!isRecord(value.models)) return null;
   const drafter = parseChoice(value.models.drafter);
   const reviewer = parseChoice(value.models.reviewer);
@@ -105,6 +125,8 @@ export function parseForm(value: unknown): ConfigFormState | null {
       return { name: check.name, command: check.command };
     }),
     timeoutMinutes: value.timeoutMinutes,
+    documents,
+    documentExclusions,
     models: { drafter, reviewer, implementer },
   };
 }
@@ -136,6 +158,8 @@ export function formSignature(form: ConfigFormState): string {
       command: check.command,
     })),
     checkTimeoutSecs: secondsFromMinutes(form.timeoutMinutes),
+    documents: form.documents,
+    documentExclusions: form.documentExclusions,
     models: {
       drafter: {
         cli: form.models.drafter.cli,
@@ -163,6 +187,12 @@ export function projectSignature(source: Project): string {
       command: check.command,
     })),
     checkTimeoutSecs: source.config.checkTimeoutSecs,
+    documents: Array.isArray(source.config.documents)
+      ? source.config.documents
+      : [],
+    documentExclusions: Array.isArray(source.config.documentExclusions)
+      ? source.config.documentExclusions
+      : [],
     models: {
       drafter: {
         cli: source.models.drafter.cli,

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addProject,
   approvalView,
+  checkDocuments,
   decideRun,
   discardRun,
   getRun,
@@ -81,6 +82,23 @@ describe('comandos de la API', () => {
 
     await expect(suggestCommands('p1')).resolves.toEqual(suggestion);
     expect(invokeMock).toHaveBeenCalledWith('suggest_commands', { id: 'p1' });
+  });
+
+  it('comprueba los documentos con carpetas y exclusiones', async () => {
+    const report = {
+      files: 2,
+      unreadable: [{ path: 'a.pdf', reason: 'scanned' as const }],
+      unmatchedExclusions: ['privado'],
+    };
+    invokeMock.mockResolvedValueOnce(report);
+
+    await expect(
+      checkDocuments(['/tmp/docs'], ['privado']),
+    ).resolves.toEqual(report);
+    expect(invokeMock).toHaveBeenCalledWith('check_documents', {
+      documents: ['/tmp/docs'],
+      exclusions: ['privado'],
+    });
   });
 
   it('actualiza el proyecto completo', async () => {

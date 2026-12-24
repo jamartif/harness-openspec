@@ -62,6 +62,29 @@ export type ProjectConfig = {
   setup: string[];
   checks: Check[];
   checkTimeoutSecs: number;
+  documents: string[];
+  documentExclusions: string[];
+};
+
+export type UnreadableReason =
+  | 'missingFolder'
+  | 'denied'
+  | 'scanned'
+  | 'locked'
+  | 'damaged'
+  | 'tooBig'
+  | 'timeout'
+  | 'limit';
+
+export type UnreadableDocument = {
+  path: string;
+  reason: UnreadableReason;
+};
+
+export type DocumentsReport = {
+  files: number;
+  unreadable: UnreadableDocument[];
+  unmatchedExclusions: string[];
 };
 
 export type Project = {
@@ -158,6 +181,8 @@ export type Change = {
   diagnosis?: Diagnosis | null;
   noReproductionReason?: string | null;
   overview?: Overview | null;
+  sources?: { id: string; use: string }[];
+  conflicts?: string[];
 };
 
 export type ResultSummary = {
@@ -194,6 +219,22 @@ export type Help = {
   resumePhase: Phase;
 };
 
+export type KnowledgeFragment = {
+  id: string;
+  path: string;
+  section: string | null;
+  page: number | null;
+  text: string;
+};
+
+export type Knowledge = {
+  feedback: string | null;
+  files: number;
+  unreadable: UnreadableDocument[];
+  queries: string[];
+  fragments: KnowledgeFragment[];
+};
+
 export type Run = {
   id: string;
   createdAt: string;
@@ -214,6 +255,7 @@ export type Run = {
   diffFixed: boolean;
   result: ResultSummary | null;
   reproduction?: Reproduction | null;
+  knowledge?: Knowledge | null;
   calls: CallRecord[];
   help: Help | null;
 };
@@ -385,6 +427,13 @@ export async function projectBranches(id: string): Promise<ProjectBranches> {
 
 export async function suggestCommands(id: string): Promise<CommandSuggestion> {
   return call<CommandSuggestion>('suggest_commands', { id });
+}
+
+export async function checkDocuments(
+  documents: string[],
+  exclusions: string[],
+): Promise<DocumentsReport> {
+  return call<DocumentsReport>('check_documents', { documents, exclusions });
 }
 
 export async function updateProject(project: Project): Promise<Project> {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Document, Run } from './api';
   import Markdown from './Markdown.svelte';
+  import { unreadableReasonText } from './knowledge';
 
   type Props = {
     run: Run;
@@ -27,6 +28,49 @@
   });
   const tasks = $derived(change?.tasks ?? []);
   const questions = $derived(change?.openQuestions ?? []);
+  const knowledge = $derived(run.knowledge ?? null);
+  const conflicts = $derived(
+    Array.isArray(change?.conflicts) ? change.conflicts : [],
+  );
+  const unreadable = $derived(
+    Array.isArray(knowledge?.unreadable) ? knowledge.unreadable : [],
+  );
+  const knowledgeSources = $derived.by(() => {
+    const sources = Array.isArray(change?.sources) ? change.sources : [];
+    const fragments = Array.isArray(knowledge?.fragments)
+      ? knowledge.fragments
+      : [];
+    const result: Array<{
+      id: string;
+      use: string;
+      fragment: (typeof fragments)[number];
+    }> = [];
+    for (const source of sources) {
+      if (!source || typeof source.id !== 'string') continue;
+      const fragment = fragments.find((item) => item.id === source.id);
+      if (!fragment) continue;
+      result.push({
+        id: source.id,
+        use: typeof source.use === 'string' ? source.use : '',
+        fragment,
+      });
+    }
+    return result;
+  });
+  const knowledgeNoneText = $derived.by(() => {
+    const files =
+      typeof knowledge?.files === 'number' ? knowledge.files : 0;
+    if (files === 0) return 'No se ha podido leer ningún documento.';
+    if (files === 1) {
+      return 'Se ha consultado 1 documento y no afecta a esta petición.';
+    }
+    return `Se han consultado ${files} documentos y ninguno afecta a esta petición.`;
+  });
+  const unreadableText = $derived(
+    unreadable.length === 1
+      ? '1 documento no se ha podido leer'
+      : `${unreadable.length} documentos no se han podido leer`,
+  );
   const proposalDocument = $derived(
     documents.find((document) => document.path === 'proposal.md') ?? null,
   );
@@ -124,6 +168,65 @@
     <p class="muted">La propuesta no tiene datos guardados.</p>
   {/if}
 
+  {#if knowledge}
+    {#if conflicts.length > 0}
+      <section class="assumptions" aria-label="Los documentos no coinciden">
+        <h2>Los documentos no coinciden</h2>
+        {#each conflicts as conflict, index (index)}
+          <div class="assumption">
+            <Markdown source={conflict} />
+          </div>
+        {/each}
+      </section>
+    {/if}
+
+    {#if knowledgeSources.length > 0}
+      <section
+        class="summary-block knowledge-sources"
+        aria-label="En qué documentos se apoya"
+      >
+        <h2>En qué documentos se apoya</h2>
+        <ul class="source-list">
+          {#each knowledgeSources as source, index (index)}
+            <li class="source-item">
+              <p class="source-citation">
+                <span class="source-path">{source.fragment.path}</span>
+                {#if source.fragment.section}
+                  <span class="source-separator"> &gt; </span>
+                  <span class="source-section">{source.fragment.section}</span>
+                {/if}
+                {#if typeof source.fragment.page === 'number'}
+                  <span>, </span>
+                  <span class="source-page">
+                    página {source.fragment.page}
+                  </span>
+                {/if}
+              </p>
+              <p class="source-use">{source.use}</p>
+              <details class="fragment-details">
+                <summary>Leer el fragmento</summary>
+                <pre class="fragment-text">{source.fragment.text}</pre>
+              </details>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {:else if conflicts.length === 0}
+      <p class="muted knowledge-none">{knowledgeNoneText}</p>
+    {/if}
+
+    {#if unreadable.length > 0}
+      <details class="unreadable-details">
+        <summary>{unreadableText}</summary>
+        <ul class="unreadable-list">
+          {#each unreadable as item, index (index)}
+            <li>{item.path} ({unreadableReasonText(item.reason)})</li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
+  {/if}
+
   {#if change && questions.length > 0}
     <section class="assumptions" aria-label="He supuesto">
       <h2>
@@ -218,6 +321,87 @@
   }
 
   .assumption :global(.markdown p) {
+    margin: 0;
+  }
+
+  .knowledge-sources h2 {
+    margin: 0 0 6px;
+    color: var(--tinta);
+    font: 600 14px/1.4 -apple-system, system-ui, sans-serif;
+  }
+
+  .source-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    min-width: 0;
+  }
+
+  .source-item {
+    min-width: 0;
+  }
+
+  .source-citation,
+  .source-use {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .source-citation {
+    font-size: 13px;
+  }
+
+  .source-path,
+  .source-section {
+    font-weight: 600;
+  }
+
+  .source-use {
+    margin-top: 2px;
+    color: var(--tenue);
+  }
+
+  .fragment-details,
+  .unreadable-details {
+    min-width: 0;
+    margin-top: 6px;
+  }
+
+  .fragment-details summary,
+  .unreadable-details summary {
+    cursor: pointer;
+    color: var(--tenue);
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .fragment-text {
+    max-width: 100%;
+    margin: 6px 0 0;
+    padding: 12px;
+    border-radius: 6px;
+    background: var(--cod);
+    color: var(--tinta);
+    font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .unreadable-list {
+    margin: 6px 0 0;
+    padding-left: 1.25rem;
+    min-width: 0;
+  }
+
+  .unreadable-list li {
+    overflow-wrap: anywhere;
+  }
+
+  .knowledge-none {
     margin: 0;
   }
 </style>

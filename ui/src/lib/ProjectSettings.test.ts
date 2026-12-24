@@ -10,7 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { getProjectDraft, setProjectDraft } from './drafts';
 import { resetModels } from './models.svelte';
 import { defaultModelLists, makeConfig, makeProject } from '../test/fixtures';
-import type { CommandSuggestion, Project } from './api';
+import type { CommandSuggestion, DocumentsReport, Project } from './api';
 
 const {
   projectBranchesMock,
@@ -18,12 +18,16 @@ const {
   removeProjectMock,
   suggestCommandsMock,
   listModelsMock,
+  pickFolderMock,
+  checkDocumentsMock,
 } = vi.hoisted(() => ({
   projectBranchesMock: vi.fn(),
   updateProjectMock: vi.fn(),
   removeProjectMock: vi.fn(),
   suggestCommandsMock: vi.fn(),
   listModelsMock: vi.fn(),
+  pickFolderMock: vi.fn(),
+  checkDocumentsMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
@@ -35,6 +39,8 @@ vi.mock('./api', async (importOriginal) => {
     removeProject: removeProjectMock,
     suggestCommands: suggestCommandsMock,
     listModels: listModelsMock,
+    pickFolder: pickFolderMock,
+    checkDocuments: checkDocumentsMock,
   };
 });
 
@@ -47,6 +53,8 @@ beforeEach(() => {
   removeProjectMock.mockReset();
   suggestCommandsMock.mockReset();
   listModelsMock.mockReset();
+  pickFolderMock.mockReset();
+  checkDocumentsMock.mockReset();
   resetModels();
   projectBranchesMock.mockResolvedValue({
     branches: ['main', 'dev'],
@@ -54,6 +62,7 @@ beforeEach(() => {
   });
   suggestCommandsMock.mockResolvedValue({ setup: [], checks: [] });
   listModelsMock.mockResolvedValue(defaultModelLists());
+  pickFolderMock.mockResolvedValue(null);
 });
 
 function deferred<T>() {
@@ -332,6 +341,8 @@ describe('ProjectSettings', () => {
         setup: ['npm ci'],
         checks: [{ name: 'tests', command: 'npm test' }],
         checkTimeoutSecs: 900,
+        documents: [],
+        documentExclusions: [],
       },
       models: {
         drafter: { cli: 'opencode', model: 'opencode-go/glm-5' },
@@ -920,6 +931,7 @@ describe('ProjectSettings', () => {
       'Proyecto',
       'Preparación',
       'Comprobaciones',
+      'Documentos',
       'Modelos',
       'Quitar proyecto',
     ]) {
@@ -1013,5 +1025,426 @@ describe('ProjectSettings', () => {
       await Promise.resolve();
     });
     expect(suggestCommandsMock).not.toHaveBeenCalled();
+  });
+
+  it('muestra la sección de documentos entre comprobaciones y modelos y solo comprueba si hay carpetas', async () => {
+    await renderSettings(makeProject());
+
+    const headings = screen
+      .getAllByRole('heading', { level: 2 })
+      .map((heading) => heading.textContent);
+    expect(headings.indexOf('Documentos')).toBeGreaterThan(
+      headings.indexOf('Comprobaciones'),
+    );
+    expect(headings.indexOf('Documentos')).toBeLessThan(
+      headings.indexOf('Modelos'),
+    );
+    expect(
+      screen.getByText(
+        /La app busca aquí antes de redactar\. Los originales no se modifican\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Solo afecta a esta búsqueda: si la carpeta está en el repositorio, los agentes pueden leerla/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Comprobar documentos' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('añade carpetas, ignora repetidas y cancelación, y las quita', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Original' });
+    await renderSettings(project);
+
+    pickFolderMock.mockResolvedValueOnce(null);
+    await user.click(screen.getByRole('button', { name: 'Añadir carpeta' }));
+    await waitFor(() => expect(pickFolderMock).toHaveBeenCalledTimes(1));
+    expect(
+      screen.queryByLabelText('Carpeta de documentos 1'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Hay cambios sin guardar'),
+    ).not.toBeInTheDocument();
+    expect(getProjectDraft(project.id, 'config')).toBe('');
+
+    pickFolderMock.mockResolvedValueOnce('/tmp/docs');
+    await user.click(screen.getByRole('button', { name: 'Añadir carpeta' }));
+    expect(
+      await screen.findByLabelText('Carpeta de documentos 1'),
+    ).toHaveValue('/tmp/docs');
+    expect(screen.getByLabelText('Carpeta de documentos 1')).toHaveAttribute(
+      'readonly',
+    );
+    expect(screen.getByText('Hay cambios sin guardar')).toBeInTheDocument();
+
+    pickFolderMock.mockResolvedValueOnce('/tmp/docs');
+    await user.click(screen.getByRole('button', { name: 'Añadir carpeta' }));
+    await waitFor(() => expect(pickFolderMock).toHaveBeenCalledTimes(3));
+    expect(screen.getAllByLabelText(/Carpeta de documentos/)).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: 'Quitar carpeta 1' }));
+    expect(
+      screen.queryByLabelText('Carpeta de documentos 1'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Hay cambios sin guardar'),
+    ).not.toBeInTheDocument();
+    expect(getProjectDraft(project.id, 'config')).toBe('');
+  });
+
+  it('añade, edita y quita exclusiones', async () => {
+    const user = userEvent.setup();
+    await renderSettings(makeProject());
+
+    await user.click(screen.getByRole('button', { name: 'Añadir exclusión' }));
+    await user.type(screen.getByLabelText('Exclusión 1'), 'privado');
+    await user.click(screen.getByRole('button', { name: 'Añadir exclusión' }));
+    await user.type(screen.getByLabelText('Exclusión 2'), 'borradores');
+    expect(screen.getByLabelText('Exclusión 1')).toHaveValue('privado');
+    expect(screen.getByLabelText('Exclusión 2')).toHaveValue('borradores');
+
+    await user.click(
+      screen.getByRole('button', { name: 'Quitar exclusión 1' }),
+    );
+    expect(
+      screen.queryByLabelText('Exclusión 2'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Exclusión 1')).toHaveValue('borradores');
+
+    await user.click(
+      screen.getByRole('button', { name: 'Quitar exclusión 1' }),
+    );
+    expect(
+      screen.queryByLabelText('Exclusión 1'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('guarda carpetas y exclusiones de documentos', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      config: makeConfig({
+        documents: ['/tmp/docs'],
+        documentExclusions: ['privado'],
+      }),
+    });
+    updateProjectMock.mockImplementation(async (value: Project) => value);
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Añadir exclusión' }));
+    await user.type(screen.getByLabelText('Exclusión 2'), 'temporal');
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(updateProjectMock).toHaveBeenCalledTimes(1));
+    expect(updateProjectMock.mock.calls[0][0].config).toEqual({
+      repo: '/tmp/proyecto',
+      baseBranch: 'main',
+      setup: [],
+      checks: [],
+      checkTimeoutSecs: 1800,
+      documents: ['/tmp/docs'],
+      documentExclusions: ['privado', 'temporal'],
+    });
+  });
+
+  it('comprueba documentos, muestra todos los motivos y exclusiones sin coincidencia, y borra el resultado al cambiar las listas', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        documents: ['/tmp/docs'],
+        documentExclusions: ['privado'],
+      }),
+    });
+    const unreadable: DocumentsReport['unreadable'] = [
+      { path: 'falta', reason: 'missingFolder' },
+      { path: 'sin-permiso', reason: 'denied' },
+      { path: 'escaneado.pdf', reason: 'scanned' },
+      { path: 'cerrado.pdf', reason: 'locked' },
+      { path: 'roto.docx', reason: 'damaged' },
+      { path: 'grande.pdf', reason: 'tooBig' },
+      { path: 'lento.pdf', reason: 'timeout' },
+      { path: 'muchos', reason: 'limit' },
+    ];
+    checkDocumentsMock.mockResolvedValue({
+      files: 3,
+      unreadable,
+      unmatchedExclusions: ['privado'],
+    });
+
+    await renderSettings(project);
+    await user.click(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    );
+
+    expect(await screen.findByText('3 documentos legibles.')).toBeInTheDocument();
+    expect(checkDocumentsMock).toHaveBeenCalledWith(['/tmp/docs'], ['privado']);
+    for (const reason of [
+      'no se encuentra la carpeta',
+      'no hay permiso para leerlo',
+      'sin texto; parece escaneado',
+      'protegido con contraseña',
+      'no se puede abrir',
+      'ocupa más de 20 MB',
+      'ha tardado demasiado',
+      'demasiados archivos; solo se han leído los primeros 2000',
+    ]) {
+      expect(
+        screen.getByText(
+          (_, element) =>
+            element?.tagName === 'LI' &&
+            (element.textContent ?? '').includes(reason),
+        ),
+      ).toBeInTheDocument();
+    }
+    expect(
+      screen.getByText('“privado” no coincide con nada en estas carpetas.'),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Exclusión 1'), 'x');
+    expect(
+      screen.queryByText('3 documentos legibles.'),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    );
+    expect(await screen.findByText('3 documentos legibles.')).toBeInTheDocument();
+
+    pickFolderMock.mockResolvedValueOnce('/tmp/more');
+    await user.click(screen.getByRole('button', { name: 'Añadir carpeta' }));
+    expect(
+      await screen.findByLabelText('Carpeta de documentos 2'),
+    ).toHaveValue('/tmp/more');
+    expect(
+      screen.queryByText('3 documentos legibles.'),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    );
+    expect(await screen.findByText('3 documentos legibles.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Quitar carpeta 2' }));
+    expect(
+      screen.queryByText('3 documentos legibles.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('muestra un documento legible en singular', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({ documents: ['/tmp/docs'] }),
+    });
+    checkDocumentsMock.mockResolvedValueOnce({
+      files: 1,
+      unreadable: [],
+      unmatchedExclusions: [],
+    });
+
+    await renderSettings(project);
+    await user.click(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    );
+
+    expect(await screen.findByText('1 documento legible.')).toBeInTheDocument();
+  });
+
+  it('deshabilita el botón con «Comprobando…» mientras comprueba y no lanza dos peticiones', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<DocumentsReport>();
+    checkDocumentsMock.mockReturnValueOnce(pending.promise);
+    const project = makeProject({
+      config: makeConfig({ documents: ['/tmp/docs'] }),
+    });
+
+    await renderSettings(project);
+    await user.click(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    );
+
+    const busy = screen.getByRole('button', { name: 'Comprobando…' });
+    expect(busy).toBeDisabled();
+    expect(checkDocumentsMock).toHaveBeenCalledTimes(1);
+    await user.click(busy);
+    expect(checkDocumentsMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve({
+        files: 2,
+        unreadable: [],
+        unmatchedExclusions: [],
+      });
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText('2 documentos legibles.')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    ).toBeEnabled();
+  });
+
+  it('muestra el error de comprobar documentos y permite reintentar', async () => {
+    const user = userEvent.setup();
+    checkDocumentsMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudieron comprobar los documentos.',
+    });
+    const project = makeProject({
+      config: makeConfig({ documents: ['/tmp/docs'] }),
+    });
+
+    await renderSettings(project);
+    await user.click(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudieron comprobar los documentos.',
+    );
+    expect(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    ).toBeEnabled();
+  });
+
+  it('marca la exclusión no válida al comprobar los documentos', async () => {
+    const user = userEvent.setup();
+    checkDocumentsMock.mockRejectedValueOnce({
+      code: 'invalid',
+      message: 'Revisa los campos marcados.',
+      fields: {
+        'documentExclusions.0':
+          'Escribe una ruta relativa a la carpeta de documentos.',
+      },
+    });
+    await renderSettings(
+      makeProject({
+        config: makeConfig({
+          documents: ['/tmp/docs'],
+          documentExclusions: ['../fuera'],
+        }),
+      }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    );
+
+    expect(
+      await screen.findByText(
+        'Escribe una ruta relativa a la carpeta de documentos.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Exclusión 1')).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    );
+  });
+
+  it('descarta la respuesta tardía de comprobar documentos de otro proyecto', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<DocumentsReport>();
+    checkDocumentsMock.mockReturnValueOnce(pending.promise);
+    const first = makeProject({
+      id: 'p1',
+      name: 'Uno',
+      config: makeConfig({ documents: ['/tmp/uno'] }),
+    });
+    const second = makeProject({ id: 'p2', name: 'Dos' });
+    const view = await renderSettings(first);
+
+    await user.click(
+      screen.getByRole('button', { name: 'Comprobar documentos' }),
+    );
+    await view.rerender({ project: second });
+    await act(async () => {
+      pending.resolve({
+        files: 1,
+        unreadable: [],
+        unmatchedExclusions: [],
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Dos');
+    expect(
+      screen.queryByText('1 documento legible.'),
+    ).not.toBeInTheDocument();
+    expect(getProjectDraft('p2', 'config')).toBe('');
+  });
+
+  it('muestra los errores de carpetas y exclusiones junto a su campo y enfoca el primero', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        documents: ['/tmp/no-existe'],
+        documentExclusions: ['../fuera'],
+      }),
+    });
+    updateProjectMock.mockRejectedValueOnce({
+      code: 'invalid',
+      message: 'Revisa los campos marcados.',
+      fields: {
+        'documents.0': 'La carpeta no existe.',
+        'documentExclusions.0':
+          'Escribe una ruta relativa a la carpeta de documentos.',
+        'models.drafter': 'Escribe un modelo.',
+      },
+    });
+
+    await renderSettings(project);
+    await user.type(screen.getByLabelText('Nombre'), 'x');
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    const folder = screen.getByLabelText('Carpeta de documentos 1');
+    const folderError = await screen.findByText('La carpeta no existe.');
+    expect(folder).toHaveAttribute('aria-invalid', 'true');
+    expect(folder).toHaveAttribute('aria-describedby', folderError.id);
+
+    const exclusion = screen.getByLabelText('Exclusión 1');
+    const exclusionError = screen.getByText(
+      'Escribe una ruta relativa a la carpeta de documentos.',
+    );
+    expect(exclusion).toHaveAttribute('aria-invalid', 'true');
+    expect(exclusion).toHaveAttribute('aria-describedby', exclusionError.id);
+
+    await waitFor(() => expect(folder).toHaveFocus());
+  });
+
+  it('lee un borrador antiguo sin campos de documentos y permite guardar con listas vacías', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Proyecto' });
+    const draft = {
+      name: 'Borrador antiguo',
+      baseBranch: 'main',
+      setup: [],
+      checks: [],
+      timeoutMinutes: '30',
+      models: {
+        drafter: { cli: 'claude', model: 'claude-opus-5-6' },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
+        implementer: {
+          cli: 'opencode',
+          model: 'opencode-go/deepseek-v4.1-flash',
+        },
+      },
+    };
+    setProjectDraft(project.id, 'config', JSON.stringify(draft));
+    updateProjectMock.mockImplementation(async (value: Project) => value);
+
+    await renderSettings(project);
+
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Borrador antiguo');
+    expect(
+      screen.queryByLabelText(/Carpeta de documentos/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Exclusión/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(updateProjectMock).toHaveBeenCalledTimes(1));
+    expect(updateProjectMock.mock.calls[0][0].config.documents).toEqual([]);
+    expect(
+      updateProjectMock.mock.calls[0][0].config.documentExclusions,
+    ).toEqual([]);
   });
 });

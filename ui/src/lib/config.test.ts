@@ -23,6 +23,8 @@ describe('configuración de modelos', () => {
         setup: [],
         checks: [],
         timeoutMinutes: '30',
+        documents: [],
+        documentExclusions: [],
         models: allModels,
       }),
     ).toEqual({
@@ -31,8 +33,45 @@ describe('configuración de modelos', () => {
       setup: [],
       checks: [],
       timeoutMinutes: '30',
+      documents: [],
+      documentExclusions: [],
       models: allModels,
     });
+  });
+
+  it('lee un borrador antiguo sin los campos de documentos como listas vacías', () => {
+    expect(
+      parseForm({
+        name: 'Proyecto',
+        baseBranch: 'main',
+        setup: [],
+        checks: [],
+        timeoutMinutes: '30',
+        models: allModels,
+      }),
+    ).toEqual({
+      name: 'Proyecto',
+      baseBranch: 'main',
+      setup: [],
+      checks: [],
+      timeoutMinutes: '30',
+      documents: [],
+      documentExclusions: [],
+      models: allModels,
+    });
+  });
+
+  it('descarta un borrador con documentos o exclusiones que no son listas de texto', () => {
+    const base = {
+      name: 'Proyecto',
+      baseBranch: 'main',
+      setup: [],
+      checks: [],
+      timeoutMinutes: '30',
+      models: allModels,
+    };
+    expect(parseForm({ ...base, documents: [3] })).toBeNull();
+    expect(parseForm({ ...base, documentExclusions: 'privado' })).toBeNull();
   });
 
   it('recupera un borrador guardado con Codex y Copilot', () => {

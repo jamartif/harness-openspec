@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/svelte';
 import SpecSummary from './SpecSummary.svelte';
 import { makeRun } from '../test/fixtures';
-import type { Change } from './api';
+import type { Change, Knowledge } from './api';
 
 function makeChange(overrides: Partial<Change> = {}): Change {
   return {
@@ -227,5 +227,294 @@ describe('SpecSummary', () => {
     expect(document.body.textContent).toContain(`Duda ${payload}`);
     expect(document.body.textContent).toContain(`Plan ${payload}`);
     expect(document.querySelector('img')).toBeNull();
+  });
+
+  it('muestra las fuentes con y sin sección o página, oculta las que no tienen fragmento y pinta el fragmento como texto plano', () => {
+    const textWithHtml =
+      'Primera línea con <script>alert("x")</script>\nSegunda línea con **no** es Markdown';
+    const knowledge: Knowledge = {
+      feedback: null,
+      files: 2,
+      unreadable: [],
+      queries: ['envío'],
+      fragments: [
+        {
+          id: 'D1',
+          path: 'docs/ipc.md',
+          section: 'Ajustes > Remotos',
+          page: 3,
+          text: textWithHtml,
+        },
+        {
+          id: 'D2',
+          path: 'notas.txt',
+          section: null,
+          page: null,
+          text: 'Texto sin sección ni página',
+        },
+      ],
+    };
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        knowledge,
+        change: makeChange({
+          overview: {
+            why: 'Para documentar.',
+            what: 'Se añade el protocolo.',
+          },
+          sources: [
+            { id: 'D1', use: 'Justifica el protocolo.' },
+            { id: 'D2', use: 'Da contexto general.' },
+            { id: 'D9', use: 'Esta fuente no debe salir.' },
+          ],
+          conflicts: [],
+        }),
+      }),
+    });
+
+    const section = screen.getByRole('region', {
+      name: 'En qué documentos se apoya',
+    });
+    expect(within(section).getByText('docs/ipc.md')).toBeInTheDocument();
+    expect(
+      within(section).getByText('Ajustes > Remotos'),
+    ).toBeInTheDocument();
+    expect(within(section).getByText('página 3')).toBeInTheDocument();
+    expect(
+      within(section).getByText('Justifica el protocolo.'),
+    ).toBeInTheDocument();
+    expect(within(section).getByText('notas.txt')).toBeInTheDocument();
+    expect(
+      within(section).getByText('Da contexto general.'),
+    ).toBeInTheDocument();
+    expect(
+      within(section).queryByText('Esta fuente no debe salir.'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(section).getAllByText('Leer el fragmento'),
+    ).toHaveLength(2);
+
+    const fragment = section.querySelector('pre.fragment-text');
+    expect(fragment).not.toBeNull();
+    expect(fragment!.textContent).toBe(textWithHtml);
+    expect(fragment!.textContent).toContain('\n');
+    expect(section.querySelector('script')).toBeNull();
+    expect(section.querySelector('strong')).toBeNull();
+  });
+
+  it('muestra contradicciones con fuentes y sin fuentes, antes de las dudas y con su estilo', () => {
+    const knowledge: Knowledge = {
+      feedback: null,
+      files: 1,
+      unreadable: [],
+      queries: [],
+      fragments: [
+        {
+          id: 'D1',
+          path: 'docs/ipc.md',
+          section: null,
+          page: null,
+          text: 'Texto',
+        },
+      ],
+    };
+    const first = render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        knowledge,
+        change: makeChange({
+          overview: { why: 'Motivo.', what: 'Plan.' },
+          sources: [{ id: 'D1', use: 'Sostiene el plan.' }],
+          conflicts: ['El documento fija 5 € y el código usa 6 €.'],
+          openQuestions: ['Una duda.'],
+        }),
+      }),
+    });
+
+    const conflictHeading = screen.getByRole('heading', {
+      name: 'Los documentos no coinciden',
+    });
+    expect(
+      screen.getByText('El documento fija 5 € y el código usa 6 €.').closest(
+        '.assumption',
+      ),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole('heading', { name: 'En qué documentos se apoya' }),
+    ).toBeInTheDocument();
+    expect(
+      isBefore(
+        conflictHeading,
+        screen.getByRole('heading', { name: 'He supuesto una cosa' }),
+      ),
+    ).toBe(true);
+    first.unmount();
+
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        knowledge,
+        change: makeChange({
+          overview: { why: 'Motivo.', what: 'Plan.' },
+          sources: [],
+          conflicts: ['Otro documento contradice la spec.'],
+        }),
+      }),
+    });
+    expect(
+      screen.getByText('Otro documento contradice la spec.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'En qué documentos se apoya' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/ninguno afecta a esta petición/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('No se ha podido leer ningún documento.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('sin fuentes ni contradicciones dice cuántos documentos se consultaron, con singular y cero', () => {
+    const baseKnowledge: Knowledge = {
+      feedback: null,
+      files: 2,
+      unreadable: [],
+      queries: [],
+      fragments: [],
+    };
+    const first = render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        knowledge: baseKnowledge,
+        change: makeChange(),
+      }),
+    });
+    expect(
+      screen.getByText(
+        'Se han consultado 2 documentos y ninguno afecta a esta petición.',
+      ),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    const second = render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        knowledge: { ...baseKnowledge, files: 1 },
+        change: makeChange(),
+      }),
+    });
+    expect(
+      screen.getByText(
+        'Se ha consultado 1 documento y no afecta a esta petición.',
+      ),
+    ).toBeInTheDocument();
+    second.unmount();
+
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        knowledge: { ...baseKnowledge, files: 0 },
+        change: makeChange(),
+      }),
+    });
+    expect(
+      screen.getByText('No se ha podido leer ningún documento.'),
+    ).toBeInTheDocument();
+  });
+
+  it('muestra los documentos no legibles en un desplegable con singular y plural', () => {
+    const baseKnowledge: Knowledge = {
+      feedback: null,
+      files: 0,
+      unreadable: [
+        { path: 'escaneado.pdf', reason: 'scanned' },
+      ],
+      queries: [],
+      fragments: [],
+    };
+    const first = render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        knowledge: baseKnowledge,
+        change: makeChange(),
+      }),
+    });
+    const single = screen.getByText('1 documento no se ha podido leer');
+    expect(single.closest('details')).not.toBeNull();
+    expect(
+      screen.getByText('escaneado.pdf (sin texto; parece escaneado)'),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        knowledge: {
+          ...baseKnowledge,
+          unreadable: [
+            { path: 'escaneado.pdf', reason: 'scanned' },
+            { path: 'privado', reason: 'denied' },
+          ],
+        },
+        change: makeChange(),
+      }),
+    });
+    expect(
+      screen.getByText('2 documentos no se han podido leer'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('privado (no hay permiso para leerlo)'),
+    ).toBeInTheDocument();
+  });
+
+  it('una ejecución antigua sin knowledge no muestra secciones de documentos', () => {
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        change: makeChange({
+          overview: { why: 'Motivo.', what: 'Plan.' },
+        }),
+      }),
+    });
+
+    expect(
+      screen.queryByRole('heading', { name: 'Los documentos no coinciden' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'En qué documentos se apoya' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/ninguno afecta a esta petición/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/documento no se ha podido leer/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Motivo.')).toBeInTheDocument();
+  });
+
+  it('una ejecución con knowledge y un cambio antiguo sin fuentes ni contradicciones no falla', () => {
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        knowledge: {
+          feedback: null,
+          files: 1,
+          unreadable: [],
+          queries: [],
+          fragments: [],
+        },
+        change: makeChange({
+          overview: { why: 'Motivo.', what: 'Plan.' },
+        }),
+      }),
+    });
+
+    expect(
+      screen.getByText(
+        'Se ha consultado 1 documento y no afecta a esta petición.',
+      ),
+    ).toBeInTheDocument();
   });
 });
