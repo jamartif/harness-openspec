@@ -16,6 +16,7 @@ const {
   listRunsMock,
   startRunMock,
   getRunMock,
+  runEventsMock,
   detectAgentsMock,
   projectBranchesMock,
   updateProjectMock,
@@ -27,6 +28,7 @@ const {
   listRunsMock: vi.fn(),
   startRunMock: vi.fn(),
   getRunMock: vi.fn(),
+  runEventsMock: vi.fn(),
   detectAgentsMock: vi.fn(),
   projectBranchesMock: vi.fn(),
   updateProjectMock: vi.fn(),
@@ -43,6 +45,7 @@ vi.mock('./lib/api', async (importOriginal) => {
     listRuns: listRunsMock,
     startRun: startRunMock,
     getRun: getRunMock,
+    runEvents: runEventsMock,
     detectAgents: detectAgentsMock,
     projectBranches: projectBranchesMock,
     updateProject: updateProjectMock,
@@ -61,6 +64,7 @@ beforeEach(() => {
   listRunsMock.mockReset();
   startRunMock.mockReset();
   getRunMock.mockReset();
+  runEventsMock.mockReset();
   detectAgentsMock.mockReset();
   projectBranchesMock.mockReset();
   updateProjectMock.mockReset();
@@ -69,6 +73,7 @@ beforeEach(() => {
   listProjectsMock.mockResolvedValue([]);
   pickFolderMock.mockResolvedValue(null);
   listRunsMock.mockResolvedValue({ items: [], warnings: [] });
+  runEventsMock.mockResolvedValue({ events: [], total: 0 });
   detectAgentsMock.mockResolvedValue([]);
   projectBranchesMock.mockResolvedValue({
     branches: ['main', 'dev'],
@@ -331,6 +336,56 @@ describe('App', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
     expect(await screen.findByRole('button', { name: 'Tienda' })).toBeInTheDocument();
+  });
+
+  it('desde la ayuda de una ejecución abre la configuración del proyecto', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockResolvedValue({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          request: 'Ayuda de preparación',
+          phase: { name: 'needsHelp' },
+          working: false,
+        }),
+      ],
+      warnings: [],
+    });
+    getRunMock.mockResolvedValue(
+      makeRunDetails({
+        run: makeRun({
+          id: 'r1',
+          project: project.config,
+          phase: { name: 'needsHelp' },
+          help: {
+            reason: 'Falló la preparación.',
+            detail: 'npm ci',
+            resumePhase: { name: 'preparing' },
+          },
+        }),
+        working: false,
+      }),
+    );
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Tienda' }));
+    await user.click(
+      await screen.findByRole('button', { name: /Ayuda de preparación/ }),
+    );
+    expect(
+      await screen.findByText('Se usará la configuración actual del proyecto'),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: /configuración del proyecto/i }),
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Guardar cambios' }),
+    ).toBeInTheDocument();
   });
 
   it('mantiene la lista de ejecuciones en la vista del proyecto', async () => {

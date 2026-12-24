@@ -131,6 +131,16 @@
       };
     }
   }
+
+  function handleOpenProjectSettings() {
+    if (view.kind === 'run') {
+      view = {
+        kind: 'project',
+        projectId: view.projectId,
+        settingsOpen: true,
+      };
+    }
+  }
 </script>
 
 <div class="app-shell">
@@ -178,7 +188,11 @@
         onProjectRemoved={handleProjectRemoved}
       />
     {:else if view.kind === 'run'}
-      <RunView runId={view.runId} onBack={handleBackFromRun} />
+      <RunView
+        runId={view.runId}
+        onBack={handleBackFromRun}
+        onOpenProjectSettings={handleOpenProjectSettings}
+      />
     {:else if projects.length === 0}
       <section class="empty-state" aria-labelledby="welcome-title">
         <h1 id="welcome-title">Cambia tus proyectos sin usar la terminal</h1>

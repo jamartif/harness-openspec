@@ -17,6 +17,7 @@
     getProjectDraft,
     setProjectDraft,
   } from './drafts';
+  import ConfirmDialog from './ConfirmDialog.svelte';
 
   type Props = {
     project: Project;
@@ -224,7 +225,6 @@
   let branchesGeneration = 0;
 
   let confirmingRemove = $state(false);
-  let removeDialog = $state<HTMLDialogElement | undefined>(undefined);
   let removeError = $state<string | null>(null);
   let removing = $state(false);
 
@@ -432,17 +432,12 @@
     }
   }
 
-  async function openRemoveDialog() {
+  function openRemoveDialog() {
     removeError = null;
     confirmingRemove = true;
-    await tick();
-    if (removeDialog && !removeDialog.open) {
-      removeDialog.showModal();
-    }
   }
 
   function closeRemoveDialog() {
-    removeDialog?.close();
     confirmingRemove = false;
   }
 
@@ -728,46 +723,28 @@
     <button
       type="button"
       class="danger"
-      onclick={() => void openRemoveDialog()}
+      onclick={openRemoveDialog}
       disabled={removing}
     >
       Quitar proyecto
     </button>
   </section>
 
-  {#if confirmingRemove}
-    <dialog
-      bind:this={removeDialog}
-      class="confirm-dialog"
-      aria-labelledby="confirm-remove-title"
-      oncancel={(event) => {
-        event.preventDefault();
-        closeRemoveDialog();
-      }}
-    >
-      <h2 id="confirm-remove-title">¿Quitar el proyecto?</h2>
-      <p>
-        El proyecto dejará de aparecer en la lista. No se borra tu repositorio
-        ni las ejecuciones guardadas.
-      </p>
-      {#if removeError}
-        <p class="notice error" role="alert">{removeError}</p>
-      {/if}
-      <div class="dialog-actions">
-        <button type="button" onclick={closeRemoveDialog} disabled={removing}>
-          Cancelar
-        </button>
-        <button
-          type="button"
-          class="danger"
-          onclick={() => void confirmRemove()}
-          disabled={removing}
-        >
-          Quitar
-        </button>
-      </div>
-    </dialog>
-  {/if}
+  <ConfirmDialog
+    open={confirmingRemove}
+    title="¿Quitar el proyecto?"
+    confirmLabel="Quitar"
+    danger
+    busy={removing}
+    error={removeError}
+    onConfirm={() => void confirmRemove()}
+    onCancel={closeRemoveDialog}
+  >
+    <p>
+      El proyecto dejará de aparecer en la lista. No se borra tu repositorio ni
+      las ejecuciones guardadas.
+    </p>
+  </ConfirmDialog>
 </section>
 
 <style>
@@ -850,25 +827,5 @@
     border: 1px solid var(--error);
     border-radius: 8px;
     background: var(--surface);
-  }
-
-  .confirm-dialog {
-    max-width: min(32rem, calc(100vw - 2rem));
-    padding: 1.25rem;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
-    color: var(--text);
-  }
-
-  .confirm-dialog::backdrop {
-    background: rgb(0 0 0 / 0.45);
-  }
-
-  .dialog-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 0.75rem;
   }
 </style>
