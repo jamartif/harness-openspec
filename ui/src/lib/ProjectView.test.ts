@@ -345,6 +345,7 @@ describe('ProjectView', () => {
         project.id,
         'Añade envío gratis',
         'change',
+        'quick',
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -446,6 +447,7 @@ describe('ProjectView', () => {
         project.id,
         'El envío falla',
         'bug',
+        'quick',
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -603,6 +605,7 @@ describe('ProjectView', () => {
         project.id,
         'Añade envío gratis',
         'change',
+        'quick',
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -654,5 +657,55 @@ describe('ProjectView', () => {
     expect(screen.getByRole('heading', { name: longName })).toBeInTheDocument();
     expect(screen.getByText(longPath)).toHaveClass('repo-path');
     expect(screen.getByText('peticion' + 'z'.repeat(140))).toBeInTheDocument();
+  });
+});
+
+describe('ProjectView: tamaño de la revisión', () => {
+  it('empieza en Rápida, explica cada una, la recuerda y envía la completa', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    startRunMock.mockResolvedValueOnce('r1');
+    const first = renderView({ project });
+
+    expect(screen.getByRole('group', { name: 'Revisión' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Rápida' })).toBeChecked();
+    expect(screen.getByText('Una propuesta y dos revisores.')).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: 'Completa' }));
+    expect(
+      screen.getByText(
+        'Primero decides el alcance; después, cuatro revisores. Para cambios grandes.',
+      ),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    renderView({ project });
+    expect(screen.getByRole('radio', { name: 'Completa' })).toBeChecked();
+    await user.type(screen.getByLabelText('¿Qué quieres cambiar?'), 'Grande');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    expect(startRunMock).toHaveBeenCalledWith(
+      project.id,
+      'Grande',
+      'change',
+      'full',
+    );
+  });
+
+  it('con Bug no se ofrece y se envía rápida', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+
+    await user.click(screen.getByRole('radio', { name: 'Completa' }));
+    await user.click(screen.getByRole('radio', { name: 'Bug' }));
+    expect(screen.queryByRole('radio', { name: 'Completa' })).toBeNull();
+    await user.type(screen.getByLabelText('¿Qué falla?'), 'Falla');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    expect(startRunMock).toHaveBeenCalledWith(
+      project.id,
+      'Falla',
+      'bug',
+      'quick',
+    );
   });
 });

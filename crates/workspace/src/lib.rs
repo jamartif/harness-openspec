@@ -8,6 +8,6 @@ mod workspace;
 
 pub use source::{source_files, SourceTree};
 pub use workspace::{
-    inspect_source, ChangeStatus, ChangedFile, DiffSummary, SourceInfo, SourceRepo, Workspace,
-    WorkspaceError,
+    branch_commit, inspect_source, ChangeStatus, ChangedFile, DiffSummary, SourceInfo, SourceRepo,
+    Workspace, WorkspaceError,
 };

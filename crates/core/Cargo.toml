@@ -7,6 +7,7 @@ edition = "2021"
 futures = "0.3"
 getrandom = "0.4"
 harness-agents = { path = "../agents" }
+harness-knowledge = { path = "../knowledge" }
 harness-runner = { path = "../runner" }
 harness-workspace = { path = "../workspace" }
 regex = "1"

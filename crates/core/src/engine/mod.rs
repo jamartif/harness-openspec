@@ -3,12 +3,14 @@
 mod calls;
 mod deliver;
 mod draft;
+mod drift;
 mod implement;
 mod maintenance;
 mod prepare;
 mod review;
 mod review_common;
 mod review_diff;
+mod scope;
 mod view;
 
 use std::fs;
@@ -23,8 +25,8 @@ use harness_workspace::{ChangedFile, Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
 use crate::model::{
-    new_id, now_rfc3339, CoreError, EventKind, Feedback, Help, Models, Phase, ProjectConfig, Run,
-    RunKind, Task,
+    new_id, now_rfc3339, CheckResult, CoreError, Depth, EventKind, Feedback, Help, Models, Phase,
+    ProjectConfig, ResultSummary, Run, RunKind, ScopeDecision, Task,
 };
 use crate::store::Store;
 
@@ -54,6 +56,20 @@ pub struct NewRun {
     pub project: ProjectConfig,
     pub models: Models,
     pub kind: RunKind,
+    pub depth: Depth,
+}
+
+/// Decisión del usuario sobre el alcance propuesto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeChoice {
+    Approve {
+        revision: u32,
+        decision: ScopeDecision,
+    },
+    RequestChanges {
+        revision: u32,
+        comment: String,
+    },
 }
 
 /// Decisión del usuario en una aprobación.
@@ -146,8 +162,18 @@ impl Engine {
             diff_fixed: false,
             reproduction: None,
             result: None,
+            knowledge: None,
             calls: Vec::new(),
             help: None,
+            attempts: Vec::new(),
+            attempts_complete: true,
+            tokens_accepted: 0,
+            // Un bug ya tiene diagnóstico y reproducción: siempre es rápida.
+            depth: match new.kind {
+                RunKind::Bug => Depth::Quick,
+                RunKind::Change => new.depth,
+            },
+            scoping: None,
         };
         self.store.create(&run)?;
         Ok(run)
@@ -170,12 +196,23 @@ impl Engine {
             if !matches!(
                 phase,
                 Phase::Preparing
+                    | Phase::Scoping
                     | Phase::Drafting
                     | Phase::ReviewingSpec
                     | Phase::Implementing { .. }
                     | Phase::ReviewingDiff
                     | Phase::Delivering
             ) {
+                return Ok(run);
+            }
+
+            if let Some(help) = token_limit_help(&run, &phase) {
+                let reason = help.reason.clone();
+                run.phase = Phase::NeedsHelp;
+                run.help = Some(help);
+                self.store.save(&run)?;
+                self.store.append_event(id, EventKind::Warning, &reason)?;
+                on_change(&run);
                 return Ok(run);
             }
 
@@ -207,6 +244,7 @@ impl Engine {
                         reason,
                         detail,
                         resume_phase: phase,
+                        token_limit: false,
                     });
                     self.store.save(&run)?;
                     on_change(&run);
@@ -227,6 +265,7 @@ impl Engine {
     ) -> PhaseResult<()> {
         match phase {
             Phase::Preparing => prepare::prepare(self, run, cancel, procs).await,
+            Phase::Scoping => scope::scoping(self, run, cancel, procs).await,
             Phase::Drafting => draft::drafting(self, run, cancel, procs).await,
             Phase::ReviewingSpec => review::reviewing_spec(self, run, cancel, procs).await,
             Phase::Implementing { .. } => {
@@ -276,6 +315,19 @@ impl Engine {
 
         if awaiting_spec {
             match action {
+                Action::Approve
+                    if run
+                        .change
+                        .as_ref()
+                        .is_some_and(|change| change.tasks.is_empty()) =>
+                {
+                    // Solo especificaciones: el código es el de partida y sus
+                    // comprobaciones siguen valiendo.
+                    run.result = Some(spec_only_result(&ws, &run).await?);
+                    run.phase = Phase::AwaitingResult;
+                    self.store
+                        .append_event(id, EventKind::Info, "Propuesta aprobada")?;
+                }
                 Action::Approve => {
                     run.phase = Phase::Implementing {
                         task: 0,
@@ -285,6 +337,7 @@ impl Engine {
                         .append_event(id, EventKind::Info, "Propuesta aprobada")?;
                 }
                 Action::RequestChanges { comment, .. } => {
+                    add_amendment(&mut run, &comment);
                     run.spec_feedback = Some(Feedback {
                         comment,
                         after_code: false,
@@ -351,6 +404,7 @@ impl Engine {
                     comment,
                     scope: Scope::Spec,
                 } => {
+                    add_amendment(&mut run, &comment);
                     run.spec_feedback = Some(Feedback {
                         comment,
                         after_code: true,
@@ -366,6 +420,49 @@ impl Engine {
                 }
             }
         }
+        self.store.save(&run)?;
+        Ok(run)
+    }
+
+    pub async fn decide_scope(&self, id: &str, choice: ScopeChoice) -> Result<Run, CoreError> {
+        let _lock = self.store.lock(id)?;
+        let mut run = self.store.load(id)?;
+        if run.phase != Phase::AwaitingScope {
+            return Err(CoreError::WrongPhase);
+        }
+        let Some(scoping) = run.scoping.as_mut() else {
+            return Err(CoreError::NotFound(
+                "falta el alcance propuesto de la ejecución".to_owned(),
+            ));
+        };
+        let (ScopeChoice::Approve { revision, .. } | ScopeChoice::RequestChanges { revision, .. }) =
+            &choice;
+        if *revision != scoping.revision {
+            return Err(CoreError::StaleApproval);
+        }
+        let event = match choice {
+            ScopeChoice::Approve { decision, .. } => {
+                if decision.alternative >= scoping.proposal.alternatives.len() {
+                    return Err(CoreError::NotFound(
+                        "la alternativa elegida no está en el alcance".to_owned(),
+                    ));
+                }
+                if decision.answers.len() != scoping.proposal.questions.len() {
+                    return Err(CoreError::NotFound(
+                        "las respuestas no coinciden con las preguntas del alcance".to_owned(),
+                    ));
+                }
+                scoping.decision = Some(decision);
+                run.phase = Phase::Drafting;
+                "Alcance aprobado"
+            }
+            ScopeChoice::RequestChanges { comment, .. } => {
+                scoping.feedback = Some(comment);
+                run.phase = Phase::Scoping;
+                "Otro alcance pedido"
+            }
+        };
+        self.store.append_event(id, EventKind::Info, event)?;
         self.store.save(&run)?;
         Ok(run)
     }
@@ -405,6 +502,7 @@ impl Engine {
         if let Some(project) = project {
             run.project = project;
         }
+        run.tokens_accepted = run.tokens_used();
         self.store.save(&run)?;
         self.store
             .append_event(id, EventKind::Info, "Reintento solicitado")?;
@@ -421,7 +519,7 @@ impl Engine {
         let Some(help) = run.help.clone() else {
             return Err(CoreError::WrongPhase);
         };
-        if !matches!(help.resume_phase, Phase::Implementing { .. }) {
+        if help.token_limit || !matches!(help.resume_phase, Phase::Implementing { .. }) {
             return Err(CoreError::WrongPhase);
         }
         let stopped = format!(
@@ -433,6 +531,7 @@ impl Engine {
         } else {
             format!("{comment}\n\n{stopped}")
         };
+        add_amendment(&mut run, comment);
         run.spec_feedback = Some(Feedback {
             comment: text,
             after_code: run.result.is_some(),
@@ -441,6 +540,7 @@ impl Engine {
         run.diff_fixed = false;
         run.help = None;
         run.phase = Phase::Drafting;
+        run.tokens_accepted = run.tokens_used();
         self.store.save(&run)?;
         self.store
             .append_event(id, EventKind::Info, "Corrección de la propuesta solicitada")?;
@@ -500,6 +600,97 @@ impl Engine {
     }
 }
 
+async fn spec_only_result(ws: &Workspace, run: &Run) -> Result<ResultSummary, CoreError> {
+    let (Some(base), Some(head)) = (&run.base_commit, &run.head) else {
+        return Err(CoreError::NotFound(
+            "faltan los commits de la ejecución".to_owned(),
+        ));
+    };
+    let checks = run
+        .baseline
+        .iter()
+        .map(|check| CheckResult {
+            failed_before: !check.passed,
+            ..check.clone()
+        })
+        .collect();
+    implement::build_result(ws, base, head, checks, None)
+        .await
+        .map_err(|err| match err {
+            PhaseError::Store(err) => err,
+            PhaseError::Cancelled => CoreError::Cancelled,
+            PhaseError::Help { reason, detail } => {
+                io::Error::other(format!("{reason}: {detail}")).into()
+            }
+        })
+}
+
+/// Pausa antes de una fase que llama a agentes si se alcanzó el límite.
+fn token_limit_help(run: &Run, phase: &Phase) -> Option<Help> {
+    if !matches!(
+        phase,
+        Phase::Scoping
+            | Phase::Drafting
+            | Phase::ReviewingSpec
+            | Phase::Implementing { attempt: 1, .. }
+            | Phase::ReviewingDiff
+    ) {
+        return None;
+    }
+    let limit = run.project.token_limit?;
+    let total = run.tokens_used();
+    let used = total.saturating_sub(run.tokens_accepted);
+    if used < limit {
+        return None;
+    }
+    let mut detail = if run.tokens_accepted == 0 {
+        format!("Límite: {}. Usados: {}.", thousands(limit), thousands(used))
+    } else {
+        format!(
+            "Límite: {}. Usados desde la última vez que decidiste seguir: {}. En total: {}.",
+            thousands(limit),
+            thousands(used),
+            thousands(total),
+        )
+    };
+    detail.push_str(&format!(
+        " Para seguir, continúa: podrá usar otros {} antes de volver a parar.",
+        thousands(limit)
+    ));
+    let unknown = run
+        .calls
+        .iter()
+        .filter(|call| call.usage.input_tokens.is_none() || call.usage.output_tokens.is_none())
+        .count();
+    if unknown == 1 {
+        detail.push_str(" 1 llamada no informó de sus tokens y no se cuenta.");
+    } else if unknown > 1 {
+        detail.push_str(&format!(
+            " {} llamadas no informaron de sus tokens y no se cuentan.",
+            thousands(unknown as u64)
+        ));
+    }
+    Some(Help {
+        reason: "La ejecución ha llegado a su límite de tokens".to_owned(),
+        detail,
+        resume_phase: phase.clone(),
+        token_limit: true,
+    })
+}
+
+/// Número con punto de millares.
+fn thousands(value: u64) -> String {
+    let digits = value.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push('.');
+        }
+        text.push(digit);
+    }
+    text
+}
+
 pub(super) fn ws_help(reason: &str, err: WorkspaceError) -> PhaseError {
     PhaseError::help(reason, err.to_string())
 }
@@ -546,6 +737,16 @@ pub(super) fn files_outside_openspec(files: &[ChangedFile]) -> Vec<String> {
         .collect()
 }
 
+/// Guarda lo pedido después de aprobar el alcance, que manda sobre él.
+fn add_amendment(run: &mut Run, comment: &str) {
+    if comment.trim().is_empty() {
+        return;
+    }
+    if let Some(scoping) = run.scoping.as_mut().filter(|item| item.decision.is_some()) {
+        scoping.amendments.push(comment.to_owned());
+    }
+}
+
 fn same_repo(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
@@ -566,6 +767,8 @@ fn project_is_allowed(run: &Run, project: &ProjectConfig) -> bool {
 fn phase_label(phase: &Phase) -> &'static str {
     match phase {
         Phase::Preparing => "Preparación",
+        Phase::Scoping => "Alcance",
+        Phase::AwaitingScope => "Esperando aprobación del alcance",
         Phase::Drafting => "Redacción",
         Phase::ReviewingSpec => "Revisión de la propuesta",
         Phase::AwaitingSpec => "Esperando aprobación de la propuesta",

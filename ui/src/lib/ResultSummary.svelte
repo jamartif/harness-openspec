@@ -74,7 +74,11 @@
   const blockingCount = $derived(
     reviewFindings.filter((finding) => finding.blocking).length,
   );
-  const showSentence = $derived(totalChecks > 0 || hasReviews);
+  // Sin tareas solo se llega al resultado si se corrigen especificaciones.
+  const specsOnly = $derived(
+    result !== null && change !== null && change.tasks.length === 0,
+  );
+  const showSentence = $derived(totalChecks > 0 || hasReviews || specsOnly);
   const checksSentence = $derived(
     totalChecks > 0
       ? totalChecks === 1
@@ -118,6 +122,11 @@
   {#if showSentence}
     <div class="prose">
       <p class="summary-sentence">
+        {#if specsOnly}
+          <span class="sentence-part">
+            Solo cambian las especificaciones; el código queda igual.
+          </span>
+        {/if}
         {#if checksSentence}
           <span class="sentence-part">{checksSentence}</span>
         {/if}

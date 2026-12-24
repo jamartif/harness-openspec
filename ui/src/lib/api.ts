@@ -36,6 +36,7 @@ export type Models = {
   drafter: ModelChoice;
   reviewer: ModelChoice;
   implementer: ModelChoice;
+  escalation?: ModelChoice | null;
 };
 
 export type ModelOption = {
@@ -62,6 +63,30 @@ export type ProjectConfig = {
   setup: string[];
   checks: Check[];
   checkTimeoutSecs: number;
+  documents: string[];
+  documentExclusions: string[];
+  tokenLimit?: number | null;
+};
+
+export type UnreadableReason =
+  | 'missingFolder'
+  | 'denied'
+  | 'scanned'
+  | 'locked'
+  | 'damaged'
+  | 'tooBig'
+  | 'timeout'
+  | 'limit';
+
+export type UnreadableDocument = {
+  path: string;
+  reason: UnreadableReason;
+};
+
+export type DocumentsReport = {
+  files: number;
+  unreadable: UnreadableDocument[];
+  unmatchedExclusions: string[];
 };
 
 export type Project = {
@@ -73,6 +98,8 @@ export type Project = {
 
 export type Phase =
   | { name: 'preparing' }
+  | { name: 'scoping' }
+  | { name: 'awaitingScope' }
   | { name: 'drafting' }
   | { name: 'reviewingSpec' }
   | { name: 'awaitingSpec' }
@@ -95,6 +122,43 @@ export type ChangedFile = {
 };
 
 export type RunKind = 'change' | 'bug';
+
+export type Depth = 'quick' | 'full';
+
+export type Alternative = {
+  name: string;
+  description: string;
+  tradeoffs: string;
+};
+
+export type ScopeQuestion = { question: string; assumption: string };
+
+export type ScopeProposal = {
+  goal: string;
+  included: string[];
+  excluded: string[];
+  alternatives: Alternative[];
+  recommended: number;
+  questions: ScopeQuestion[];
+};
+
+export type ScopeDecision = {
+  alternative: number;
+  answers: string[];
+  comment: string;
+};
+
+export type Scoping = {
+  revision: number;
+  proposal: ScopeProposal;
+  decision?: ScopeDecision | null;
+  feedback?: string | null;
+  amendments?: string[];
+};
+
+export type ScopeInput =
+  | ({ kind: 'approve'; revision: number } & ScopeDecision)
+  | { kind: 'requestChanges'; revision: number; comment: string };
 
 export type Diagnosis = {
   expected: string;
@@ -125,7 +189,12 @@ export type Finding = {
   suggestion: string;
 };
 
-export type ReviewKind = 'comprehension' | 'design' | 'diff';
+export type ReviewKind =
+  | 'comprehension'
+  | 'simplicity'
+  | 'design'
+  | 'readiness'
+  | 'diff';
 
 export type Review = {
   kind: ReviewKind;
@@ -158,6 +227,8 @@ export type Change = {
   diagnosis?: Diagnosis | null;
   noReproductionReason?: string | null;
   overview?: Overview | null;
+  sources?: { id: string; use: string }[];
+  conflicts?: string[];
 };
 
 export type ResultSummary = {
@@ -192,6 +263,31 @@ export type Help = {
   reason: string;
   detail: string;
   resumePhase: Phase;
+  tokenLimit?: boolean;
+};
+
+export type AttemptRecord = {
+  choice: ModelChoice;
+  implementer: ModelChoice;
+  attempt: number;
+  escalated: boolean;
+  passed: boolean;
+};
+
+export type KnowledgeFragment = {
+  id: string;
+  path: string;
+  section: string | null;
+  page: number | null;
+  text: string;
+};
+
+export type Knowledge = {
+  feedback: string | null;
+  files: number;
+  unreadable: UnreadableDocument[];
+  queries: string[];
+  fragments: KnowledgeFragment[];
 };
 
 export type Run = {
@@ -199,6 +295,8 @@ export type Run = {
   createdAt: string;
   request: string;
   kind?: RunKind;
+  depth?: Depth;
+  scoping?: Scoping | null;
   project: ProjectConfig;
   models: Models;
   phase: Phase;
@@ -214,8 +312,94 @@ export type Run = {
   diffFixed: boolean;
   result: ResultSummary | null;
   reproduction?: Reproduction | null;
+  knowledge?: Knowledge | null;
+  attempts?: AttemptRecord[];
+  attemptsComplete?: boolean;
+  tokensAccepted?: number;
   calls: CallRecord[];
   help: Help | null;
+};
+
+export type ImplementerUsage = {
+  choice: ModelChoice;
+  runs: number;
+  delivered: number;
+  tasks: number;
+  firstTry: number;
+  escalated: number;
+  blocking: number;
+  calls: number;
+  tokens: number;
+  callsWithoutTokens: number;
+  costUsd: number | null;
+  callsWithoutCost: number;
+};
+
+export type ModelUsage = {
+  role: Role;
+  choice: ModelChoice;
+  calls: number;
+  failed: number;
+  inputTokens: number;
+  outputTokens: number;
+  callsWithoutTokens: number;
+  costUsd: number | null;
+  callsWithoutCost: number;
+  durationMs: number;
+};
+
+export type UsageReport = {
+  runs: number;
+  mixedRuns: number;
+  implementers: ImplementerUsage[];
+  models: ModelUsage[];
+};
+
+export type ProjectUsage = {
+  report: UsageReport;
+  warnings: string[];
+};
+
+export type DifferenceKind = 'missing' | 'deviation';
+
+export type DriftPriority = 'high' | 'medium' | 'low';
+
+export type DriftAction = 'code' | 'spec';
+
+export type DriftEvidence = { path: string; quote: string };
+
+export type Difference = {
+  requirement: string;
+  kind: DifferenceKind;
+  priority: DriftPriority;
+  summary: string;
+  evidence: DriftEvidence[];
+  action: DriftAction;
+};
+
+export type CapabilityDrift = {
+  name: string;
+  requirements: number;
+  error: string | null;
+  differences: Difference[];
+};
+
+export type DriftReport = {
+  createdAt: string;
+  branch: string;
+  commit: string;
+  choice: ModelChoice;
+  capabilities: CapabilityDrift[];
+  calls: CallRecord[];
+};
+
+export type DriftState = {
+  working: boolean;
+  done: number;
+  total: number;
+  report: DriftReport | null;
+  stale: boolean;
+  lastError: string | null;
 };
 
 export type EventKind = 'info' | 'warning' | 'error';
@@ -245,6 +429,7 @@ export type RunSummary = {
   request: string;
   title: string | null;
   kind?: RunKind;
+  depth?: Depth;
   phase: Phase;
   working: boolean;
   taskCount: number;
@@ -387,12 +572,35 @@ export async function suggestCommands(id: string): Promise<CommandSuggestion> {
   return call<CommandSuggestion>('suggest_commands', { id });
 }
 
+export async function checkDocuments(
+  documents: string[],
+  exclusions: string[],
+): Promise<DocumentsReport> {
+  return call<DocumentsReport>('check_documents', { documents, exclusions });
+}
+
 export async function updateProject(project: Project): Promise<Project> {
   return call<Project>('update_project', { project });
 }
 
 export async function removeProject(id: string): Promise<void> {
   return call<void>('remove_project', { id });
+}
+
+export async function projectUsage(id: string): Promise<ProjectUsage> {
+  return call<ProjectUsage>('project_usage', { id });
+}
+
+export async function startDrift(id: string): Promise<void> {
+  return call<void>('start_drift', { id });
+}
+
+export async function cancelDrift(id: string): Promise<void> {
+  return call<void>('cancel_drift', { id });
+}
+
+export async function driftState(id: string): Promise<DriftState> {
+  return call<DriftState>('drift_state', { id });
 }
 
 export async function listRuns(): Promise<RunList> {
@@ -418,8 +626,16 @@ export async function startRun(
   projectId: string,
   request: string,
   kind: RunKind = 'change',
+  depth: Depth = 'quick',
 ): Promise<string> {
-  return call<string>('start_run', { projectId, request, kind });
+  return call<string>('start_run', { projectId, request, kind, depth });
+}
+
+export async function decideScope(
+  id: string,
+  decision: ScopeInput,
+): Promise<void> {
+  return call<void>('decide_scope', { id, decision });
 }
 
 export async function resumeRun(id: string): Promise<void> {

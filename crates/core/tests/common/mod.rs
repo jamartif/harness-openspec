@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use harness_agents::{
     Access, AgentError, AgentReply, AgentRequest, AgentRunner, ModelChoice, SearchDirs, Usage,
 };
-use harness_core::{Engine, NewRun, ProjectConfig, Run, RunKind, Store};
+use harness_core::{Depth, Engine, NewRun, ProjectConfig, Run, RunKind, Store};
 use serde_json::{json, Value};
 use tempfile::tempdir;
 use tokio::sync::{Barrier, Notify};
@@ -227,6 +227,13 @@ pub struct FakeRunner {
     requests: Mutex<Vec<RecordedRequest>>,
 }
 
+/// Capacidad de una llamada de comprobación de especificaciones.
+fn drift_capability(req: &AgentRequest) -> Option<&str> {
+    req.schema.as_ref()?.pointer("/properties/differences")?;
+    let rest = req.prompt.split_once("openspec/specs/")?.1;
+    Some(rest.split_once("/spec.md")?.0)
+}
+
 pub fn function_name(req: &AgentRequest) -> String {
     let folder = req
         .cwd
@@ -237,10 +244,16 @@ pub fn function_name(req: &AgentRequest) -> String {
         "comprehension".to_owned()
     } else if folder.ends_with("-design") {
         "design".to_owned()
+    } else if folder.ends_with("-simplicity") {
+        "simplicity".to_owned()
+    } else if folder.ends_with("-readiness") {
+        "readiness".to_owned()
     } else if folder.ends_with("-reproduccion") {
         "reproduction".to_owned()
     } else if folder.ends_with("-diff") {
         "diff".to_owned()
+    } else if let Some(capability) = drift_capability(req) {
+        format!("drift:{capability}")
     } else if req
         .schema
         .as_ref()
@@ -248,6 +261,20 @@ pub fn function_name(req: &AgentRequest) -> String {
         .is_some()
     {
         "drafter".to_owned()
+    } else if req
+        .schema
+        .as_ref()
+        .and_then(|schema| schema.pointer("/properties/queries"))
+        .is_some()
+    {
+        "search".to_owned()
+    } else if req
+        .schema
+        .as_ref()
+        .and_then(|schema| schema.pointer("/properties/goal"))
+        .is_some()
+    {
+        "scope".to_owned()
     } else if req.schema.is_some() {
         "reviewer".to_owned()
     } else if req.access == Access::EditFiles {
@@ -485,6 +512,9 @@ impl Fixture {
             setup: Vec::new(),
             checks: Vec::new(),
             check_timeout_secs: 30,
+            documents: Vec::new(),
+            document_exclusions: Vec::new(),
+            token_limit: None,
         }
     }
 
@@ -503,6 +533,7 @@ impl Fixture {
                 project,
                 models: harness_core::Models::default(),
                 kind,
+                depth: Depth::Quick,
             })
             .unwrap()
     }

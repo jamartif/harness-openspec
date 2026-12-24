@@ -7,14 +7,19 @@ use std::time::{Duration, Instant};
 
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_core::{
-    now_rfc3339, ApprovalView, CoreError, Decision, Engine, Event, Models, NewRun, Phase, Run,
-    RunKind, Scope, Store,
+    now_rfc3339, usage_report, ApprovalView, CoreError, Decision, Depth, DriftProgress,
+    DriftReport, Engine, Event, Models, NewRun, Phase, Run, RunKind, Scope, ScopeChoice,
+    ScopeDecision, Store, UsageReport,
 };
+use harness_workspace::branch_commit;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AppError;
-use crate::projects::{ensure_data_dir, AddProjectResult, Project, ProjectBranches, ProjectStore};
+use crate::projects::{
+    ensure_data_dir, normalize_models, AddProjectResult, DocumentsReport, Project, ProjectBranches,
+    ProjectStore,
+};
 
 const START_BUSY: &str =
     "Ya hay una ejecución en marcha en este proyecto. Espera a que termine o ponla en pausa.";
@@ -30,6 +35,13 @@ const DISCARD_BUSY: &str =
     "Hay una ejecución en marcha en este proyecto. Ponla en pausa antes de descartarla.";
 const REMOVE_BUSY: &str =
     "Hay una ejecución en marcha en este proyecto. Ponla en pausa antes de quitar el proyecto.";
+const BLANK_COMMENT: &str = "Escribe un comentario para pedir cambios.";
+const DRIFT_BUSY: &str = "Ya se están comprobando las especificaciones de este proyecto.";
+const REMOVE_DRIFT_BUSY: &str = "Se están comprobando las especificaciones de este proyecto. Cancela la comprobación antes de quitarlo.";
+const NO_SPECS: &str =
+    "Este proyecto todavía no tiene especificaciones. Se crean al entregar cambios.";
+const UNREADABLE_REPORT: &str = "No se pudo leer el último informe. Vuelve a comprobar.";
+const CLOSING: &str = "La aplicación se está cerrando y no acepta más trabajo.";
 const CLEAN_BUSY: &str = "Hay una ejecución en marcha en este proyecto. No se puede limpiar ahora.";
 
 /// Resumen de una ejecución para la lista de ejecuciones.
@@ -42,6 +54,7 @@ pub struct RunSummary {
     pub request: String,
     pub title: Option<String>,
     pub kind: RunKind,
+    pub depth: Depth,
     pub phase: Phase,
     pub working: bool,
     pub task_count: usize,
@@ -53,6 +66,28 @@ pub struct RunSummary {
 pub struct RunList {
     pub items: Vec<RunSummary>,
     pub warnings: Vec<String>,
+}
+
+/// Informe de uso de un proyecto, con avisos de las ejecuciones ilegibles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUsage {
+    pub report: UsageReport,
+    pub warnings: Vec<String>,
+}
+
+/// Comprobación de especificaciones de un proyecto y su último informe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriftState {
+    pub working: bool,
+    pub done: usize,
+    /// 0 hasta conocerlo.
+    pub total: usize,
+    pub report: Option<DriftReport>,
+    /// La rama de partida ya no está en el commit del informe.
+    pub stale: bool,
+    pub last_error: Option<String>,
 }
 
 /// Detalle de una ejecución y su estado en esta ventana.
@@ -104,9 +139,7 @@ impl DecisionInput {
                 scope,
             } => {
                 if comment.trim().is_empty() {
-                    return Err(AppError::invalid_simple(
-                        "Escribe un comentario para pedir cambios.",
-                    ));
+                    return Err(AppError::invalid_simple(BLANK_COMMENT));
                 }
                 let scope = match scope {
                     ScopeInput::Code => Scope::Code,
@@ -117,6 +150,49 @@ impl DecisionInput {
                     comment,
                     scope,
                 })
+            }
+        }
+    }
+}
+
+/// Decisión sobre el alcance tal como la envía la ventana.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ScopeDecisionInput {
+    Approve {
+        revision: u32,
+        alternative: usize,
+        answers: Vec<String>,
+        #[serde(default)]
+        comment: String,
+    },
+    RequestChanges {
+        revision: u32,
+        comment: String,
+    },
+}
+
+impl ScopeDecisionInput {
+    pub fn into_core(self) -> Result<ScopeChoice, AppError> {
+        match self {
+            ScopeDecisionInput::Approve {
+                revision,
+                alternative,
+                answers,
+                comment,
+            } => Ok(ScopeChoice::Approve {
+                revision,
+                decision: ScopeDecision {
+                    alternative,
+                    answers,
+                    comment,
+                },
+            }),
+            ScopeDecisionInput::RequestChanges { revision, comment } => {
+                if comment.trim().is_empty() {
+                    return Err(AppError::invalid_simple(BLANK_COMMENT));
+                }
+                Ok(ScopeChoice::RequestChanges { revision, comment })
             }
         }
     }
@@ -136,9 +212,18 @@ struct Reservation {
     since: Option<String>,
 }
 
+struct DriftJob {
+    cancel: CancellationToken,
+    done: usize,
+    total: usize,
+}
+
 struct State {
     reservations: HashMap<PathBuf, Reservation>,
     last_errors: HashMap<String, String>,
+    /// Comprobaciones de especificaciones en marcha, por proyecto.
+    drifts: HashMap<String, DriftJob>,
+    drift_errors: HashMap<String, String>,
     closing: bool,
 }
 
@@ -226,6 +311,99 @@ impl Drop for ReservationGuard {
     }
 }
 
+struct DriftGuard {
+    inner: Arc<Inner>,
+    project_id: String,
+    token: CancellationToken,
+}
+
+impl DriftGuard {
+    fn progress(&self, progress: DriftProgress) {
+        let mut state = lock_state(&self.inner);
+        if let Some(job) = state.drifts.get_mut(&self.project_id) {
+            job.done = progress.done;
+            job.total = progress.total;
+        }
+    }
+
+    fn finish(self, last_error: Option<String>) {
+        if let Some(error) = last_error {
+            lock_state(&self.inner)
+                .drift_errors
+                .insert(self.project_id.clone(), error);
+        }
+    }
+}
+
+impl Drop for DriftGuard {
+    fn drop(&mut self) {
+        lock_state(&self.inner).drifts.remove(&self.project_id);
+        self.inner.done.notify_all();
+        bump_changes(&self.inner);
+    }
+}
+
+/// Se llama con el estado bloqueado, para mirar y reservar de una vez.
+fn insert_drift(
+    inner: &Arc<Inner>,
+    state: &mut State,
+    project_id: &str,
+    busy_message: &str,
+) -> Result<DriftGuard, AppError> {
+    if state.closing {
+        return Err(AppError::busy(CLOSING));
+    }
+    if state.drifts.contains_key(project_id) {
+        return Err(AppError::busy(busy_message));
+    }
+    let token = CancellationToken::new();
+    state.drifts.insert(
+        project_id.to_owned(),
+        DriftJob {
+            cancel: token.clone(),
+            done: 0,
+            total: 0,
+        },
+    );
+    Ok(DriftGuard {
+        inner: inner.clone(),
+        project_id: project_id.to_owned(),
+        token,
+    })
+}
+
+/// Se llama con el estado bloqueado.
+fn insert_reservation(
+    inner: &Arc<Inner>,
+    state: &mut State,
+    repo: &Path,
+    id: Option<String>,
+    busy_message: &str,
+) -> Result<ReservationGuard, AppError> {
+    if state.closing {
+        return Err(AppError::busy(CLOSING));
+    }
+    if state.reservations.contains_key(repo) {
+        return Err(AppError::busy(busy_message));
+    }
+    let token = CancellationToken::new();
+    state.reservations.insert(
+        repo.to_path_buf(),
+        Reservation {
+            id,
+            cancel: token.clone(),
+            working: false,
+            since: None,
+        },
+    );
+    Ok(ReservationGuard {
+        inner: inner.clone(),
+        key: repo.to_path_buf(),
+        token,
+        disarmed: false,
+    })
+}
+
 fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
     match inner.state.lock() {
         Ok(guard) => guard,
@@ -243,6 +421,7 @@ fn is_working_phase(phase: &Phase) -> bool {
     matches!(
         phase,
         Phase::Preparing
+            | Phase::Scoping
             | Phase::Drafting
             | Phase::ReviewingSpec
             | Phase::Implementing { .. }
@@ -255,27 +434,12 @@ fn is_stopped(phase: &Phase, working: bool, has_last_error: bool) -> bool {
     !working && has_last_error && is_working_phase(phase)
 }
 
-fn validate_models(models: Models) -> Result<Models, AppError> {
+fn validate_models(mut models: Models) -> Result<Models, AppError> {
     let mut fields = std::collections::BTreeMap::new();
-    let mut models = models;
-    if models.drafter.model.trim().is_empty() {
-        fields.insert("models.drafter".to_owned(), "Elige un modelo.".to_owned());
-    }
-    if models.reviewer.model.trim().is_empty() {
-        fields.insert("models.reviewer".to_owned(), "Elige un modelo.".to_owned());
-    }
-    if models.implementer.model.trim().is_empty() {
-        fields.insert(
-            "models.implementer".to_owned(),
-            "Elige un modelo.".to_owned(),
-        );
-    }
+    normalize_models(&mut models, &mut fields);
     if !fields.is_empty() {
         return Err(AppError::invalid("Revisa los modelos marcados.", fields));
     }
-    models.drafter.model = models.drafter.model.trim().to_owned();
-    models.reviewer.model = models.reviewer.model.trim().to_owned();
-    models.implementer.model = models.implementer.model.trim().to_owned();
     Ok(models)
 }
 
@@ -299,6 +463,8 @@ impl RunManager {
                 state: Mutex::new(State {
                     reservations: HashMap::new(),
                     last_errors: HashMap::new(),
+                    drifts: HashMap::new(),
+                    drift_errors: HashMap::new(),
                     closing: false,
                 }),
                 done: Condvar::new(),
@@ -369,31 +535,7 @@ impl RunManager {
         busy_message: &str,
     ) -> Result<ReservationGuard, AppError> {
         let mut state = lock_state(&self.inner);
-        if state.closing {
-            return Err(AppError::busy(
-                "La aplicación se está cerrando y no acepta más trabajo.",
-            ));
-        }
-        if state.reservations.contains_key(repo) {
-            return Err(AppError::busy(busy_message));
-        }
-        let token = CancellationToken::new();
-        state.reservations.insert(
-            repo.to_path_buf(),
-            Reservation {
-                id,
-                cancel: token.clone(),
-                working: false,
-                since: None,
-            },
-        );
-        drop(state);
-        Ok(ReservationGuard {
-            inner: self.inner.clone(),
-            key: repo.to_path_buf(),
-            token,
-            disarmed: false,
-        })
+        insert_reservation(&self.inner, &mut state, repo, id, busy_message)
     }
 
     fn launch_advance(guard: ReservationGuard, id: String) {
@@ -439,12 +581,126 @@ impl RunManager {
         self.inner.projects.update(project).await
     }
 
+    pub async fn check_documents(
+        &self,
+        documents: Vec<String>,
+        exclusions: Vec<String>,
+    ) -> Result<DocumentsReport, AppError> {
+        self.inner
+            .projects
+            .check_documents(&documents, &exclusions)
+            .await
+    }
+
     pub async fn remove_project(&self, id: &str) -> Result<(), AppError> {
         let project = self.inner.projects.get(id)?;
-        let guard = self.reserve(&project.config.repo, None, REMOVE_BUSY)?;
+        let (guard, drift) = {
+            let mut state = lock_state(&self.inner);
+            let drift = insert_drift(&self.inner, &mut state, id, REMOVE_DRIFT_BUSY)?;
+            let repo = &project.config.repo;
+            match insert_reservation(&self.inner, &mut state, repo, None, REMOVE_BUSY) {
+                Ok(guard) => (guard, drift),
+                Err(err) => {
+                    // La reserva se suelta al caer, y para eso necesita el estado.
+                    drop(state);
+                    drop(drift);
+                    return Err(err);
+                }
+            }
+        };
         self.inner.projects.remove(id)?;
+        // El proyecto ya no está; si algo queda, no se puede hacer nada con ello.
+        let _ = self.inner.store.remove_drift(id);
+        lock_state(&self.inner).drift_errors.remove(id);
+        drop(drift);
         guard.finish_clean(None);
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Comprobación de especificaciones
+    // -----------------------------------------------------------------------
+
+    pub async fn start_drift(&self, id: &str) -> Result<(), AppError> {
+        self.inner.projects.get(id)?;
+        let guard = {
+            let mut state = lock_state(&self.inner);
+            let guard = insert_drift(&self.inner, &mut state, id, DRIFT_BUSY)?;
+            state.drift_errors.remove(id);
+            guard
+        };
+        // Se vuelve a leer: pudieron quitarlo o cambiarlo antes de reservar.
+        let project = self.inner.projects.get(id)?;
+        bump_changes(&self.inner);
+        tokio::spawn(async move {
+            let result = guard
+                .inner
+                .engine
+                .check_drift(
+                    &guard.project_id,
+                    &project.config,
+                    project.models.reviewer.clone(),
+                    &guard.token,
+                    &|progress| guard.progress(progress),
+                )
+                .await;
+            let error = match result {
+                Ok(_) | Err(CoreError::Cancelled) => None,
+                Err(CoreError::NoSpecs) => Some(NO_SPECS.to_owned()),
+                Err(err) => Some(AppError::from(err).message),
+            };
+            guard.finish(error);
+        });
+        Ok(())
+    }
+
+    /// Cancela la comprobación en marcha y espera a que termine.
+    pub async fn cancel_drift(&self, id: &str) -> Result<(), AppError> {
+        let mut changes = self.inner.changes.subscribe();
+        loop {
+            match lock_state(&self.inner).drifts.get(id) {
+                Some(job) => job.cancel.cancel(),
+                None => return Ok(()),
+            }
+            if changes.changed().await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+
+    pub async fn drift_state(&self, id: &str) -> Result<DriftState, AppError> {
+        let project = self.inner.projects.get(id)?;
+        let (job, mut last_error) = {
+            let state = lock_state(&self.inner);
+            let job = state.drifts.get(id).map(|job| (job.done, job.total));
+            (job, state.drift_errors.get(id).cloned())
+        };
+        let working = job.is_some();
+        let (done, total) = job.unwrap_or_default();
+        let report = match self.inner.store.load_drift_report(id) {
+            Ok(report) => report,
+            Err(_) => {
+                if !working {
+                    last_error.get_or_insert_with(|| UNREADABLE_REPORT.to_owned());
+                }
+                None
+            }
+        };
+        let mut stale = false;
+        if let Some(report) = report.as_ref().filter(|_| !working) {
+            let config = &project.config;
+            if let Ok(commit) = branch_commit(&config.repo, &config.base_branch).await {
+                stale = commit != report.commit || config.base_branch != report.branch;
+            }
+        }
+        Ok(DriftState {
+            working,
+            done,
+            total,
+            report,
+            stale,
+            last_error,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -484,12 +740,14 @@ impl RunManager {
             .reservations
             .values()
             .map(|reservation| reservation.cancel.clone())
+            .chain(state.drifts.values().map(|job| job.cancel.clone()))
             .collect();
         for token in tokens {
             token.cancel();
         }
         let deadline = Instant::now() + timeout;
-        while !state.reservations.is_empty() {
+        let busy = |state: &State| !state.reservations.is_empty() || !state.drifts.is_empty();
+        while busy(&state) {
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -500,7 +758,7 @@ impl RunManager {
                 Err(poisoned) => poisoned.into_inner(),
             };
             state = guard;
-            if outcome.timed_out() && !state.reservations.is_empty() {
+            if outcome.timed_out() && busy(&state) {
                 break;
             }
         }
@@ -552,6 +810,7 @@ impl RunManager {
                 request: run.request,
                 title,
                 kind: run.kind,
+                depth: run.depth,
                 phase: run.phase,
                 working,
                 task_count,
@@ -559,6 +818,17 @@ impl RunManager {
             });
         }
         Ok(RunList { items, warnings })
+    }
+
+    pub async fn project_usage(&self, id: &str) -> Result<ProjectUsage, AppError> {
+        let repo = self.inner.projects.get(id)?.config.repo;
+        let checks = self.inner.store.drift_calls(id)?;
+        let (mut runs, warnings) = self.inner.store.list()?;
+        runs.retain(|run| run.project.repo == repo);
+        Ok(ProjectUsage {
+            report: usage_report(&runs, &checks),
+            warnings,
+        })
     }
 
     pub async fn get_run(&self, id: &str) -> Result<RunDetails, AppError> {
@@ -616,6 +886,7 @@ impl RunManager {
         project_id: &str,
         request: &str,
         kind: RunKind,
+        depth: Option<Depth>,
     ) -> Result<String, AppError> {
         if request.trim().is_empty() {
             return Err(AppError::invalid_simple(
@@ -629,6 +900,7 @@ impl RunManager {
             project: project.config.clone(),
             models: project.models.clone(),
             kind,
+            depth: depth.unwrap_or_default(),
         })?;
         let id = run.id;
         let mut guard = guard;
@@ -687,6 +959,20 @@ impl RunManager {
         guard.mark_working(id)?;
         Self::launch_advance(guard, id.to_owned());
         Ok(())
+    }
+
+    pub async fn decide_scope(
+        &self,
+        id: &str,
+        decision: ScopeDecisionInput,
+    ) -> Result<(), AppError> {
+        let choice = decision.into_core()?;
+        let snapshot = self.inner.store.load(id)?;
+        self.run_and_continue(&snapshot, id, DECIDE_BUSY, || async {
+            self.inner.engine.decide_scope(id, choice).await?;
+            Ok(())
+        })
+        .await
     }
 
     async fn run_and_continue<F, Fut>(
@@ -835,7 +1121,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, project_id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, project_id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -862,7 +1148,7 @@ mod tests {
     async fn peticion_vacia_y_proyecto_inexistente_se_rechazan_sin_crear_nada() {
         let env = TestEnv::new();
         let project = add_project(&env.manager, &env.repo).await;
-        let err = commands::start_run(&env.manager, &project.id, "   \n ", RunKind::Change)
+        let err = commands::start_run(&env.manager, &project.id, "   \n ", RunKind::Change, None)
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Invalid);
@@ -874,6 +1160,7 @@ mod tests {
             "20261224-101112-ffff",
             "Haz algo",
             RunKind::Change,
+            None,
         )
         .await
         .unwrap_err();
@@ -892,9 +1179,15 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Añade algo", RunKind::Change)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Añade algo",
+            RunKind::Change,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
 
         let details = commands::get_run(&env.manager, &id).await.unwrap();
@@ -966,13 +1259,13 @@ mod tests {
         let project_a = project_id.clone();
         let first = tokio::spawn(async move {
             barrier_a.wait().await;
-            commands::start_run(&manager_a, &project_a, "Primera", RunKind::Change).await
+            commands::start_run(&manager_a, &project_a, "Primera", RunKind::Change, None).await
         });
         let manager_b = manager.clone();
         let project_b = project_id.clone();
         let second = tokio::spawn(async move {
             barrier.wait().await;
-            commands::start_run(&manager_b, &project_b, "Segunda", RunKind::Change).await
+            commands::start_run(&manager_b, &project_b, "Segunda", RunKind::Change, None).await
         });
         let first = first.await.unwrap();
         let second = second.await.unwrap();
@@ -1008,7 +1301,7 @@ mod tests {
                 finished: finished.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -1075,7 +1368,7 @@ mod tests {
                 finished: finished.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -1203,7 +1496,7 @@ mod tests {
         );
         env.push_happy_reviews();
 
-        let id = commands::start_run(&env.manager, &project.id, response, RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, response, RunKind::Change, None)
             .await
             .unwrap();
         let awaiting_spec = wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -1395,7 +1688,7 @@ mod tests {
         let failing = commands::update_project(&env.manager, failing)
             .await
             .unwrap();
-        let id = commands::start_run(&env.manager, &failing.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &failing.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
@@ -1465,7 +1758,7 @@ mod tests {
             .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
         env.runner
             .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
@@ -1516,7 +1809,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Roce", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Roce", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -1553,7 +1846,7 @@ mod tests {
                 started: started2.clone(),
             },
         );
-        let id2 = commands::start_run(&env2.manager, &project2.id, "Pánico", RunKind::Change)
+        let id2 = commands::start_run(&env2.manager, &project2.id, "Pánico", RunKind::Change, None)
             .await
             .unwrap();
         started2.notified().await;
@@ -1580,9 +1873,15 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "En marcha", RunKind::Change)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "En marcha",
+            RunKind::Change,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
 
         let err = commands::discard_run(&env.manager, &id).await.unwrap_err();
@@ -1642,7 +1941,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -1713,6 +2012,7 @@ mod tests {
                 project: project.clone(),
                 models: Models::default(),
                 kind: harness_core::RunKind::Change,
+                depth: harness_core::Depth::Quick,
             })
             .unwrap();
         let id1 = run1.id.clone();
@@ -1725,6 +2025,7 @@ mod tests {
                 project,
                 models: Models::default(),
                 kind: harness_core::RunKind::Change,
+                depth: harness_core::Depth::Quick,
             })
             .unwrap();
         let id2 = run2.id.clone();
@@ -1769,10 +2070,10 @@ mod tests {
                 started: started2.clone(),
             },
         );
-        let id1 = commands::start_run(&env.manager, &project1.id, "Uno", RunKind::Change)
+        let id1 = commands::start_run(&env.manager, &project1.id, "Uno", RunKind::Change, None)
             .await
             .unwrap();
-        let id2 = commands::start_run(&env.manager, &project2.id, "Dos", RunKind::Change)
+        let id2 = commands::start_run(&env.manager, &project2.id, "Dos", RunKind::Change, None)
             .await
             .unwrap();
         started1.notified().await;
@@ -1799,7 +2100,7 @@ mod tests {
         assert!(lock_state(&env.manager.inner).reservations.is_empty());
 
         let before = env.store.list().unwrap().0.len();
-        let err = commands::start_run(&env.manager, &project1.id, "Tarde", RunKind::Change)
+        let err = commands::start_run(&env.manager, &project1.id, "Tarde", RunKind::Change, None)
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Busy);
@@ -1832,7 +2133,7 @@ mod tests {
                 started: started1.clone(),
             },
         );
-        let id1 = commands::start_run(&env.manager, &project1.id, "Una", RunKind::Change)
+        let id1 = commands::start_run(&env.manager, &project1.id, "Una", RunKind::Change, None)
             .await
             .unwrap();
         started1.notified().await;
@@ -1845,7 +2146,7 @@ mod tests {
                 started: started2.clone(),
             },
         );
-        let id2 = commands::start_run(&env.manager, &project2.id, "Otra", RunKind::Change)
+        let id2 = commands::start_run(&env.manager, &project2.id, "Otra", RunKind::Change, None)
             .await
             .unwrap();
         started2.notified().await;
@@ -1902,7 +2203,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -1972,7 +2273,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -1998,7 +2299,7 @@ mod tests {
                     started: started.clone(),
                 },
             );
-            let id = commands::start_run(&env.manager, &project.id, "Petición", kind)
+            let id = commands::start_run(&env.manager, &project.id, "Petición", kind, None)
                 .await
                 .unwrap();
             started.notified().await;
@@ -2023,7 +2324,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Antigua", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Antigua", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -2149,7 +2450,7 @@ mod tests {
             .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
         env.runner
             .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
@@ -2177,7 +2478,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id2 = commands::start_run(&env2.manager, &project2.id, "Pausa", RunKind::Change)
+        let id2 = commands::start_run(&env2.manager, &project2.id, "Pausa", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -2204,9 +2505,15 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "En marcha", RunKind::Change)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "En marcha",
+            RunKind::Change,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
         let run_path = env.store.run_dir(&id).unwrap().join("run.json");
         let before = fs::read(&run_path).unwrap();
@@ -2329,7 +2636,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -2371,7 +2678,7 @@ mod tests {
             .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
         env.runner
             .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
@@ -2439,7 +2746,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -2473,7 +2780,7 @@ mod tests {
             },
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -2486,5 +2793,209 @@ mod tests {
         assert!(!details.working);
         assert_eq!(details.last_error, None);
         commands::discard_run(&env.manager, &id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn project_usage_solo_cuenta_las_ejecuciones_del_proyecto() {
+        let env = TestEnv::new();
+        let mine = env.manager.add_project(env.repo.to_str().unwrap()).await;
+        let mine = mine.unwrap().project;
+        let other = env.new_repo("otro");
+        let other = env.manager.add_project(other.to_str().unwrap()).await;
+        let other = other.unwrap().project;
+        for project in [&mine, &other] {
+            env.runner.reply_error(
+                "drafter",
+                AgentError::ModelUnavailable("sin cupo".to_owned()),
+            );
+            let id = env
+                .manager
+                .start_run(&project.id, "Petición", RunKind::Change, None)
+                .await
+                .unwrap();
+            env.manager.wait_idle_for_test(&id).await;
+        }
+
+        let usage = env.manager.project_usage(&mine.id).await.unwrap();
+
+        assert_eq!(usage.report.runs, 1);
+        assert_eq!(usage.report.models.len(), 1);
+        assert_eq!(usage.report.models[0].calls, 1);
+        assert_eq!(usage.report.models[0].failed, 1);
+        assert!(usage.warnings.is_empty());
+    }
+
+    fn write_spec(repo: &Path) {
+        fs::create_dir_all(repo.join("openspec/specs/pagos")).unwrap();
+        fs::write(
+            repo.join("openspec/specs/pagos/spec.md"),
+            "## Requirements\n\n### Requirement: Total\n\nEl sistema SHALL sumar.\n",
+        )
+        .unwrap();
+        git_ok(repo, &["add", "-A"]);
+        git_ok(repo, &["commit", "-q", "-m", "especificaciones"]);
+    }
+
+    async fn wait_drift(manager: &RunManager, id: &str) -> DriftState {
+        let mut changes = manager.inner.changes.subscribe();
+        loop {
+            let state = manager.drift_state(id).await.unwrap();
+            if !state.working {
+                return state;
+            }
+            changes.changed().await.unwrap();
+        }
+    }
+
+    fn park_drift(env: &TestEnv) -> Arc<Notify> {
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drift:pagos",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        started
+    }
+
+    #[tokio::test]
+    async fn la_comprobacion_informa_su_estado_cuenta_en_uso_y_se_puede_cancelar() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let id = project.id.as_str();
+
+        let state = commands::drift_state(&env.manager, id).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&state).unwrap(),
+            json!({"working": false, "done": 0, "total": 0, "report": null,
+                   "stale": false, "lastError": null})
+        );
+
+        commands::start_drift(&env.manager, id).await.unwrap();
+        let state = wait_drift(&env.manager, id).await;
+        assert_eq!(
+            state.last_error.as_deref(),
+            Some("Este proyecto todavía no tiene especificaciones. Se crean al entregar cambios.")
+        );
+
+        write_spec(&env.repo);
+        let difference = json!({
+            "requirement": "Total", "kind": "deviation", "priority": "high",
+            "summary": "Resta en vez de sumar.",
+            "evidence": [{"path": "src/app.js", "quote": "export const total = 10;"}],
+            "action": "code"
+        });
+        env.runner
+            .reply_json("drift:pagos", json!({"differences": [difference]}));
+        commands::start_drift(&env.manager, id).await.unwrap();
+        let state = wait_drift(&env.manager, id).await;
+        assert_eq!(state.last_error, None);
+        assert!(!state.stale);
+        let report = state.report.unwrap();
+        let value = serde_json::to_value(&report).unwrap();
+        let keys: BTreeSet<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from([
+                "branch",
+                "calls",
+                "capabilities",
+                "choice",
+                "commit",
+                "createdAt"
+            ])
+        );
+        assert_eq!(
+            value["capabilities"],
+            json!([{"name": "pagos", "requirements": 1, "error": null, "differences": [difference]}])
+        );
+
+        git_ok(&env.repo, &["commit", "-q", "--allow-empty", "-m", "otro"]);
+        assert!(commands::drift_state(&env.manager, id).await.unwrap().stale);
+
+        let started = park_drift(&env);
+        commands::start_drift(&env.manager, id).await.unwrap();
+        started.notified().await;
+        let state = commands::drift_state(&env.manager, id).await.unwrap();
+        assert!(state.working);
+        assert!(!state.stale);
+        assert_eq!((state.done, state.total), (0, 1));
+        let err = commands::start_drift(&env.manager, id).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert_eq!(
+            err.message,
+            "Ya se están comprobando las especificaciones de este proyecto."
+        );
+        let err = commands::remove_project(&env.manager, id)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.message,
+            "Se están comprobando las especificaciones de este proyecto. Cancela la comprobación antes de quitarlo."
+        );
+
+        commands::cancel_drift(&env.manager, id).await.unwrap();
+        let state = commands::drift_state(&env.manager, id).await.unwrap();
+        assert!(!state.working);
+        assert_eq!(state.last_error, None);
+        assert_eq!(state.report, Some(report));
+        commands::cancel_drift(&env.manager, id).await.unwrap();
+
+        let usage = commands::project_usage(&env.manager, id).await.unwrap();
+        assert_eq!(usage.report.runs, 0);
+        assert_eq!(usage.report.models.len(), 1);
+        assert_eq!(usage.report.models[0].calls, 2);
+        assert_eq!(usage.report.models[0].failed, 1);
+
+        let dir = env.store.drift_dir(id).unwrap();
+        fs::write(dir.join("report.json"), "{roto").unwrap();
+        let state = commands::drift_state(&env.manager, id).await.unwrap();
+        assert_eq!(state.report, None);
+        assert_eq!(
+            state.last_error.as_deref(),
+            Some("No se pudo leer el último informe. Vuelve a comprobar.")
+        );
+
+        commands::remove_project(&env.manager, id).await.unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn el_cierre_cancela_las_comprobaciones_y_no_admite_nuevas() {
+        let env = TestEnv::new();
+        write_spec(&env.repo);
+        let project = add_project(&env.manager, &env.repo).await;
+        let started = park_drift(&env);
+        commands::start_drift(&env.manager, &project.id)
+            .await
+            .unwrap();
+        started.notified().await;
+
+        let manager = env.manager.clone();
+        tokio::task::spawn_blocking(move || manager.shutdown(Duration::from_secs(5)))
+            .await
+            .unwrap();
+
+        assert!(lock_state(&env.manager.inner).drifts.is_empty());
+        let state = commands::drift_state(&env.manager, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(state.report, None);
+        assert_eq!(state.last_error, None);
+        assert!(!env
+            .store
+            .drift_dir(&project.id)
+            .unwrap()
+            .join("work")
+            .exists());
+        let err = commands::start_drift(&env.manager, &project.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
     }
 }

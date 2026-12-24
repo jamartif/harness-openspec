@@ -8,7 +8,7 @@ use harness_workspace::{Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
 use crate::checks::{run_checks, run_command};
-use crate::model::{CoreError, EventKind, Phase, Run};
+use crate::model::{CoreError, Depth, EventKind, Phase, Run};
 use crate::openspec::OpenSpec;
 
 use super::{Engine, PhaseError, PhaseResult};
@@ -206,6 +206,9 @@ pub(super) async fn prepare(
 
     run.base_commit = Some(base_commit);
     run.head = Some(head);
-    run.phase = Phase::Drafting;
+    run.phase = match run.depth {
+        Depth::Full => Phase::Scoping,
+        Depth::Quick => Phase::Drafting,
+    };
     Ok(())
 }

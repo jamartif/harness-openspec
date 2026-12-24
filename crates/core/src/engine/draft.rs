@@ -1,31 +1,49 @@
 //! Fase de redacción del borrador de OpenSpec.
 
-use std::path::Path;
+use std::fs;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use harness_agents::{Access, AgentError, AgentReply};
+use harness_knowledge::{fragments as corpus_fragments, load, search, Corpus, UnreadableReason};
 use harness_workspace::{Workspace, WorkspaceError};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{Change, Check, CoreError, EventKind, Finding, Phase, Role, Run, RunKind, Task};
+use crate::model::{
+    Change, Check, CoreError, EventKind, Finding, Knowledge, KnowledgeFragment, Phase, Role, Run,
+    RunKind, Task,
+};
 use crate::openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
     DraftRules, DraftStage, OpenSpec, REPRODUCTION_TASK_TITLE,
 };
 use crate::prompts::{
-    draft, draft_bug, draft_feedback_from_comment, draft_feedback_from_findings,
-    draft_feedback_from_validation,
+    draft_bug_with_documents, draft_feedback_from_comment, draft_feedback_from_findings,
+    draft_feedback_from_validation, draft_with_scope, format_approved_scope, format_documents,
+    search_documents as search_documents_prompt,
 };
 
 use super::calls::{agent_help, CallReply};
 use super::{Engine, PhaseError, PhaseResult};
 
 const PREVIOUS_REPLY_CHARS: usize = 20_000;
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const SEARCH_FRAGMENTS: usize = 12;
+const SEARCH_CHARS: usize = 24_000;
+const DOCUMENT_LIST_CHARS: usize = 12_000;
+const MAX_UNREADABLE_WARNINGS: usize = 10;
 
 fn ws_help(reason: &str, err: WorkspaceError) -> PhaseError {
     PhaseError::help(reason, err.to_string())
 }
 
-fn parse_draft_reply(reply: &AgentReply) -> Result<DraftOutput, String> {
+pub(super) fn parse_json_reply<T: DeserializeOwned>(reply: &AgentReply) -> Result<T, String> {
     if let Some(value) = &reply.json {
         serde_json::from_value(value.clone())
             .map_err(|err| format!("el JSON no tiene el esquema esperado: {err}"))
@@ -36,6 +54,293 @@ fn parse_draft_reply(reply: &AgentReply) -> Result<DraftOutput, String> {
         }
         serde_json::from_str(text).map_err(|err| format!("la respuesta no es JSON válido: {err}"))
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchOutput {
+    queries: Vec<String>,
+}
+
+fn parse_search_reply(reply: &AgentReply) -> Result<Vec<String>, String> {
+    let output: SearchOutput = parse_json_reply(reply)?;
+    Ok(output
+        .queries
+        .into_iter()
+        .map(|query| query.trim().to_owned())
+        .filter(|query| !query.is_empty())
+        .take(8)
+        .collect())
+}
+
+fn search_schema() -> serde_json::Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["queries"],
+        "properties": {
+            "queries": {
+                "type": "array",
+                "items": { "type": "string" }
+            }
+        }
+    })
+}
+
+fn format_search_documents(corpus: &Corpus) -> String {
+    let mut text = String::new();
+    for file in &corpus.files {
+        text.push_str("- ");
+        text.push_str(&file.path);
+        text.push('\n');
+        for title in file
+            .sections
+            .iter()
+            .filter_map(|section| section.title.as_deref())
+        {
+            text.push_str("  - ");
+            text.push_str(title);
+            text.push('\n');
+        }
+    }
+    if text.chars().count() > DOCUMENT_LIST_CHARS {
+        text = text.chars().take(DOCUMENT_LIST_CHARS).collect();
+    }
+    text
+}
+
+fn unreadable_reason_label(reason: UnreadableReason) -> &'static str {
+    match reason {
+        UnreadableReason::MissingFolder => "no se encuentra la carpeta",
+        UnreadableReason::Denied => "no hay permiso para leerlo",
+        UnreadableReason::Scanned => "escaneado",
+        UnreadableReason::Locked => "protegido con contraseña",
+        UnreadableReason::Damaged => "no se puede abrir",
+        UnreadableReason::TooBig => "ocupa más de 20 MB",
+        UnreadableReason::Timeout => "ha tardado demasiado",
+        UnreadableReason::Limit => "demasiados archivos",
+    }
+}
+
+fn unreadable_warning(unreadable: &[harness_knowledge::Unreadable]) -> Option<String> {
+    if unreadable.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = unreadable
+        .iter()
+        .take(MAX_UNREADABLE_WARNINGS)
+        .map(|item| format!("{} ({})", item.path, unreadable_reason_label(item.reason)))
+        .collect();
+    let count = unreadable.len();
+    let mut listed_text = listed.join(", ");
+    if count > MAX_UNREADABLE_WARNINGS {
+        listed_text.push_str(", …");
+    }
+    if count == 1 {
+        Some(format!("No se ha podido leer 1 documento: {listed_text}"))
+    } else {
+        Some(format!(
+            "No se han podido leer {count} documentos: {listed_text}"
+        ))
+    }
+}
+
+struct TempSearchDir {
+    path: PathBuf,
+}
+
+impl TempSearchDir {
+    fn create(run_dir: &Path) -> io::Result<Self> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..100 {
+            let number = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = run_dir.join(format!(".buscador-{}-{number}", std::process::id()));
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no se pudo crear una carpeta temporal única para la búsqueda",
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempSearchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+pub(super) async fn prepare_knowledge(
+    engine: &Engine,
+    run: &mut Run,
+    cancel: &CancellationToken,
+    procs: &Path,
+) -> PhaseResult<()> {
+    let cache_dir = engine.store.knowledge_dir();
+    let corpus = match load(
+        &run.project.documents,
+        &run.project.document_exclusions,
+        &cache_dir,
+        Some(procs),
+        cancel,
+    )
+    .await
+    {
+        Ok(corpus) => corpus,
+        Err(err) => {
+            if cancel.is_cancelled() || err.kind() == io::ErrorKind::Interrupted {
+                return Err(PhaseError::Cancelled);
+            }
+            return Err(PhaseError::Store(err.into()));
+        }
+    };
+    if cancel.is_cancelled() {
+        return Err(PhaseError::Cancelled);
+    }
+
+    if let Some(warning) = unreadable_warning(&corpus.unreadable) {
+        engine.event(&run.id, EventKind::Warning, &warning)?;
+    }
+    if !corpus.unmatched_exclusions.is_empty() {
+        engine.event(
+            &run.id,
+            EventKind::Warning,
+            &format!(
+                "Estas exclusiones no coinciden con ningún archivo: {}",
+                corpus.unmatched_exclusions.join(", ")
+            ),
+        )?;
+    }
+
+    let feedback = run.spec_feedback.as_ref().map(|item| item.comment.clone());
+    if corpus_fragments(&corpus).is_empty() {
+        run.knowledge = Some(Knowledge {
+            feedback,
+            files: corpus.files.len(),
+            unreadable: corpus.unreadable,
+            queries: Vec::new(),
+            fragments: Vec::new(),
+        });
+        engine.event(
+            &run.id,
+            EventKind::Warning,
+            "No hay documentos legibles en las carpetas del proyecto.",
+        )?;
+        engine.store.save(run).map_err(PhaseError::Store)?;
+        return Ok(());
+    }
+
+    let document_list = format_search_documents(&corpus);
+    let prompt = search_documents_prompt(
+        &run.request,
+        feedback.as_deref().unwrap_or(""),
+        &document_list,
+    )
+    .map_err(|err| {
+        PhaseError::help(
+            "No se pudo preparar el prompt del buscador de documentos",
+            err.to_string(),
+        )
+    })?;
+    if cancel.is_cancelled() {
+        return Err(PhaseError::Cancelled);
+    }
+
+    let run_dir = engine.store.run_dir(&run.id).map_err(PhaseError::Store)?;
+    let search_dir =
+        TempSearchDir::create(&run_dir).map_err(|err| PhaseError::Store(err.into()))?;
+    let choice = run.models.drafter.clone();
+    let call = engine
+        .call_agent(
+            &run.id,
+            "Buscador de documentos",
+            Role::Drafter,
+            choice,
+            Access::ReadOnly,
+            search_dir.path().to_path_buf(),
+            prompt,
+            Some(search_schema()),
+            SEARCH_TIMEOUT,
+            cancel,
+        )
+        .await
+        .map_err(PhaseError::Store)?;
+    run.calls.push(call.record);
+    let reply = call.reply;
+    drop(search_dir);
+    let agent_queries = match reply {
+        CallReply::Cancelled => return Err(PhaseError::Cancelled),
+        CallReply::Agent(err) => {
+            engine.event(
+                &run.id,
+                EventKind::Warning,
+                &format!(
+                    "El buscador de documentos falló; se busca solo con la petición y el comentario: {err}"
+                ),
+            )?;
+            Vec::new()
+        }
+        CallReply::Reply(reply) => match parse_search_reply(&reply) {
+            Ok(queries) => queries,
+            Err(err) => {
+                engine.event(
+                    &run.id,
+                    EventKind::Warning,
+                    &format!(
+                        "El buscador de documentos devolvió una respuesta no válida; se busca solo con la petición y el comentario: {err}"
+                    ),
+                )?;
+                Vec::new()
+            }
+        },
+    };
+
+    let mut search_queries = vec![run.request.clone()];
+    if let Some(comment) = &feedback {
+        search_queries.push(comment.clone());
+    }
+    search_queries.extend(agent_queries.iter().cloned());
+    if cancel.is_cancelled() {
+        return Err(PhaseError::Cancelled);
+    }
+
+    let (results, corpus) = tokio::task::spawn_blocking(move || {
+        let results = search(&corpus, &search_queries, SEARCH_FRAGMENTS, SEARCH_CHARS);
+        (results, corpus)
+    })
+    .await
+    .map_err(|err| PhaseError::help("No se pudo buscar en los documentos", err.to_string()))?;
+    if cancel.is_cancelled() {
+        return Err(PhaseError::Cancelled);
+    }
+    let fragments = results
+        .into_iter()
+        .enumerate()
+        .map(|(index, fragment)| KnowledgeFragment {
+            id: format!("D{}", index + 1),
+            fragment,
+        })
+        .collect();
+    run.knowledge = Some(Knowledge {
+        feedback,
+        files: corpus.files.len(),
+        unreadable: corpus.unreadable,
+        queries: agent_queries,
+        fragments,
+    });
+    engine.store.save(run).map_err(PhaseError::Store)?;
+    Ok(())
 }
 
 fn base_feedback(run: &Run) -> String {
@@ -97,6 +402,16 @@ fn draft_stage(run: &Run) -> DraftStage {
 }
 
 fn draft_rules(run: &Run) -> DraftRules {
+    let fragments = if run.project.documents.is_empty() {
+        None
+    } else {
+        Some(
+            run.knowledge
+                .as_ref()
+                .map(|knowledge| knowledge.fragments.clone())
+                .unwrap_or_default(),
+        )
+    };
     DraftRules {
         kind: run.kind,
         passing_checks: run
@@ -106,6 +421,14 @@ fn draft_rules(run: &Run) -> DraftRules {
             .map(|result| result.name.clone())
             .collect(),
         stage: draft_stage(run),
+        // Un resultado puede no tener código, y una redacción nueva borra los
+        // commits de las tareas: los intentos superados lo recuerdan.
+        has_code: run.attempts.iter().any(|attempt| attempt.passed)
+            || run
+                .change
+                .as_ref()
+                .is_some_and(|change| change.tasks.iter().any(|task| task.commit.is_some())),
+        fragments,
     }
 }
 
@@ -118,41 +441,25 @@ fn passing_checks(run: &Run, rules: &DraftRules) -> Vec<Check> {
         .collect()
 }
 
+pub(super) enum DrafterReply {
+    Reply(AgentReply),
+    Invalid(String),
+}
+
+/// Llama a quien redacta, en solo lectura y con la copia protegida, y
+/// descarta lo que haya modificado.
 #[allow(clippy::too_many_arguments)]
-async fn attempt_draft(
+pub(super) async fn call_drafter(
     engine: &Engine,
     run: &mut Run,
     ws: &Workspace,
     head: &str,
-    openspec: &OpenSpec,
+    label: &str,
+    prompt: String,
     schema: &serde_json::Value,
-    rules: &DraftRules,
-    retry: Option<&(String, String)>,
     cancel: &CancellationToken,
-    procs: &Path,
-) -> PhaseResult<DraftAttempt> {
-    let mut feedback = base_feedback(run);
-    if let Some((errors, previous)) = retry {
-        let trimmed: String = previous.chars().take(PREVIOUS_REPLY_CHARS).collect();
-        let validation = draft_feedback_from_validation(errors, &trimmed);
-        if !feedback.is_empty() {
-            feedback.push_str("\n\n");
-        }
-        feedback.push_str(&validation);
-    }
-    let prompt = if run.kind == RunKind::Bug {
-        let checks = passing_checks(run, rules);
-        draft_bug(&run.request, &checks, rules.stage, &feedback)
-    } else {
-        draft(&run.request, &feedback)
-    }
-    .map_err(|err| {
-        PhaseError::help(
-            "No se pudo preparar el prompt del redactor",
-            err.to_string(),
-        )
-    })?;
-
+) -> PhaseResult<DrafterReply> {
+    let who = label.to_lowercase();
     if cancel.is_cancelled() {
         return Err(PhaseError::Cancelled);
     }
@@ -163,7 +470,7 @@ async fn attempt_draft(
     let call = match engine
         .call_agent(
             &run.id,
-            "Redactor",
+            label,
             Role::Drafter,
             choice,
             Access::ReadOnly,
@@ -196,31 +503,26 @@ async fn attempt_draft(
         CallReply::Cancelled => return Err(PhaseError::Cancelled),
         CallReply::Agent(AgentError::Cancelled) => return Err(PhaseError::Cancelled),
         CallReply::Agent(AgentError::InvalidReply(message)) => {
-            return Ok(DraftAttempt::Retry(RetryInfo {
-                reason: "El redactor devolvió una respuesta no válida",
-                errors: message,
-                previous: String::new(),
-                wrote: false,
-            }));
+            return Ok(DrafterReply::Invalid(message));
         }
-        CallReply::Agent(err) => return Err(agent_help("Redactor", &err)),
+        CallReply::Agent(err) => return Err(agent_help(label, &err)),
         CallReply::Reply(reply) => reply,
     };
 
     let changed = ws
         .changed_files()
         .await
-        .map_err(|err| ws_help("No se pudo comprobar la copia tras el redactor", err))?;
+        .map_err(|err| ws_help(&format!("No se pudo comprobar la copia tras el {who}"), err))?;
     if !changed.is_empty() {
         let paths: Vec<String> = changed.iter().map(|file| file.path.clone()).collect();
         ws.reset(head)
             .await
-            .map_err(|err| ws_help("No se pudo limpiar la copia tras el redactor", err))?;
+            .map_err(|err| ws_help(&format!("No se pudo limpiar la copia tras el {who}"), err))?;
         engine.event(
             &run.id,
             EventKind::Warning,
             &format!(
-                "El redactor modificó la copia; se descartan: {}",
+                "El {who} modificó la copia; se descartan: {}",
                 paths.join(", ")
             ),
         )?;
@@ -229,8 +531,73 @@ async fn attempt_draft(
     if cancel.is_cancelled() {
         return Err(PhaseError::Cancelled);
     }
+    Ok(DrafterReply::Reply(reply))
+}
 
-    let draft = match parse_draft_reply(&reply) {
+#[allow(clippy::too_many_arguments)]
+async fn attempt_draft(
+    engine: &Engine,
+    run: &mut Run,
+    ws: &Workspace,
+    head: &str,
+    openspec: &OpenSpec,
+    schema: &serde_json::Value,
+    rules: &DraftRules,
+    retry: Option<&(String, String)>,
+    cancel: &CancellationToken,
+    procs: &Path,
+) -> PhaseResult<DraftAttempt> {
+    let mut feedback = base_feedback(run);
+    if let Some((errors, previous)) = retry {
+        let trimmed: String = previous.chars().take(PREVIOUS_REPLY_CHARS).collect();
+        let validation = draft_feedback_from_validation(errors, &trimmed);
+        if !feedback.is_empty() {
+            feedback.push_str("\n\n");
+        }
+        feedback.push_str(&validation);
+    }
+    let documents = if rules.fragments.is_some() {
+        format_documents(rules.fragments.as_deref().unwrap_or(&[])).map_err(|err| {
+            PhaseError::help(
+                "No se pudo preparar el prompt del redactor",
+                err.to_string(),
+            )
+        })?
+    } else {
+        String::new()
+    };
+    let scope = run
+        .scoping
+        .as_ref()
+        .and_then(format_approved_scope)
+        .unwrap_or_default();
+    let prompt = if run.kind == RunKind::Bug {
+        let checks = passing_checks(run, rules);
+        draft_bug_with_documents(&run.request, &checks, rules.stage, &feedback, &documents)
+    } else {
+        draft_with_scope(&run.request, &feedback, &documents, &scope)
+    }
+    .map_err(|err| {
+        PhaseError::help(
+            "No se pudo preparar el prompt del redactor",
+            err.to_string(),
+        )
+    })?;
+
+    let reply =
+        match call_drafter(engine, run, ws, head, "Redactor", prompt, schema, cancel).await? {
+            DrafterReply::Reply(reply) => reply,
+            DrafterReply::Invalid(errors) => {
+                return Ok(DraftAttempt::Retry(RetryInfo {
+                    reason: "El redactor devolvió una respuesta no válida",
+                    errors,
+                    previous: String::new(),
+                    wrote: false,
+                }));
+            }
+        };
+
+    let draft = match parse_json_reply::<DraftOutput>(&reply) {
         Ok(draft) => draft,
         Err(errors) => {
             return Ok(DraftAttempt::Retry(RetryInfo {
@@ -346,6 +713,14 @@ async fn attempt_draft(
     } else {
         (None, None)
     };
+    let (sources, conflicts) = if rules.fragments.is_some() {
+        (
+            draft.sources.clone().unwrap_or_default(),
+            draft.conflicts.clone().unwrap_or_default(),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let change = Change {
         id: change_id,
         title: draft.title,
@@ -355,6 +730,8 @@ async fn attempt_draft(
         overview: draft.overview,
         no_reproduction_reason,
         tasks,
+        sources,
+        conflicts,
     };
     Ok(DraftAttempt::Done(Box::new(DraftSuccess {
         change,
@@ -399,7 +776,19 @@ pub(super) async fn drafting(
 
     let openspec = OpenSpec::locate(&engine.dirs)
         .map_err(|err| PhaseError::help("No se encontró OpenSpec", err.to_string()))?;
-    let schema = draft_schema(run.kind);
+    let has_documents = !run.project.documents.is_empty();
+    if has_documents {
+        let needs_search = match &run.knowledge {
+            None => true,
+            Some(knowledge) => run.spec_feedback.as_ref().is_some_and(|feedback| {
+                knowledge.feedback.as_deref() != Some(feedback.comment.as_str())
+            }),
+        };
+        if needs_search {
+            prepare_knowledge(engine, run, cancel, procs).await?;
+        }
+    }
+    let schema = draft_schema(run.kind, has_documents);
     let rules = draft_rules(run);
 
     let mut retry: Option<(String, String)> = None;

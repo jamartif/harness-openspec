@@ -4,6 +4,7 @@
     CLI_NAMES,
     approvalView,
     decideRun,
+    decideScope,
     discardRun,
     getRun,
     pauseRun,
@@ -18,6 +19,7 @@
     type Run,
     type RunDetails,
     type RunEvent,
+    type ScopeInput,
   } from './api';
   import ChecksList from './ChecksList.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
@@ -33,6 +35,8 @@
     latestBlockingFindings,
     latestFindings,
   } from './Reviews.svelte';
+  import ScopeDecision from './ScopeDecision.svelte';
+  import ScopeSummary from './ScopeSummary.svelte';
   import SpecDecision from './SpecDecision.svelte';
   import SpecSummary from './SpecSummary.svelte';
   import Tabs from './Tabs.svelte';
@@ -42,6 +46,14 @@
   import { parseDiff } from './diff';
   import { duration, relativeTime } from './format';
   import { isWorkPhase, runLine } from './phases';
+  import {
+    approvedScope,
+    clearScopeDrafts,
+    loadScopeSelection,
+    saveScopeSelection,
+    type ScopeSelection,
+  } from './scope';
+  import { effectiveEscalation } from './usage';
 
   type Props = {
     runId: string;
@@ -110,6 +122,7 @@
   let runViewEl = $state<HTMLElement | undefined>(undefined);
   let activeTab = $state<TabId>('resumen');
   let diffFocusPath = $state<string | null>(null);
+  let scopeEdit = $state<(ScopeSelection & { key: string }) | null>(null);
 
   let destroyed = false;
   let generation = 0;
@@ -164,6 +177,7 @@
     phase: Phase,
   ): { role: keyof Models; label: string } | null {
     switch (phase.name) {
+      case 'scoping':
       case 'drafting':
         return { role: 'drafter', label: 'Redactar' };
       case 'reviewingSpec':
@@ -181,6 +195,22 @@
 
   const awaitingSpec = $derived(run?.phase.name === 'awaitingSpec');
   const awaitingResult = $derived(run?.phase.name === 'awaitingResult');
+  const awaitingScope = $derived(run?.phase.name === 'awaitingScope');
+  const scopeKey = $derived(
+    run?.scoping ? `${run.id}:${run.scoping.revision}` : '',
+  );
+  const scopeSelection = $derived.by((): ScopeSelection | null => {
+    if (!run?.scoping) return null;
+    if (scopeEdit?.key === scopeKey) return scopeEdit;
+    return loadScopeSelection(run.id, run.scoping);
+  });
+  const documents = $derived.by(() => {
+    const files = approval?.documents ?? [];
+    const content = run ? approvedScope(run) : null;
+    if (content === null) return files;
+    const title = 'Alcance aprobado';
+    return [{ path: title, title, content }, ...files];
+  });
   const needsHelp = $derived(run?.phase.name === 'needsHelp');
   const delivered = $derived(run?.phase.name === 'delivered');
   const discarded = $derived(run?.phase.name === 'discarded');
@@ -278,7 +308,7 @@
         label: `Comprobaciones (${checksInfo.checks.length})`,
       });
     }
-    if (approval && approval.documents.length > 0) {
+    if (documents.length > 0) {
       tabs.push({ id: 'documentos', label: 'Documentos' });
     }
     if (reviewInfo.reviews.length > 0) {
@@ -322,9 +352,13 @@
       taskCount: run.change?.tasks.length ?? 0,
       stopped: false,
     });
-    const secondAttempt =
-      run.phase.name === 'implementing' && run.phase.attempt > 1;
-    return secondAttempt ? `${line}. Segundo intento` : line;
+    if (run.phase.name !== 'implementing' || run.phase.attempt <= 1) {
+      return line;
+    }
+    if (run.phase.attempt === 2) return `${line}. Segundo intento`;
+    return effectiveEscalation(run.models)
+      ? `${line}. Con el modelo de refuerzo`
+      : `${line}. Tercer intento`;
   });
 
   const workingNote = $derived.by((): string | undefined => {
@@ -339,7 +373,11 @@
     const role = roleForPhase(run.phase);
     let modelPart: string | null = null;
     if (role && run.models?.[role.role]) {
-      const choice = run.models[role.role];
+      const escalation =
+        run.phase.name === 'implementing' && run.phase.attempt === 3
+          ? effectiveEscalation(run.models)
+          : null;
+      const choice = escalation ?? run.models[role.role]!;
       const cli = CLI_NAMES[choice.cli] ?? choice.cli;
       // El proveedor que antepone OpenCode no ayuda a reconocer el modelo.
       modelPart = `${choice.model.split('/').pop()} con ${cli}`;
@@ -364,7 +402,16 @@
       run.phase.name === 'awaitingSpec' ||
       run.phase.name === 'awaitingResult';
 
-    if (awaiting) {
+    if (run.phase.name === 'awaitingScope') {
+      if (staleNotice) {
+        list.push({
+          key: 'stale',
+          tone: 'warning',
+          text: staleNotice,
+          role: 'status',
+        });
+      }
+    } else if (awaiting) {
       if (staleNotice) {
         list.push({
           key: 'stale',
@@ -590,7 +637,7 @@
       next.phase.name === 'awaitingResult';
     if (!awaiting) {
       clearApproval();
-      staleNotice = null;
+      if (next.phase.name !== 'awaitingScope') staleNotice = null;
       return;
     }
     if (
@@ -889,6 +936,7 @@
     copyError = null;
     activeTab = 'resumen';
     diffFocusPath = null;
+    scopeEdit = null;
     lastPhaseKey = null;
     lastPhase = null;
     notifiedPhaseKey = null;
@@ -1051,6 +1099,47 @@
           staleNotice =
             'El contenido ha cambiado desde que se mostró. Se ha cargado la versión actual; revísala y vuelve a decidir.';
           await loadApproval(gen, id);
+        } else {
+          actionError = appError.message;
+        }
+      }
+      return false;
+    } finally {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        submitting = false;
+      }
+    }
+  }
+
+  function updateScope(selection: ScopeSelection) {
+    if (!run?.scoping) return;
+    scopeEdit = { ...selection, key: scopeKey };
+    saveScopeSelection(run.id, run.scoping.revision, selection);
+  }
+
+  async function handleScope(input: ScopeInput): Promise<boolean> {
+    if (submitting || !run) return false;
+    const gen = generation;
+    const id = currentRunId;
+    const focusCapture = captureDecisionFocus();
+    submitting = true;
+    actionError = null;
+    staleNotice = null;
+    try {
+      await decideScope(id, input);
+      clearScopeDrafts(id, input.revision);
+      if (!destroyed && gen === generation && id === currentRunId) {
+        scheduleDecisionFocus(focusCapture);
+        requestCycle(gen, { followUp: true, invalidateCycle: true });
+      }
+      return true;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        const appError = toAppError(error);
+        if (appError.code === 'stale') {
+          staleNotice =
+            'El contenido ha cambiado desde que se mostró. Se ha cargado la versión actual; revísala y vuelve a decidir.';
+          requestCycle(gen, { invalidateCycle: true });
         } else {
           actionError = appError.message;
         }
@@ -1292,6 +1381,15 @@
           <ResultSummary view={approval} onOpenFile={openDiffAt} />
         {/if}
       {/if}
+    {:else if awaitingScope}
+      {#if run.scoping && scopeSelection}
+        <ScopeSummary
+          proposal={run.scoping.proposal}
+          selection={scopeSelection}
+          disabled={submitting}
+          onChange={updateScope}
+        />
+      {/if}
     {:else if needsHelp}
       <HelpSummary run={run} {onOpenProjectSettings} />
     {:else if delivered}
@@ -1360,6 +1458,7 @@
         resumePhase={run.help?.resumePhase ?? null}
         {working}
         {stopped}
+        depth={run.depth}
       />
     </header>
 
@@ -1412,9 +1511,7 @@
             {onOpenProjectSettings}
           />
         {:else if activeTab === 'documentos'}
-          {#if approval}
-            <Documents documents={approval.documents} />
-          {/if}
+          <Documents {documents} />
         {:else if activeTab === 'revision'}
           <Reviews reviews={reviewInfo.reviews} title={reviewInfo.title} />
         {:else if activeTab === 'registro'}
@@ -1456,6 +1553,20 @@
           onApprove={handleApprove}
           onRequestChanges={handleRequestChanges}
         />
+      {/if}
+    {:else if awaitingScope}
+      {#if run.scoping && scopeSelection}
+        {#key scopeKey}
+          <ScopeDecision
+            runId={run.id}
+            scoping={run.scoping}
+            selection={scopeSelection}
+            busy={submitting}
+            notices={barNoticesSnippet}
+            noticeCount={barNotices.length}
+            onDecide={handleScope}
+          />
+        {/key}
       {/if}
     {:else if needsHelp}
       <HelpDecision

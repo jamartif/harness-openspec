@@ -4,6 +4,7 @@ use std::io;
 use std::path::PathBuf;
 
 use harness_agents::{AgentError, ExecCli, ModelChoice, Usage};
+use harness_knowledge::{Fragment, Unreadable};
 use harness_workspace::{ChangedFile, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -18,6 +19,66 @@ pub enum RunKind {
     #[default]
     Change,
     Bug,
+}
+
+/// Revisión elegida al pedir un cambio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Depth {
+    #[default]
+    Quick,
+    Full,
+}
+
+/// Alcance propuesto antes de redactar y lo que se decidió sobre él.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Scoping {
+    /// 1 en la primera; sube con cada propuesta.
+    pub revision: u32,
+    pub proposal: ScopeProposal,
+    /// `None` hasta que se aprueba.
+    pub decision: Option<ScopeDecision>,
+    /// Comentario con el que se pidió otro alcance.
+    pub feedback: Option<String>,
+    /// Cambios pedidos después de aprobarlo.
+    pub amendments: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScopeProposal {
+    pub goal: String,
+    pub included: Vec<String>,
+    pub excluded: Vec<String>,
+    pub alternatives: Vec<Alternative>,
+    /// Índice en `alternatives`.
+    pub recommended: usize,
+    pub questions: Vec<ScopeQuestion>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Alternative {
+    pub name: String,
+    pub description: String,
+    pub tradeoffs: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScopeQuestion {
+    pub question: String,
+    pub assumption: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScopeDecision {
+    pub alternative: usize,
+    /// Una por pregunta; vacía significa que vale la suposición.
+    pub answers: Vec<String>,
+    pub comment: String,
 }
 
 /// Ejecución completa, tal como se guarda en `run.json`.
@@ -57,9 +118,46 @@ pub struct Run {
     #[serde(default)]
     pub result: Option<ResultSummary>,
     #[serde(default)]
+    pub knowledge: Option<Knowledge>,
+    #[serde(default)]
     pub calls: Vec<CallRecord>,
     #[serde(default)]
     pub help: Option<Help>,
+    #[serde(default)]
+    pub attempts: Vec<AttemptRecord>,
+    /// `false` en las ejecuciones guardadas antes de registrar los intentos.
+    #[serde(default)]
+    pub attempts_complete: bool,
+    /// Tokens gastados cuando el usuario decidió seguir por última vez.
+    #[serde(default)]
+    pub tokens_accepted: u64,
+    #[serde(default)]
+    pub depth: Depth,
+    #[serde(default)]
+    pub scoping: Option<Scoping>,
+}
+
+impl Run {
+    /// Entrada y salida de todas las llamadas; lo no informado cuenta como cero.
+    pub fn tokens_used(&self) -> u64 {
+        self.calls
+            .iter()
+            .flat_map(|call| [call.usage.input_tokens, call.usage.output_tokens])
+            .fold(0, |total, tokens| total.saturating_add(tokens.unwrap_or(0)))
+    }
+}
+
+/// Intento verificado de una tarea.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptRecord {
+    /// Modelo que hizo el intento.
+    pub choice: ModelChoice,
+    /// Modelo que implementaba la ejecución en ese momento.
+    pub implementer: ModelChoice,
+    pub attempt: u8,
+    pub escalated: bool,
+    pub passed: bool,
 }
 
 /// Diagnóstico de un bug.
@@ -100,6 +198,13 @@ pub struct ProjectConfig {
     pub checks: Vec<Check>,
     #[serde(default = "default_check_timeout_secs")]
     pub check_timeout_secs: u64,
+    #[serde(default)]
+    pub documents: Vec<PathBuf>,
+    #[serde(default)]
+    pub document_exclusions: Vec<String>,
+    /// Tokens que puede gastar una ejecución antes de parar.
+    #[serde(default)]
+    pub token_limit: Option<u64>,
 }
 
 const fn default_check_timeout_secs() -> u64 {
@@ -114,6 +219,9 @@ impl Default for ProjectConfig {
             setup: Vec::new(),
             checks: Vec::new(),
             check_timeout_secs: DEFAULT_CHECK_TIMEOUT_SECS,
+            documents: Vec::new(),
+            document_exclusions: Vec::new(),
+            token_limit: None,
         }
     }
 }
@@ -131,6 +239,18 @@ pub struct Models {
     pub drafter: ModelChoice,
     pub reviewer: ModelChoice,
     pub implementer: ModelChoice,
+    /// Hace un tercer intento si una tarea falla dos veces la verificación.
+    #[serde(default)]
+    pub escalation: Option<ModelChoice>,
+}
+
+impl Models {
+    /// El refuerzo, si hay uno distinto del que implementa.
+    pub fn effective_escalation(&self) -> Option<&ModelChoice> {
+        self.escalation
+            .as_ref()
+            .filter(|choice| **choice != self.implementer)
+    }
 }
 
 impl Default for Models {
@@ -148,6 +268,7 @@ impl Default for Models {
                 cli: ExecCli::OpenCode,
                 model: "opencode-go/deepseek-v4.1-flash".to_owned(),
             },
+            escalation: None,
         }
     }
 }
@@ -157,6 +278,8 @@ impl Default for Models {
 #[serde(tag = "name", rename_all = "camelCase")]
 pub enum Phase {
     Preparing,
+    Scoping,
+    AwaitingScope,
     Drafting,
     ReviewingSpec,
     AwaitingSpec,
@@ -221,6 +344,42 @@ pub struct Change {
     pub no_reproduction_reason: Option<String>,
     #[serde(default)]
     pub tasks: Vec<Task>,
+    #[serde(default)]
+    pub sources: Vec<SourceUse>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+}
+
+/// Fuente en la que se apoya la propuesta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceUse {
+    pub id: String,
+    #[serde(rename = "use")]
+    pub purpose: String,
+}
+
+/// Resultado de buscar en los documentos del proyecto durante la redacción.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Knowledge {
+    #[serde(default)]
+    pub feedback: Option<String>,
+    #[serde(default)]
+    pub files: usize,
+    #[serde(default)]
+    pub unreadable: Vec<Unreadable>,
+    #[serde(default)]
+    pub queries: Vec<String>,
+    #[serde(default)]
+    pub fragments: Vec<KnowledgeFragment>,
+}
+
+/// Fragmento de documento con el identificador que usa el redactor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeFragment {
+    pub id: String,
+    #[serde(flatten)]
+    pub fragment: Fragment,
 }
 
 /// Tarea de implementación del cambio.
@@ -272,6 +431,8 @@ pub enum ReviewKind {
     Comprehension,
     Design,
     Diff,
+    Simplicity,
+    Readiness,
 }
 
 /// Hallazgo de una revisión.
@@ -344,6 +505,9 @@ pub struct Help {
     pub reason: String,
     pub detail: String,
     pub resume_phase: Phase,
+    /// La detuvo el límite de tokens, no un fallo.
+    #[serde(default)]
+    pub token_limit: bool,
 }
 
 /// Comentario del usuario sobre la propuesta.
@@ -396,6 +560,11 @@ pub enum CoreError {
     Io(#[from] io::Error),
     #[error("error de JSON: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("el proyecto no tiene especificaciones")]
+    NoSpecs,
+    /// No se pudo comprobar ninguna capacidad; el texto se muestra tal cual.
+    #[error("{0}")]
+    DriftFailed(String),
 }
 
 /// Comprueba que un identificador tiene la forma `AAAAMMDD-HHMMSS-xxxx`.
@@ -459,6 +628,9 @@ mod tests {
                     command: "node --test".to_owned(),
                 }],
                 check_timeout_secs: 900,
+                documents: Vec::new(),
+                document_exclusions: Vec::new(),
+                token_limit: None,
             },
             models: Models::default(),
             kind: RunKind::Bug,
@@ -502,6 +674,8 @@ mod tests {
                     reproduces: vec!["tests".to_owned()],
                     may_edit_reproduction: true,
                 }],
+                sources: Vec::new(),
+                conflicts: Vec::new(),
             }),
             spec_reviews: vec![Review {
                 kind: ReviewKind::Comprehension,
@@ -562,6 +736,7 @@ mod tests {
                     duration_ms: 100,
                 }],
             }),
+            knowledge: None,
             calls: vec![CallRecord {
                 role: Role::Implementer,
                 choice: ModelChoice {
@@ -584,6 +759,42 @@ mod tests {
                     task: 1,
                     attempt: 2,
                 },
+                token_limit: false,
+            }),
+            attempts: vec![AttemptRecord {
+                choice: Models::default().implementer,
+                implementer: Models::default().implementer,
+                attempt: 1,
+                escalated: false,
+                passed: true,
+            }],
+            attempts_complete: true,
+            tokens_accepted: 120,
+            depth: Depth::Full,
+            scoping: Some(Scoping {
+                revision: 2,
+                proposal: ScopeProposal {
+                    goal: "Cobrar bien".to_owned(),
+                    included: vec!["Envío".to_owned()],
+                    excluded: Vec::new(),
+                    alternatives: vec![Alternative {
+                        name: "Regla".to_owned(),
+                        description: "Una regla".to_owned(),
+                        tradeoffs: "Simple".to_owned(),
+                    }],
+                    recommended: 0,
+                    questions: vec![ScopeQuestion {
+                        question: "¿Umbral?".to_owned(),
+                        assumption: "50".to_owned(),
+                    }],
+                },
+                decision: Some(ScopeDecision {
+                    alternative: 0,
+                    answers: vec![String::new()],
+                    comment: String::new(),
+                }),
+                feedback: None,
+                amendments: vec!["Sin cupones".to_owned()],
             }),
         }
     }
@@ -596,10 +807,11 @@ mod tests {
             r#""request":"Añade envío gratis","#,
             r#""project":{"repo":"/tmp/proyecto","baseBranch":"main","#,
             r#""setup":["npm ci"],"checks":[{"name":"tests","command":"node --test"}],"#,
-            r#""checkTimeoutSecs":900},"#,
+            r#""checkTimeoutSecs":900,"documents":[],"documentExclusions":[],"tokenLimit":null},"#,
             r#""models":{"drafter":{"cli":"claude","model":"claude-opus-5-6"},"#,
             r#""reviewer":{"cli":"claude","model":"claude-opus-5-6"},"#,
-            r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"}},"#,
+            r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"},"#,
+            r#""escalation":null},"#,
             r#""kind":"bug","#,
             r#""phase":{"name":"implementing","task":1,"attempt":2},"#,
             r#""baseCommit":"abc123","head":"def456","archived":true,"#,
@@ -614,7 +826,7 @@ mod tests {
             r#""tasks":[{"title":"Implementar","#,
             r#""instructions":"Hazlo.","files":["src/carrito.js"],"commit":"aaa111","#,
             r#""lastFailure":"falló","reproduces":["tests"],"#,
-            r#""mayEditReproduction":true}]},"#,
+            r#""mayEditReproduction":true}],"sources":[],"conflicts":[]},"#,
             r#""specReviews":[{"kind":"comprehension","round":1,"summary":"Se entiende","#,
             r#""findings":[{"blocking":true,"quote":"total negativo","problem":"Falla","#,
             r#""suggestion":"Corrígelo"}]}],"#,
@@ -634,12 +846,23 @@ mod tests {
             r#""reproductionChanged":true,"#,
             r#""checks":[{"name":"tests","passed":true,"failedBefore":false,"#,
             r#""timedOut":false,"outputTail":"ok","durationMs":100}]},"#,
+            r#""knowledge":null,"#,
             r#""calls":[{"role":"implementer","choice":{"cli":"opencode","#,
             r#""model":"opencode-go/deepseek-v4.1-flash"},"#,
             r#""usage":{"costUsd":0.01,"inputTokens":100,"outputTokens":20,"model":null},"#,
             r#""durationMs":1234,"ok":true}],"#,
             r#""help":{"reason":"Falló","detail":"Salida","#,
-            r#""resumePhase":{"name":"implementing","task":1,"attempt":2}}}"#
+            r#""resumePhase":{"name":"implementing","task":1,"attempt":2},"tokenLimit":false},"#,
+            r#""attempts":[{"choice":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"},"#,
+            r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"},"#,
+            r#""attempt":1,"escalated":false,"passed":true}],"#,
+            r#""attemptsComplete":true,"tokensAccepted":120,"depth":"full","#,
+            r#""scoping":{"revision":2,"proposal":{"goal":"Cobrar bien","included":["Envío"],"#,
+            r#""excluded":[],"alternatives":[{"name":"Regla","description":"Una regla","#,
+            r#""tradeoffs":"Simple"}],"recommended":0,"#,
+            r#""questions":[{"question":"¿Umbral?","assumption":"50"}]},"#,
+            r#""decision":{"alternative":0,"answers":[""],"comment":""},"#,
+            r#""feedback":null,"amendments":["Sin cupones"]}}"#
         );
         assert_eq!(value, expected);
 
@@ -765,6 +988,8 @@ mod tests {
         assert_eq!(run.project.setup, Vec::<String>::new());
         assert_eq!(run.project.checks, Vec::<Check>::new());
         assert_eq!(run.project.check_timeout_secs, 1800);
+        assert!(run.project.documents.is_empty());
+        assert!(run.project.document_exclusions.is_empty());
         assert_eq!(run.base_commit, None);
         assert_eq!(run.head, None);
         assert!(!run.archived);
@@ -776,8 +1001,16 @@ mod tests {
         assert!(!run.redrafted);
         assert!(!run.diff_fixed);
         assert_eq!(run.result, None);
+        assert_eq!(run.knowledge, None);
         assert!(run.calls.is_empty());
+        assert_eq!(run.depth, Depth::Quick);
+        assert_eq!(run.scoping, None);
         assert_eq!(run.help, None);
+        assert!(run.attempts.is_empty());
+        assert!(!run.attempts_complete);
+        assert_eq!(run.tokens_accepted, 0);
+        assert_eq!(run.models.escalation, None);
+        assert_eq!(run.project.token_limit, None);
         assert_eq!(run.kind, RunKind::Change);
         assert_eq!(run.reproduction, None);
         assert_eq!(run.phase, Phase::AwaitingSpec);
@@ -793,6 +1026,8 @@ mod tests {
         assert_eq!(change.overview, None);
         assert_eq!(change.no_reproduction_reason, None);
         assert!(change.tasks.is_empty());
+        assert!(change.sources.is_empty());
+        assert!(change.conflicts.is_empty());
 
         let task: Task = serde_json::from_value(json!({
             "title": "T",
@@ -818,6 +1053,56 @@ mod tests {
         }))
         .unwrap();
         assert!(!feedback.after_code);
+    }
+
+    #[test]
+    fn knowledge_y_fuentes_se_serializan_con_la_forma_de_la_interfaz() {
+        let knowledge = Knowledge {
+            feedback: Some("comentario".to_owned()),
+            files: 2,
+            unreadable: vec![Unreadable {
+                path: "docs/escaneado.pdf".to_owned(),
+                reason: harness_knowledge::UnreadableReason::Scanned,
+            }],
+            queries: vec!["ajustes".to_owned()],
+            fragments: vec![KnowledgeFragment {
+                id: "D1".to_owned(),
+                fragment: Fragment {
+                    path: "docs/ipc.md".to_owned(),
+                    section: Some("Ajustes".to_owned()),
+                    page: Some(3),
+                    text: "Texto".to_owned(),
+                },
+            }],
+        };
+        let value = serde_json::to_value(&knowledge).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "feedback": "comentario",
+                "files": 2,
+                "unreadable": [{"path": "docs/escaneado.pdf", "reason": "scanned"}],
+                "queries": ["ajustes"],
+                "fragments": [{
+                    "id": "D1",
+                    "path": "docs/ipc.md",
+                    "section": "Ajustes",
+                    "page": 3,
+                    "text": "Texto"
+                }]
+            })
+        );
+        let parsed: Knowledge = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, knowledge);
+
+        let source = SourceUse {
+            id: "D1".to_owned(),
+            purpose: "Para qué".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&source).unwrap(),
+            json!({"id": "D1", "use": "Para qué"})
+        );
     }
 
     #[test]
@@ -891,7 +1176,10 @@ mod tests {
         assert_eq!(models.reviewer.model, "claude-opus-5-6");
         assert_eq!(models.implementer.cli, ExecCli::OpenCode);
         assert_eq!(models.implementer.model, "opencode-go/deepseek-v4.1-flash");
-        assert_eq!(ProjectConfig::default().check_timeout_secs, 1800);
+        let project = ProjectConfig::default();
+        assert_eq!(project.check_timeout_secs, 1800);
+        assert!(project.documents.is_empty());
+        assert!(project.document_exclusions.is_empty());
     }
 
     #[test]

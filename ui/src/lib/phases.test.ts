@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Phase } from './api';
-import { isWorkPhase, phaseStepText, runStatusText } from './phases';
+import {
+  isWorkPhase,
+  phaseStepText,
+  runGroup,
+  runLine,
+  runStatusText,
+} from './phases';
 
 const workPhases: Phase[] = [
   { name: 'preparing' },
@@ -54,5 +60,25 @@ describe('textos de fase', () => {
     expect(phaseStepText({ name: 'delivered' })).toBe('Entregada');
     expect(phaseStepText({ name: 'discarded' })).toBe('Descartada');
     expect(phaseStepText({ name: 'needsHelp' })).toBe('Necesita ayuda');
+  });
+});
+
+describe('fases del alcance', () => {
+  const run = (name: 'scoping' | 'awaitingScope') => ({
+    phase: { name },
+    working: true,
+    taskCount: 0,
+    stopped: false,
+  });
+
+  it('textos, grupo y fase de trabajo', () => {
+    expect(runLine(run('scoping'))).toBe('Estudia el alcance');
+    expect(phaseStepText({ name: 'scoping' })).toBe('Alcance');
+    expect(isWorkPhase({ name: 'scoping' })).toBe(true);
+    expect(runLine(run('awaitingScope'))).toBe('Decide el alcance');
+    expect(runGroup(run('awaitingScope'))).toBe('Te esperan');
+    expect(runStatusText({ name: 'awaitingScope' }, false)).toBe(
+      'Espera tu aprobación',
+    );
   });
 });

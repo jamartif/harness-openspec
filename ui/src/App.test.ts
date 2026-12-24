@@ -30,6 +30,8 @@ const {
   removeProjectMock,
   suggestCommandsMock,
   listModelsMock,
+  projectUsageMock,
+  driftStateMock,
 } = vi.hoisted(() => ({
   listProjectsMock: vi.fn(),
   pickFolderMock: vi.fn(),
@@ -44,6 +46,8 @@ const {
   removeProjectMock: vi.fn(),
   suggestCommandsMock: vi.fn(),
   listModelsMock: vi.fn(),
+  projectUsageMock: vi.fn(),
+  driftStateMock: vi.fn(),
 }));
 
 vi.mock('./lib/api', async (importOriginal) => {
@@ -63,6 +67,8 @@ vi.mock('./lib/api', async (importOriginal) => {
     removeProject: removeProjectMock,
     suggestCommands: suggestCommandsMock,
     listModels: listModelsMock,
+    projectUsage: projectUsageMock,
+    driftState: driftStateMock,
   };
 });
 
@@ -1210,5 +1216,93 @@ describe('App', () => {
       expect(screen.getAllByText('Título de la propuesta')).toHaveLength(2),
     );
     expect(screen.queryByText('Petición inicial')).not.toBeInTheDocument();
+  });
+});
+
+describe('App: uso', () => {
+  it('abre el uso con el proyecto resaltado y vuelve a él', async () => {
+    const user = userEvent.setup();
+    listProjectsMock.mockResolvedValue([makeProject({ name: 'Tienda' })]);
+    projectUsageMock.mockResolvedValue({
+      report: { runs: 0, mixedRuns: 0, implementers: [], models: [] },
+      warnings: [],
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Uso' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Uso de Tienda' }),
+    ).toBeInTheDocument();
+    expect(
+      document.querySelector('[aria-current="page"]'),
+    ).toHaveTextContent('Tienda');
+
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
+    expect(
+      screen.getByRole('button', { name: 'Configuración' }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe('App: especificaciones', () => {
+  it('abre el proyecto con la petición preparada y el foco en el texto', async () => {
+    const user = userEvent.setup();
+    localStorage.clear();
+    listProjectsMock.mockResolvedValue([makeProject({ name: 'Tienda' })]);
+    driftStateMock.mockResolvedValue({
+      working: false,
+      done: 0,
+      total: 0,
+      stale: false,
+      lastError: null,
+      report: {
+        createdAt: new Date().toISOString(),
+        branch: 'main',
+        commit: '0123456789abcdef',
+        choice: { cli: 'claude', model: 'claude-opus-5-6' },
+        calls: [],
+        capabilities: [
+          {
+            name: 'cesta',
+            requirements: 1,
+            error: null,
+            differences: [
+              {
+                requirement: 'Envío gratis',
+                kind: 'deviation',
+                priority: 'high',
+                summary: 'El límite es otro',
+                evidence: [],
+                action: 'code',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(App);
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Especificaciones' }),
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Especificaciones de Tienda' }),
+    ).toBeInTheDocument();
+    expect(
+      document.querySelector('[aria-current="page"]'),
+    ).toHaveTextContent('Tienda');
+
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Corregir el código (recomendado)',
+      }),
+    );
+
+    const input = await screen.findByLabelText('¿Qué falla?');
+    expect(input).toHaveValue(
+      'El código no cumple el requisito «Envío gratis» de la especificación «cesta»: El límite es otro. Corrige el código para que lo cumpla.',
+    );
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(startRunMock).not.toHaveBeenCalled();
   });
 });

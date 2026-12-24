@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { Phase } from './api';
-  import { TRACK_STEPS, trackStep } from './phases';
+  import type { Depth, Phase } from './api';
+  import { trackStep, trackSteps } from './phases';
 
   type Props = {
     phase: Phase;
@@ -8,17 +8,26 @@
     working: boolean;
     /** El trabajo se detuvo por un error: le toca al usuario. */
     stopped?: boolean;
+    depth?: Depth;
   };
 
-  let { phase, resumePhase = null, working, stopped = false }: Props = $props();
+  let {
+    phase,
+    resumePhase = null,
+    working,
+    stopped = false,
+    depth,
+  }: Props = $props();
 
-  const stepIndex = $derived(trackStep(phase, resumePhase));
+  const steps = $derived(trackSteps(depth));
+  const stepIndex = $derived(trackStep(phase, resumePhase, depth));
   const currentIndex = $derived(
-    stepIndex !== null && stepIndex < TRACK_STEPS.length ? stepIndex : -1,
+    stepIndex !== null && stepIndex < steps.length ? stepIndex : -1,
   );
   const currentTone = $derived.by(() => {
     if (
       stopped ||
+      phase.name === 'awaitingScope' ||
       phase.name === 'awaitingSpec' ||
       phase.name === 'awaitingResult' ||
       phase.name === 'needsHelp'
@@ -30,14 +39,15 @@
 </script>
 
 {#if stepIndex !== null}
-  <ol class="track" aria-label="Progreso">
-    {#each TRACK_STEPS as label, index (index)}
-      {@const isDecision = index === 2 || index === 5}
+  <ol class="track" class:full={depth === 'full'} aria-label="Progreso">
+    {#each steps as label, index (index)}
+      {@const isDecision = label === 'Tu decisión'}
       {@const isCurrent = index === currentIndex}
       {@const isDone = index < stepIndex}
       <li
         class="step"
         class:decision={isDecision}
+        class:wide={label === 'Implementar'}
         class:current={isCurrent}
         class:done={isDone}
         class:waiting={isCurrent && currentTone === 'waiting'}
@@ -81,7 +91,7 @@
     flex: none;
   }
 
-  .step:nth-child(4) {
+  .step.wide {
     flex: 1.25;
   }
 
@@ -176,6 +186,17 @@
     }
 
     .step.current .step-label {
+      font-size: 12px;
+    }
+  }
+
+  /* Con nueve pasos los rótulos dejan de caber antes. */
+  @container (max-width: 699.98px) {
+    .full .step-label {
+      font-size: 0;
+    }
+
+    .full .step.current .step-label {
       font-size: 12px;
     }
   }

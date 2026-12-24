@@ -40,7 +40,7 @@ The system SHALL redactar un cambio de OpenSpec con propuesta, requisitos, tarea
 - **THEN** se acepta sin archivos de requisitos y queda marcado como tal en el cambio
 
 ### Requirement: Revisión de la propuesta
-The system SHALL someter la propuesta a dos revisores independientes, uno de comprensión y otro de diseño y preparación. Un hallazgo SHALL contar como bloqueante solo si cita un texto que existe en lo revisado.
+The system SHALL someter la propuesta a revisores independientes: en la revisión rápida, uno de comprensión y otro de diseño y preparación; en la completa, cuatro, de comprensión, simplicidad, diseño y preparación. Un hallazgo SHALL contar como bloqueante solo si cita un texto que existe en lo revisado.
 
 #### Scenario: Hallazgo bloqueante
 - **WHEN** un revisor cita un fragmento real y lo marca como bloqueante
@@ -50,6 +50,11 @@ The system SHALL someter la propuesta a dos revisores independientes, uno de com
 #### Scenario: Cita inexistente
 - **WHEN** un hallazgo bloqueante cita un texto que no aparece en lo revisado
 - **THEN** se guarda como menor
+
+#### Scenario: Revisión completa
+- **WHEN** se revisa la propuesta de una petición con revisión completa
+- **THEN** la leen cuatro revisores que no conocen la conversación ni a los demás
+- **AND** los de simplicidad y diseño contrastan la propuesta con el alcance aprobado
 
 ### Requirement: Aprobación ligada al contenido
 The system SHALL esperar la aprobación de la propuesta antes de implementar y la del resultado antes de entregar. Una aprobación SHALL valer solo para el contenido exacto que se mostró.
@@ -77,7 +82,12 @@ The system SHALL implementar las tareas de una en una, ejecutar las comprobacion
 #### Scenario: La tarea rompe un test
 - **WHEN** una comprobación que pasaba falla tras implementar
 - **THEN** el agente recibe la salida del fallo y lo intenta una segunda vez
-- **AND** si falla de nuevo, la ejecución se detiene y pide ayuda sin crear el commit
+- **AND** si falla de nuevo y no hay modelo de refuerzo, la ejecución se detiene y pide ayuda sin crear el commit
+
+#### Scenario: Refuerzo tras dos fallos
+- **WHEN** una tarea falla dos veces y el proyecto tiene modelo de refuerzo
+- **THEN** ese modelo la intenta una vez más con la salida del fallo
+- **AND** si también falla, la ejecución se detiene y pide ayuda sin crear el commit
 
 #### Scenario: El agente no cambia nada
 - **WHEN** un agente termina una tarea sin modificar archivos
@@ -132,12 +142,13 @@ The system SHALL guardar el estado antes de pasar de fase y permitir continuar t
 - **THEN** se terminan sus procesos y la ejecución queda lista para reanudar o descartar
 
 ### Requirement: Modelos elegidos
-The system SHALL usar para cada función la CLI y el modelo configurados. SHALL NOT sustituirlos por otros si fallan.
+The system SHALL usar para cada función la CLI y el modelo configurados. SHALL NOT sustituirlos por otros si fallan, salvo el modelo de refuerzo que el usuario haya configurado y solo tras dos fallos de verificación de una tarea.
 
 #### Scenario: Modelo no disponible
 - **WHEN** la CLI informa de que el modelo no está disponible
 - **THEN** la ejecución se detiene y pide ayuda con ese motivo
 - **AND** permite continuar con otro modelo elegido por el usuario
+- **AND** no recurre al modelo de refuerzo
 
 ### Requirement: Registro de uso
 The system SHALL guardar, para cada llamada a un agente, la función, la CLI, el modelo, la duración y los tokens o el coste que informe la CLI.
@@ -186,7 +197,7 @@ The system SHALL añadir primero un test que reproduzca el bug y SHALL NOT empez
 - **THEN** cuenta como intento fallido con su salida
 
 #### Scenario: No se consigue reproducir
-- **WHEN** fallan los dos intentos de reproducirlo
+- **WHEN** fallan todos los intentos de reproducirlo, incluido el de refuerzo si lo hay
 - **THEN** la ejecución pide ayuda y el usuario puede corregir la propuesta
 
 #### Scenario: Bug sin test posible
@@ -210,7 +221,7 @@ The system SHALL rechazar un arreglo que cambie los archivos de test de la repro
 - **THEN** se permite y el resultado avisa de que la salida guardada ya no demuestra el arreglo
 
 ### Requirement: Corregir la propuesta tras un fallo
-The system SHALL permitir, cuando la implementación se detiene pidiendo ayuda, volver a redactar la propuesta con el fallo y un comentario opcional del usuario. SHALL conservar las tareas ya guardadas y pedir de nuevo la aprobación.
+The system SHALL permitir, cuando la implementación se detiene por un fallo, volver a redactar la propuesta con el fallo y un comentario opcional del usuario. SHALL conservar las tareas ya guardadas y pedir de nuevo la aprobación.
 
 #### Scenario: Diagnóstico equivocado
 - **WHEN** no se consigue reproducir el bug y el usuario pide corregir la propuesta con un comentario
@@ -219,6 +230,10 @@ The system SHALL permitir, cuando la implementación se detiene pidiendo ayuda, 
 
 #### Scenario: Ayuda en otra fase
 - **WHEN** la ejecución pide ayuda antes de tener una propuesta aprobada
+- **THEN** no se ofrece corregir la propuesta
+
+#### Scenario: Parada por el límite
+- **WHEN** la ejecución se detuvo por su límite de tokens
 - **THEN** no se ofrece corregir la propuesta
 
 ### Requirement: Resumen para decidir
@@ -242,3 +257,89 @@ The system SHALL registrar qué modelo respondió cuando lo elige la CLI, y most
 #### Scenario: Copilot elige el modelo
 - **WHEN** una función usa Copilot con el modelo `auto`
 - **THEN** en el uso se ve `auto` y el modelo que respondió
+
+### Requirement: Propuesta apoyada en documentos
+The system SHALL buscar en los documentos del proyecto antes de redactar y mostrar con la propuesta qué fragmentos la sostienen, y MUST rechazar una cita que no corresponda a un fragmento entregado.
+
+#### Scenario: Propuesta con fuentes
+- **WHEN** un documento afecta a la petición
+- **THEN** el resumen muestra el documento, la sección y para qué se ha usado, y permite leer el fragmento
+
+#### Scenario: Nada relacionado
+- **WHEN** ningún documento afecta a la petición
+- **THEN** el resumen dice cuántos se consultaron y que ninguno afecta
+
+#### Scenario: Proyecto sin carpetas
+- **WHEN** el proyecto no tiene carpetas de documentos
+- **THEN** la ejecución no hace ninguna llamada adicional
+
+#### Scenario: Falla la búsqueda asistida
+- **WHEN** el agente que propone consultas falla
+- **THEN** se avisa, se busca con el texto de la petición y la ejecución continúa
+
+### Requirement: Contradicciones a la vista
+The system SHALL mostrar antes de aprobar las contradicciones que el redactor encuentre entre los documentos, las especificaciones y el código.
+
+#### Scenario: Documento y código no coinciden
+- **WHEN** un documento fija un valor distinto del que usa el código
+- **THEN** el resumen muestra la diferencia y en qué se ha basado la propuesta
+
+### Requirement: Límite de tokens por ejecución
+The system SHALL detener una ejecución con límite antes de empezar una fase o una tarea si los tokens informados desde el inicio, o desde la última vez que el usuario decidió seguir, alcanzan ese límite. SHALL NOT interrumpir una tarea a medias.
+
+#### Scenario: Límite alcanzado
+- **WHEN** una tarea termina y la ejecución ha alcanzado su límite
+- **THEN** la ejecución se detiene antes de la siguiente, conserva lo hecho y pide ayuda
+
+#### Scenario: Tokens sin informar
+- **WHEN** alguna llamada no informó de sus tokens
+- **THEN** el motivo de la parada dice cuántas no se han contado
+
+### Requirement: Registro de intentos
+The system SHALL guardar, para cada intento verificado de una tarea, el modelo que lo hizo, si fue el de refuerzo y si pasó la verificación.
+
+#### Scenario: Tarea resuelta por el refuerzo
+- **WHEN** el modelo de refuerzo resuelve una tarea
+- **THEN** quedan registrados los dos intentos fallidos y el que la resolvió, con sus modelos
+
+### Requirement: Alcance antes de redactar
+The system SHALL presentar, en una petición con revisión completa, un alcance con el objetivo, lo que incluye, lo que deja fuera, las alternativas y las dudas, y SHALL NOT redactar la propuesta hasta que el usuario lo apruebe. Cada duda SHALL llevar la suposición que se hará si no se responde.
+
+#### Scenario: Alcance aprobado
+- **WHEN** el usuario elige una alternativa, responde a las dudas y aprueba
+- **THEN** la propuesta se redacta con esa alternativa y esas respuestas
+
+#### Scenario: Duda sin responder
+- **WHEN** el usuario aprueba sin responder a una duda
+- **THEN** la propuesta sigue la suposición indicada
+
+#### Scenario: Otro alcance
+- **WHEN** el usuario pide otro alcance con un comentario
+- **THEN** se presenta uno nuevo que lo tiene en cuenta y vuelve a pedirse la aprobación
+
+#### Scenario: Aprobación de un alcance anterior
+- **WHEN** llega la aprobación de un alcance que ya no es el actual
+- **THEN** se rechaza y la ejecución sigue esperando
+
+#### Scenario: Cambios en la propuesta
+- **WHEN** el usuario pide cambios en la propuesta ya redactada
+- **THEN** se redacta de nuevo con el mismo alcance aprobado y su comentario
+
+### Requirement: Tamaño de la revisión
+The system SHALL usar la revisión que el usuario elija al pedir un cambio, y la rápida si no elige. Un bug SHALL usar siempre la rápida.
+
+#### Scenario: Revisión rápida
+- **WHEN** el usuario no cambia la revisión
+- **THEN** la propuesta se redacta sin pedir antes el alcance
+
+### Requirement: Cambio solo de especificaciones
+The system SHALL admitir un cambio que solo corrige especificaciones, sin tareas de código. Tras aprobar la propuesta SHALL pasar a la aprobación del resultado sin llamar a quien implementa.
+
+#### Scenario: Corregir una especificación
+- **WHEN** la petición pide que la especificación describa lo que el código ya hace y el usuario aprueba la propuesta
+- **THEN** el resultado solo cambia archivos de OpenSpec
+- **AND** al aprobarlo se entrega una rama como en cualquier otro cambio
+
+#### Scenario: Propuesta sin tareas ni especificaciones
+- **WHEN** la propuesta no tiene tareas y no cambia ninguna especificación
+- **THEN** no es válida y se pide una corrección

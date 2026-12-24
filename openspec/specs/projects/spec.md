@@ -57,6 +57,10 @@ The system SHALL permitir quitar un proyecto de la lista sin borrar su repositor
 - **WHEN** el usuario intenta quitar un proyecto con una ejecución en marcha
 - **THEN** se rechaza y se pide pausarla antes
 
+#### Scenario: Comprobación de especificaciones en marcha
+- **WHEN** se están comprobando las especificaciones del proyecto
+- **THEN** no se quita y se pide cancelar antes la comprobación
+
 ### Requirement: Riesgos a la vista
 The system SHALL avisar, donde se configuran las comprobaciones, de que ejecutan código escrito por agentes con los permisos del usuario, y de que el código del proyecto se envía a los proveedores de los modelos elegidos.
 
@@ -131,3 +135,41 @@ The system SHALL ofrecer, para cada función, los modelos que declara la CLI ele
 #### Scenario: Cambiar modelos en una ejecución atascada
 - **WHEN** una ejecución necesita ayuda y el usuario pulsa «Cambiar modelos»
 - **THEN** elige entre las mismas listas
+
+### Requirement: Carpetas de documentos
+The system SHALL permitir añadir y quitar carpetas de documentos por proyecto, excluir rutas y comprobar qué se puede leer antes de guardar.
+
+#### Scenario: Comprobar una carpeta
+- **WHEN** el usuario añade una carpeta y pulsa «Comprobar documentos»
+- **THEN** ve cuántos documentos se pueden leer y cuáles no, con el motivo
+
+#### Scenario: Carpeta inexistente
+- **WHEN** intenta guardar una carpeta nueva que no existe
+- **THEN** no se guarda y el error aparece junto a esa carpeta
+
+#### Scenario: Envío al proveedor
+- **WHEN** el usuario ve la sección de documentos
+- **THEN** se le indica que los títulos y fragmentos relacionados se envían al proveedor del modelo que redacta, y que los datos usados quedan en el repositorio y llegan a los modelos que revisan e implementan
+
+### Requirement: Modelo de refuerzo
+The system SHALL permitir elegir en cada proyecto un modelo de refuerzo opcional, distinto del que implementa.
+
+#### Scenario: Elegir refuerzo
+- **WHEN** el usuario activa el refuerzo y elige un modelo
+- **THEN** las ejecuciones nuevas lo usan si una tarea falla dos veces
+
+#### Scenario: Mismo modelo
+- **WHEN** el refuerzo elegido es el mismo modelo que implementa
+- **THEN** no se guarda y se pide otro
+
+### Requirement: Límite de tokens
+The system SHALL permitir fijar en cada proyecto un límite opcional de tokens por ejecución, y aplicarlo a las ejecuciones nuevas y a las que se reintenten desde la preparación.
+
+#### Scenario: Fijar un límite
+- **WHEN** el usuario guarda un límite
+- **THEN** las ejecuciones nuevas se detienen al alcanzarlo
+- **AND** las que ya habían pasado de la preparación conservan el suyo
+
+#### Scenario: Límite no válido
+- **WHEN** el valor no es un número dentro del rango admitido
+- **THEN** no se guarda y se explica el rango

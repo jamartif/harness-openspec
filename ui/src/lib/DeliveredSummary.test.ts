@@ -207,3 +207,45 @@ describe('DeliveredSummary', () => {
     expect(within(proof).getByText('Correcta')).toBeInTheDocument();
   });
 });
+
+describe('DeliveredSummary: intentos', () => {
+  const choice = { cli: 'claude' as const, model: 'claude-sonnet-5-6' };
+  const record = (attempt: number, passed: boolean, escalated = false) => ({
+    choice,
+    implementer: choice,
+    attempt,
+    passed,
+    escalated,
+  });
+  // Una a la primera, otra con refuerzo y otra que pasa tras un reintento.
+  const attempts = [
+    record(1, true),
+    record(1, false),
+    record(2, false),
+    record(3, true, true),
+    record(1, false),
+    record(1, true),
+  ];
+
+  it('cuenta las tareas a la primera y con refuerzo', () => {
+    render(DeliveredSummary, {
+      run: deliveredRun({ attempts, attemptsComplete: true }),
+      commandsText,
+    });
+
+    expect(
+      screen.getByText(
+        '1 de 3 tareas a la primera, 1 con el modelo de refuerzo',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    { attempts, attemptsComplete: false },
+    { attemptsComplete: true },
+  ])('no dice nada sin intentos completos', (overrides) => {
+    render(DeliveredSummary, { run: deliveredRun(overrides), commandsText });
+
+    expect(screen.queryByText(/a la primera/)).not.toBeInTheDocument();
+  });
+});

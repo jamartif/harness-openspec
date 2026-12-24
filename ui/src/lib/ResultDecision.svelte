@@ -8,6 +8,15 @@
   import type { ApprovalView } from './api';
   import DecisionBar from './DecisionBar.svelte';
   import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
+  import FindingPicker from './FindingPicker.svelte';
+  import {
+    clearMarked,
+    commentWithFindings,
+    findingKey,
+    loadMarked,
+    saveMarked,
+  } from './findings';
+  import { latestFindings } from './Reviews.svelte';
 
   type Props = {
     view: ApprovalView;
@@ -38,6 +47,9 @@
   let currentRunId = $state(initialRunId);
   let codeComment = $state(getRunDraft(initialRunId, CODE_FIELD));
   let specComment = $state(getRunDraft(initialRunId, SPEC_FIELD));
+  let marked = $state(
+    untrack(() => loadMarked(initialRunId, 'code', view.run.diffReviews ?? [])),
+  );
   let scope = $state<'code' | 'spec'>('code');
   let formOpen = $state(false);
   let sending = $state(false);
@@ -54,6 +66,7 @@
         currentRunId = id;
         codeComment = getRunDraft(id, CODE_FIELD);
         specComment = getRunDraft(id, SPEC_FIELD);
+        marked = loadMarked(id, 'code', view.run.diffReviews ?? []);
         scope = 'code';
         formOpen = false;
         sending = false;
@@ -64,6 +77,13 @@
   const disabled = $derived(busy || sending);
   const activeComment = $derived(
     scope === 'code' ? codeComment : specComment,
+  );
+  const findings = $derived(latestFindings(view.run.diffReviews ?? []));
+  const selected = $derived(
+    findings.filter((finding) => marked.includes(findingKey(finding))),
+  );
+  const canSend = $derived(
+    activeComment.trim() !== '' || (scope === 'code' && selected.length > 0),
   );
   const hasDraft = $derived(
     codeComment.trim() !== '' || specComment.trim() !== '',
@@ -87,13 +107,18 @@
     else updateSpecComment(value);
   }
 
+  function updateMarked(keys: string[]) {
+    marked = keys;
+    saveMarked(view.run.id, 'code', view.run.diffReviews ?? [], keys);
+  }
+
   async function openForm() {
     if (disabled) return;
-    if (codeComment.trim() === '' && specComment.trim() !== '') {
-      scope = 'spec';
-    } else if (codeComment.trim() !== '' || specComment.trim() === '') {
-      scope = 'code';
-    }
+    const onlySpec =
+      codeComment.trim() === '' &&
+      selected.length === 0 &&
+      specComment.trim() !== '';
+    scope = onlySpec ? 'spec' : 'code';
     formOpen = true;
     await tick();
     document.getElementById(`${uid}-comment`)?.focus();
@@ -121,8 +146,9 @@
   async function sendComment() {
     if (disabled) return;
     const text = scope === 'code' ? codeComment : specComment;
-    const trimmed = text.trim();
-    if (trimmed === '') return;
+    if (!canSend) return;
+    const message =
+      scope === 'code' ? commentWithFindings(text, selected) : text.trim();
     const field = scope === 'code' ? CODE_FIELD : SPEC_FIELD;
     const sentScope = scope;
     const sentRunId = view.run.id;
@@ -130,7 +156,7 @@
     sending = true;
     let ok = false;
     try {
-      const response = await onRequestChanges(sentScope, trimmed);
+      const response = await onRequestChanges(sentScope, message);
       ok = response !== false;
     } catch {
       ok = false;
@@ -139,9 +165,11 @@
     }
     if (ok) {
       clearRunDraft(sentRunId, field);
+      if (sentScope === 'code') clearMarked(sentRunId, 'code');
       if (!destroyed && view.run.id === sentRunId) {
         if (sentScope === 'code' && codeComment === sentText) codeComment = '';
         if (sentScope === 'spec' && specComment === sentText) specComment = '';
+        if (sentScope === 'code') marked = [];
         formOpen = false;
       }
     }
@@ -183,6 +211,9 @@
         </span>
       </label>
     </fieldset>
+    {#if scope === 'code'}
+      <FindingPicker {findings} {marked} {disabled} onChange={updateMarked} />
+    {/if}
     <div class="field comment-field">
       <label for={`${uid}-comment`}>
         {scope === 'code'
@@ -212,7 +243,7 @@
       type="button"
       class="turn"
       onclick={() => void sendComment()}
-      disabled={disabled || activeComment.trim() === ''}
+      disabled={disabled || !canSend}
     >
       Enviar
     </button>

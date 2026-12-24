@@ -136,3 +136,44 @@ describe('Track', () => {
     expect(source).toContain('animation: track-pulse');
   });
 });
+
+describe('Track: revisión completa', () => {
+  const items = (phase: Phase, depth?: 'quick' | 'full', resume?: Phase) =>
+    within(
+      render(Track, {
+        phase,
+        depth,
+        working: false,
+        resumePhase: resume ?? null,
+      }).getByRole('list', { name: 'Progreso' }),
+    ).getAllByRole('listitem');
+
+  it('añade Alcance y su decisión, con nueve pasos', () => {
+    const list = items({ name: 'awaitingScope' }, 'full');
+    expect(list.map((item) => item.querySelector('.step-label')?.textContent)).toEqual([
+      'Preparar',
+      'Alcance',
+      'Tu decisión',
+      'Proponer',
+      'Tu decisión',
+      'Implementar',
+      'Revisar',
+      'Tu decisión',
+      'Entregar',
+    ]);
+    expect(list[2]).toHaveClass('decision', 'waiting');
+    expect(list[4]).toHaveClass('decision');
+    expect(list[7]).toHaveClass('decision');
+  });
+
+  it('desplaza las fases siguientes', () => {
+    const list = items({ name: 'needsHelp' }, 'full', { name: 'drafting' });
+    expect(list[3]).toHaveAttribute('aria-current', 'step');
+  });
+
+  it('una ejecución rápida conserva sus siete pasos', () => {
+    const list = items({ name: 'awaitingSpec' }, 'quick');
+    expect(list).toHaveLength(7);
+    expect(list[2]).toHaveAttribute('aria-current', 'step');
+  });
+});

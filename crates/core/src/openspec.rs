@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{CoreError, Diagnosis, Overview, RunKind};
+use crate::model::{CoreError, Diagnosis, KnowledgeFragment, Overview, RunKind, SourceUse};
 
 /// Tiempo límite de cada llamada a OpenSpec.
 const OPENSPEC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -48,6 +48,10 @@ pub struct DraftOutput {
     pub reproduction: Option<DraftReproduction>,
     #[serde(default)]
     pub no_reproduction_reason: Option<String>,
+    #[serde(default)]
+    pub sources: Option<Vec<SourceUse>>,
+    #[serde(default)]
+    pub conflicts: Option<Vec<String>>,
 }
 
 /// Test y comprobaciones con los que un bug se reproduce.
@@ -73,6 +77,9 @@ pub struct DraftRules {
     pub kind: RunKind,
     pub passing_checks: Vec<String>,
     pub stage: DraftStage,
+    /// La ejecución ya tiene código implementado.
+    pub has_code: bool,
+    pub fragments: Option<Vec<KnowledgeFragment>>,
 }
 
 impl Default for DraftRules {
@@ -81,6 +88,8 @@ impl Default for DraftRules {
             kind: RunKind::Change,
             passing_checks: Vec::new(),
             stage: DraftStage::Fresh,
+            has_code: false,
+            fragments: None,
         }
     }
 }
@@ -106,7 +115,7 @@ pub struct DraftTask {
 }
 
 /// Esquema JSON estricto de la respuesta del redactor.
-pub fn draft_schema(kind: RunKind) -> Value {
+pub fn draft_schema(kind: RunKind, with_documents: bool) -> Value {
     let mut schema = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -171,6 +180,32 @@ pub fn draft_schema(kind: RunKind) -> Value {
             }
         }
     });
+    if with_documents {
+        schema["required"]
+            .as_array_mut()
+            .expect("required del esquema")
+            .extend(
+                ["sources", "conflicts"]
+                    .into_iter()
+                    .map(|value| Value::String(value.to_owned())),
+            );
+        schema["properties"]["sources"] = json!({
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "use"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "use": { "type": "string" }
+                }
+            }
+        });
+        schema["properties"]["conflicts"] = json!({
+            "type": "array",
+            "items": { "type": "string" }
+        });
+    }
     if kind == RunKind::Bug {
         schema["required"]
             .as_array_mut()
@@ -250,7 +285,11 @@ pub fn check_draft(draft: &DraftOutput, rules: &DraftRules) -> Vec<String> {
         }
     }
 
-    if draft.tasks.is_empty() {
+    let spec_only = rules.kind == RunKind::Change
+        && !draft.skip_specs
+        && !draft.specs.is_empty()
+        && !rules.has_code;
+    if draft.tasks.is_empty() && !spec_only {
         errors.push("el borrador debe incluir al menos una tarea".to_owned());
     }
     for (index, task) in draft.tasks.iter().enumerate() {
@@ -263,11 +302,58 @@ pub fn check_draft(draft: &DraftOutput, rules: &DraftRules) -> Vec<String> {
         }
     }
 
+    if let Some(fragments) = &rules.fragments {
+        check_draft_sources(draft, fragments, &mut errors);
+    }
+
     if rules.kind == RunKind::Bug {
         check_bug_draft(draft, rules, &mut errors);
     }
 
     errors
+}
+
+fn check_draft_sources(
+    draft: &DraftOutput,
+    fragments: &[KnowledgeFragment],
+    errors: &mut Vec<String>,
+) {
+    match &draft.sources {
+        None => errors.push(
+            "falta sources: indica en qué fragmentos se apoya la propuesta y para qué".to_owned(),
+        ),
+        Some(sources) => {
+            let mut seen = HashSet::new();
+            for source in sources {
+                if !fragments.iter().any(|fragment| fragment.id == source.id) {
+                    let ids: Vec<&str> = fragments.iter().map(|item| item.id.as_str()).collect();
+                    errors.push(if ids.is_empty() {
+                        "no se entregó ningún fragmento: sources debe ir vacío".to_owned()
+                    } else {
+                        format!(
+                            "la fuente «{}» no corresponde a ningún fragmento entregado; en id usa uno de estos: {}",
+                            source.id,
+                            ids.join(", ")
+                        )
+                    });
+                }
+                if !seen.insert(source.id.as_str()) {
+                    errors.push(format!("la fuente «{}» está repetida", source.id));
+                }
+                if source.purpose.trim().is_empty() {
+                    errors.push(format!(
+                        "la fuente «{}» no indica para qué se usa (use en blanco)",
+                        source.id
+                    ));
+                }
+            }
+        }
+    }
+    if draft.conflicts.is_none() {
+        errors.push(
+            "falta conflicts: indica las contradicciones encontradas o una lista vacía".to_owned(),
+        );
+    }
 }
 
 fn check_bug_draft(draft: &DraftOutput, rules: &DraftRules, errors: &mut Vec<String>) {
@@ -602,11 +688,21 @@ pub fn write_draft(
         "schema: spec-driven\n"
     };
     write_file_no_symlink(&change_dir, ".openspec.yaml", metadata)?;
-    let proposal = if rules.kind == RunKind::Bug {
-        proposal_with_diagnosis(draft)
+    let base_proposal = if rules.fragments.is_some() {
+        strip_sources_section(&draft.proposal)
     } else {
         draft.proposal.clone()
     };
+    let mut proposal = if rules.kind == RunKind::Bug {
+        proposal_with_diagnosis(&base_proposal, draft)
+    } else {
+        base_proposal
+    };
+    if let Some(fragments) = &rules.fragments {
+        if let Some(sources) = &draft.sources {
+            append_sources(&mut proposal, sources, fragments);
+        }
+    }
     write_file_no_symlink(&change_dir, "proposal.md", &proposal)?;
     if let Some(design) = &draft.design {
         write_file_no_symlink(&change_dir, "design.md", design)?;
@@ -626,8 +722,8 @@ pub fn write_draft(
     Ok(())
 }
 
-fn proposal_with_diagnosis(draft: &DraftOutput) -> String {
-    let mut text = draft.proposal.clone();
+fn proposal_with_diagnosis(base: &str, draft: &DraftOutput) -> String {
+    let mut text = base.to_owned();
     if let Some(diagnosis) = &draft.diagnosis {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
@@ -649,6 +745,71 @@ fn proposal_with_diagnosis(draft: &DraftOutput) -> String {
     text
 }
 
+fn strip_sources_section(text: &str) -> String {
+    let mut offset = 0usize;
+    let mut cut = None;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\r', '\n']);
+        if content.trim_end() == "## Sources" {
+            cut = Some(offset);
+            break;
+        }
+        offset += line.len();
+    }
+    let Some(position) = cut else {
+        return text.to_owned();
+    };
+    let mut kept = text[..position].trim_end_matches('\n').to_owned();
+    if !kept.is_empty() {
+        kept.push('\n');
+    }
+    kept
+}
+
+fn append_sources(proposal: &mut String, sources: &[SourceUse], fragments: &[KnowledgeFragment]) {
+    let mut lines = Vec::new();
+    for source in sources {
+        let Some(fragment) = fragments.iter().find(|fragment| fragment.id == source.id) else {
+            continue;
+        };
+        let mut location = sanitize_inline(&fragment.fragment.path);
+        if let Some(section) = &fragment.fragment.section {
+            location.push_str(" > ");
+            location.push_str(&sanitize_inline(section));
+        }
+        if let Some(page) = fragment.fragment.page {
+            location.push_str(&format!(", página {page}"));
+        }
+        let purpose = sanitize_inline(&source.purpose);
+        lines.push(format!("- {location}: {purpose}\n"));
+    }
+    if lines.is_empty() {
+        return;
+    }
+    if !proposal.is_empty() && !proposal.ends_with('\n') {
+        proposal.push('\n');
+    }
+    if !proposal.is_empty() {
+        proposal.push('\n');
+    }
+    proposal.push_str("## Sources\n\n");
+    for line in lines {
+        proposal.push_str(&line);
+    }
+}
+
+fn sanitize_inline(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
 fn render_tasks(tasks: &[DraftTask], reproduction: Option<&DraftReproduction>) -> String {
     let mut all: Vec<(&str, &str)> = Vec::new();
     if let Some(reproduction) = reproduction {
@@ -656,6 +817,9 @@ fn render_tasks(tasks: &[DraftTask], reproduction: Option<&DraftReproduction>) -
     }
     for task in tasks {
         all.push((task.title.as_str(), task.instructions.as_str()));
+    }
+    if all.is_empty() {
+        return "No hay tareas de código: el cambio solo corrige especificaciones.\n".to_owned();
     }
     let mut out = String::from("## 1. Implementación\n");
     for (index, (title, instructions)) in all.iter().enumerate() {
@@ -1057,6 +1221,8 @@ mod tests {
             diagnosis: None,
             reproduction: None,
             no_reproduction_reason: None,
+            sources: None,
+            conflicts: None,
         }
     }
 
@@ -1079,6 +1245,32 @@ mod tests {
         let mut draft = valid_draft();
         draft.change_id = "archive".to_owned();
         assert_eq!(check_draft(&draft, &change_rules()).len(), 1);
+    }
+
+    #[test]
+    fn sin_tareas_solo_vale_un_cambio_de_especificaciones_sin_codigo() {
+        let mut spec_only = valid_draft();
+        spec_only.tasks.clear();
+        assert!(check_draft(&spec_only, &change_rules()).is_empty());
+
+        let has_code = DraftRules {
+            has_code: true,
+            ..change_rules()
+        };
+        assert!(!check_draft(&spec_only, &has_code).is_empty());
+        let bug = DraftRules {
+            kind: RunKind::Bug,
+            ..change_rules()
+        };
+        assert!(check_draft(&spec_only, &bug)
+            .iter()
+            .any(|error| error.contains("al menos una tarea")));
+        let mut skipped = spec_only.clone();
+        skipped.skip_specs = true;
+        skipped.specs.clear();
+        assert!(check_draft(&skipped, &change_rules())
+            .iter()
+            .any(|error| error.contains("al menos una tarea")));
     }
 
     #[test]
@@ -1112,6 +1304,8 @@ mod tests {
 
         let mut no_tasks = valid_draft();
         no_tasks.tasks.clear();
+        no_tasks.skip_specs = true;
+        no_tasks.specs.clear();
         assert!(check_draft(&no_tasks, &change_rules())
             .iter()
             .any(|error| error.contains("al menos una tarea")));
@@ -1131,7 +1325,7 @@ mod tests {
 
     #[test]
     fn draft_schema_es_estricto_y_con_todos_los_requeridos() {
-        let schema = draft_schema(RunKind::Change);
+        let schema = draft_schema(RunKind::Change, false);
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["additionalProperties"], false);
         let required: Vec<&str> = schema["required"]
@@ -1203,6 +1397,8 @@ mod tests {
             diagnosis: None,
             reproduction: None,
             no_reproduction_reason: None,
+            sources: None,
+            conflicts: None,
         };
         let value = serde_json::to_value(&draft).unwrap();
         assert_eq!(value["changeId"], "cambio");
@@ -1272,7 +1468,7 @@ mod tests {
     #[test]
     fn draft_schema_exige_overview_en_los_dos_tipos() {
         for kind in [RunKind::Change, RunKind::Bug] {
-            let schema = draft_schema(kind);
+            let schema = draft_schema(kind, false);
             let required: Vec<&str> = schema["required"]
                 .as_array()
                 .unwrap()
@@ -1955,9 +2151,11 @@ mod tests {
 
     fn bug_rules(stage: DraftStage, passing: &[&str]) -> DraftRules {
         DraftRules {
+            has_code: false,
             kind: RunKind::Bug,
             passing_checks: passing.iter().map(|name| (*name).to_owned()).collect(),
             stage,
+            fragments: None,
         }
     }
 
@@ -2018,6 +2216,8 @@ mod tests {
             kind: RunKind::Bug,
             passing_checks: Vec::new(),
             stage: DraftStage::Fresh,
+            has_code: false,
+            fragments: None,
         };
         let errors = check_draft(&bug_draft(), &empty_checks).join("\n");
         assert!(errors.contains("ninguna"), "{errors}");
@@ -2048,10 +2248,10 @@ mod tests {
 
     #[test]
     fn draft_schema_de_bug_anade_campos_obligatorios() {
-        let change = draft_schema(RunKind::Change);
+        let change = draft_schema(RunKind::Change, false);
         assert!(change["properties"].get("diagnosis").is_none());
         assert!(change["properties"].get("reproduction").is_none());
-        let bug = draft_schema(RunKind::Bug);
+        let bug = draft_schema(RunKind::Bug, false);
         let required: Vec<&str> = bug["required"]
             .as_array()
             .unwrap()
@@ -2164,6 +2364,220 @@ mod tests {
         assert!(
             !proposal3.contains("No automated reproduction"),
             "{proposal3}"
+        );
+    }
+    fn document_fragments() -> Vec<KnowledgeFragment> {
+        vec![
+            KnowledgeFragment {
+                id: "D1".to_owned(),
+                fragment: harness_knowledge::Fragment {
+                    path: "docs/ipc.md".to_owned(),
+                    section: Some("Ajustes > Remotos".to_owned()),
+                    page: Some(3),
+                    text: "TEXTO-SECRETO-DEL-DOCUMENTO".to_owned(),
+                },
+            },
+            KnowledgeFragment {
+                id: "D2".to_owned(),
+                fragment: harness_knowledge::Fragment {
+                    path: "notas.txt".to_owned(),
+                    section: None,
+                    page: None,
+                    text: "Otro texto.".to_owned(),
+                },
+            },
+        ]
+    }
+
+    fn document_rules() -> DraftRules {
+        DraftRules {
+            fragments: Some(document_fragments()),
+            ..DraftRules::default()
+        }
+    }
+
+    fn draft_with_sources() -> DraftOutput {
+        let mut draft = valid_draft();
+        draft.sources = Some(vec![
+            SourceUse {
+                id: "D1".to_owned(),
+                purpose: "Justifica\nel cambio.".to_owned(),
+            },
+            SourceUse {
+                id: "D2".to_owned(),
+                purpose: "Da\tcontexto.".to_owned(),
+            },
+        ]);
+        draft.conflicts = Some(vec!["El documento fija 5 y el código 6.".to_owned()]);
+        draft
+    }
+
+    #[test]
+    fn check_draft_con_fragmentos_valida_fuentes_y_conflictos() {
+        let rules = document_rules();
+        let mut draft = draft_with_sources();
+        assert!(check_draft(&draft, &rules).is_empty());
+
+        draft.sources = None;
+        let errors = check_draft(&draft, &rules).join("\n");
+        assert!(errors.contains("sources"), "{errors}");
+
+        draft.sources = Some(vec![]);
+        draft.conflicts = None;
+        let errors = check_draft(&draft, &rules).join("\n");
+        assert!(errors.contains("conflicts"), "{errors}");
+
+        let mut bad = draft_with_sources();
+        bad.sources = Some(vec![
+            SourceUse {
+                id: "D9".to_owned(),
+                purpose: "No existe.".to_owned(),
+            },
+            SourceUse {
+                id: "D1".to_owned(),
+                purpose: "   ".to_owned(),
+            },
+            SourceUse {
+                id: "D1".to_owned(),
+                purpose: "Repetida.".to_owned(),
+            },
+            SourceUse {
+                id: "D2".to_owned(),
+                purpose: "Vale.".to_owned(),
+            },
+        ]);
+        let errors = check_draft(&bad, &rules).join("\n");
+        assert!(errors.contains("D9"), "{errors}");
+        assert!(errors.contains("no corresponde"), "{errors}");
+        assert!(errors.contains("D1, D2"), "{errors}");
+        assert!(errors.contains("repetida"), "{errors}");
+        assert!(errors.contains("en blanco"), "{errors}");
+
+        let base = valid_draft();
+        assert!(check_draft(&base, &rules).join("\n").contains("sources"));
+
+        // Sin fragmentos se descartan aunque lleguen.
+        let without_documents = change_rules();
+        assert!(check_draft(&draft_with_sources(), &without_documents).is_empty());
+    }
+
+    #[test]
+    fn draft_schema_con_documentos_exige_fuentes_y_conflictos() {
+        for kind in [RunKind::Change, RunKind::Bug] {
+            let schema = draft_schema(kind, true);
+            let required: Vec<&str> = schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap())
+                .collect();
+            assert!(required.contains(&"sources"), "kind {kind:?}");
+            assert!(required.contains(&"conflicts"), "kind {kind:?}");
+            assert_eq!(
+                schema["properties"]["sources"]["items"]["required"],
+                json!(["id", "use"])
+            );
+            assert_eq!(
+                schema["properties"]["sources"]["items"]["additionalProperties"],
+                false
+            );
+            assert_eq!(schema["properties"]["conflicts"]["type"], "array");
+            assert_eq!(schema["properties"]["conflicts"]["items"]["type"], "string");
+        }
+        for kind in [RunKind::Change, RunKind::Bug] {
+            let schema = draft_schema(kind, false);
+            assert!(schema["properties"].get("sources").is_none());
+            assert!(schema["properties"].get("conflicts").is_none());
+            let required = schema["required"].as_array().unwrap();
+            assert!(!required.iter().any(|value| value == "sources"));
+            assert!(!required.iter().any(|value| value == "conflicts"));
+        }
+    }
+
+    #[test]
+    fn write_draft_anade_sources_al_final_saneado_y_sin_duplicar() {
+        let temp = tempdir().unwrap();
+        let work = temp.path();
+        let draft = draft_with_sources();
+        write_draft(work, "con-fuentes", None, &draft, &document_rules()).unwrap();
+        let path = work.join("openspec/changes/con-fuentes/proposal.md");
+        let proposal = fs::read_to_string(&path).unwrap();
+        assert!(proposal.contains(
+            "## Sources\n\n- docs/ipc.md > Ajustes > Remotos, página 3: Justifica el cambio.\n- notas.txt: Da contexto.\n"
+        ), "{proposal}");
+        assert!(!proposal.contains("TEXTO-SECRETO-DEL-DOCUMENTO"));
+        assert!(!proposal.contains(&*work.to_string_lossy()));
+        assert!(
+            !proposal.chars().any(|ch| ch.is_control() && ch != '\n'),
+            "{:?}",
+            proposal
+        );
+        assert_eq!(proposal.matches("## Sources").count(), 1);
+
+        // Un segundo borrador que arrastra la sección anterior no la duplica.
+        let mut second = draft.clone();
+        second.proposal = proposal.clone();
+        write_draft(
+            work,
+            "con-fuentes",
+            Some("con-fuentes"),
+            &second,
+            &document_rules(),
+        )
+        .unwrap();
+        let proposal2 = fs::read_to_string(&path).unwrap();
+        assert_eq!(proposal2.matches("## Sources").count(), 1, "{proposal2}");
+        assert!(proposal2.contains("- docs/ipc.md > Ajustes > Remotos, página 3:"));
+
+        // Sin fuentes no se escribe la sección, pero se quita la antigua.
+        let mut no_sources = draft.clone();
+        no_sources.proposal = proposal.clone();
+        no_sources.sources = Some(vec![]);
+        write_draft(
+            work,
+            "con-fuentes",
+            Some("con-fuentes"),
+            &no_sources,
+            &document_rules(),
+        )
+        .unwrap();
+        let proposal3 = fs::read_to_string(&path).unwrap();
+        assert!(!proposal3.contains("## Sources"), "{proposal3}");
+
+        // Sin documentos, las fuentes se descartan y no se toca el texto.
+        let mut discarded = draft_with_sources();
+        discarded.proposal = "## Why\n\nTexto con ## Sources dentro.\n".to_owned();
+        write_draft(work, "sin-docs", None, &discarded, &change_rules()).unwrap();
+        let proposal4 =
+            fs::read_to_string(work.join("openspec/changes/sin-docs/proposal.md")).unwrap();
+        assert_eq!(proposal4, discarded.proposal);
+    }
+
+    #[test]
+    fn write_draft_de_bug_escribe_sources_despues_de_diagnosis() {
+        let temp = tempdir().unwrap();
+        let work = temp.path();
+        let mut draft = bug_draft();
+        draft.sources = Some(vec![SourceUse {
+            id: "D1".to_owned(),
+            purpose: "Sostiene el arreglo.".to_owned(),
+        }]);
+        draft.conflicts = Some(vec![]);
+        let rules = DraftRules {
+            fragments: Some(document_fragments()),
+            ..bug_rules(DraftStage::Fresh, &["tests"])
+        };
+        write_draft(work, "bug-con-fuentes", None, &draft, &rules).unwrap();
+        let proposal =
+            fs::read_to_string(work.join("openspec/changes/bug-con-fuentes/proposal.md")).unwrap();
+        let diagnosis = proposal.find("## Diagnosis").unwrap();
+        let sources = proposal.find("## Sources").unwrap();
+        assert!(diagnosis < sources, "{proposal}");
+        assert!(
+            proposal[sources..].starts_with(
+                "## Sources\n\n- docs/ipc.md > Ajustes > Remotos, página 3: Sostiene el arreglo.\n"
+            ),
+            "{proposal}"
         );
     }
 }

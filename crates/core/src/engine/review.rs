@@ -1,19 +1,30 @@
-//! Fase de revisión de la propuesta: dos revisores en paralelo.
+//! Fase de revisión de la propuesta: revisores en paralelo, dos en la revisión
+//! rápida y cuatro en la completa.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use futures::future::join_all;
 use harness_workspace::Workspace;
 use tokio_util::sync::CancellationToken;
 
 use crate::findings::validate_findings;
-use crate::model::{CoreError, Phase, Review, ReviewKind, Run};
-use crate::prompts::review as review_prompt;
+use crate::model::{CoreError, Depth, Phase, Review, ReviewKind, Run};
+use crate::prompts::{format_approved_scope, review as review_prompt, review_design_full};
 
 use super::review_common::{
     collect_change_files, collect_code_files, prepare_folder, run_reviewer, validation_files,
     write_review_file,
 };
 use super::{reset_worktree, ws_help, Engine, PhaseError, PhaseResult};
+
+struct Reviewer {
+    kind: ReviewKind,
+    suffix: &'static str,
+    label: &'static str,
+    prompt: Result<String, CoreError>,
+    /// Lo que ve en su carpeta y contra lo que se validan sus citas.
+    files: Vec<(PathBuf, Vec<u8>)>,
+}
 
 pub(super) async fn reviewing_spec(
     engine: &Engine,
@@ -39,6 +50,8 @@ pub(super) async fn reviewing_spec(
             "la ejecución no tiene propuesta que revisar",
         ));
     };
+
+    let approved_scope = run.scoping.as_ref().and_then(format_approved_scope);
 
     let workspace_dir = engine
         .store
@@ -71,87 +84,138 @@ pub(super) async fn reviewing_spec(
         .unwrap_or_default();
     let code_entries = collect_code_files(engine, &run.id, &ws, &task_files).await?;
 
-    let reviews_root = engine
-        .store
-        .reviews_dir(&run.id)
-        .map_err(PhaseError::Store)?;
-    let comp_folder = reviews_root.join(format!("{round}-comprehension"));
-    let design_folder = reviews_root.join(format!("{round}-design"));
-    prepare_folder(&comp_folder)?;
-    prepare_folder(&design_folder)?;
-    for (rel, bytes) in &change_entries {
-        write_review_file(&comp_folder, rel, bytes)?;
-        write_review_file(&design_folder, rel, bytes)?;
-    }
+    let change_files = change_entries;
+    let code_files: Vec<(PathBuf, Vec<u8>)> = code_entries
+        .into_iter()
+        .map(|(rel, bytes)| (Path::new("codigo").join(rel), bytes))
+        .collect();
     let overview_file = run
         .change
         .as_ref()
         .and_then(|change| change.overview.as_ref())
         .map(|overview| {
             (
-                "resumen.md".to_owned(),
+                PathBuf::from("resumen.md"),
                 format!(
                     "# Resumen\n\n## Por qué\n\n{}\n\n## Qué se va a hacer\n\n{}\n",
                     overview.why, overview.what
-                ),
+                )
+                .into_bytes(),
             )
         });
-    if let Some((name, content)) = &overview_file {
-        write_review_file(&comp_folder, Path::new(name), content.as_bytes())?;
-    }
-    for (rel, bytes) in &code_entries {
-        write_review_file(&design_folder, &Path::new("codigo").join(rel), bytes)?;
+
+    let mut comprehension = change_files.clone();
+    comprehension.extend(overview_file);
+    let mut with_code = change_files;
+    with_code.extend(code_files);
+
+    let mut reviewers = vec![Reviewer {
+        kind: ReviewKind::Comprehension,
+        suffix: "comprehension",
+        label: "Revisor de comprensión",
+        prompt: review_prompt(ReviewKind::Comprehension),
+        files: comprehension,
+    }];
+    match run.depth {
+        Depth::Quick => reviewers.push(Reviewer {
+            kind: ReviewKind::Design,
+            suffix: "design",
+            label: "Revisor de diseño",
+            prompt: review_prompt(ReviewKind::Design),
+            files: with_code,
+        }),
+        Depth::Full => {
+            let Some(scope) = approved_scope else {
+                return Err(PhaseError::help(
+                    "Falta el alcance aprobado",
+                    "la ejecución no tiene un alcance aprobado con el que revisar",
+                ));
+            };
+            let mut design = with_code.clone();
+            design.push((PathBuf::from("alcance.md"), scope.into_bytes()));
+            let mut simplicity = design.clone();
+            simplicity.push((
+                PathBuf::from("peticion.md"),
+                run.request.clone().into_bytes(),
+            ));
+            reviewers.extend([
+                Reviewer {
+                    kind: ReviewKind::Simplicity,
+                    suffix: "simplicity",
+                    label: "Revisor de simplicidad",
+                    prompt: review_prompt(ReviewKind::Simplicity),
+                    files: simplicity,
+                },
+                Reviewer {
+                    kind: ReviewKind::Design,
+                    suffix: "design",
+                    label: "Revisor de diseño",
+                    prompt: review_design_full(),
+                    files: design,
+                },
+                Reviewer {
+                    kind: ReviewKind::Readiness,
+                    suffix: "readiness",
+                    label: "Revisor de preparación",
+                    prompt: review_prompt(ReviewKind::Readiness),
+                    files: with_code,
+                },
+            ]);
+        }
     }
 
-    let mut comp_files = validation_files(&change_entries, None);
-    if let Some(file) = &overview_file {
-        comp_files.push(file.clone());
+    let reviews_root = engine
+        .store
+        .reviews_dir(&run.id)
+        .map_err(PhaseError::Store)?;
+    let mut prepared = Vec::with_capacity(reviewers.len());
+    for reviewer in &reviewers {
+        let folder = reviews_root.join(format!("{round}-{}", reviewer.suffix));
+        prepare_folder(&folder)?;
+        for (rel, bytes) in &reviewer.files {
+            write_review_file(&folder, rel, bytes)?;
+        }
+        let prompt = reviewer.prompt.as_ref().map_err(|err| {
+            PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
+        })?;
+        prepared.push((folder, prompt));
     }
-    let mut design_files = validation_files(&change_entries, None);
-    design_files.extend(validation_files(&code_entries, Some("codigo")));
-
-    let comp_prompt = review_prompt(ReviewKind::Comprehension).map_err(|err| {
-        PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
-    })?;
-    let design_prompt = review_prompt(ReviewKind::Design).map_err(|err| {
-        PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
-    })?;
     let choice = run.models.reviewer.clone();
 
-    let (comp_run, design_run) = futures::join!(
-        run_reviewer(
-            engine,
-            &run.id,
-            "Revisor de comprensión",
-            &comp_folder,
-            &comp_prompt,
-            choice.clone(),
-            cancel,
-        ),
-        run_reviewer(
-            engine,
-            &run.id,
-            "Revisor de diseño",
-            &design_folder,
-            &design_prompt,
-            choice,
-            cancel,
-        ),
-    );
-
-    run.calls.extend(comp_run.records);
-    run.calls.extend(design_run.records);
+    let runs = join_all(
+        reviewers
+            .iter()
+            .zip(&prepared)
+            .map(|(reviewer, (folder, prompt))| {
+                run_reviewer(
+                    engine,
+                    &run.id,
+                    reviewer.label,
+                    folder,
+                    prompt,
+                    choice.clone(),
+                    cancel,
+                )
+            }),
+    )
+    .await;
 
     let mut store_error: Option<CoreError> = None;
     let mut cancelled = false;
     let mut help_error: Option<PhaseError> = None;
-    let mut outputs: [Option<crate::findings::ReviewOutput>; 2] = [None, None];
-    for (index, outcome) in [comp_run.outcome, design_run.outcome]
-        .into_iter()
-        .enumerate()
-    {
-        match outcome {
-            Ok(output) => outputs[index] = Some(output),
+    let mut reviews = Vec::with_capacity(reviewers.len());
+    for (reviewer, finished) in reviewers.iter().zip(runs) {
+        run.calls.extend(finished.records);
+        match finished.outcome {
+            Ok(output) => {
+                let findings = validate_findings(&output, &validation_files(&reviewer.files, None));
+                reviews.push(Review {
+                    kind: reviewer.kind,
+                    round,
+                    summary: output.summary,
+                    findings,
+                });
+            }
             Err(PhaseError::Cancelled) => cancelled = true,
             Err(PhaseError::Store(err)) => {
                 if store_error.is_none() {
@@ -174,40 +238,11 @@ pub(super) async fn reviewing_spec(
     if let Some(err) = help_error {
         return Err(err);
     }
-    let Some(comp_output) = outputs[0].take() else {
-        return Err(PhaseError::help(
-            "El revisor de comprensión no devolvió una revisión",
-            "respuesta vacía",
-        ));
-    };
-    let Some(design_output) = outputs[1].take() else {
-        return Err(PhaseError::help(
-            "El revisor de diseño no devolvió una revisión",
-            "respuesta vacía",
-        ));
-    };
 
-    let comp_findings = validate_findings(&comp_output, &comp_files);
-    let design_findings = validate_findings(&design_output, &design_files);
-    let comp_review = Review {
-        kind: ReviewKind::Comprehension,
-        round,
-        summary: comp_output.summary,
-        findings: comp_findings,
-    };
-    let design_review = Review {
-        kind: ReviewKind::Design,
-        round,
-        summary: design_output.summary,
-        findings: design_findings,
-    };
-    let blocking = comp_review.findings.iter().any(|finding| finding.blocking)
-        || design_review
-            .findings
-            .iter()
-            .any(|finding| finding.blocking);
-    run.spec_reviews.push(comp_review);
-    run.spec_reviews.push(design_review);
+    let blocking = reviews
+        .iter()
+        .any(|review| review.findings.iter().any(|finding| finding.blocking));
+    run.spec_reviews.extend(reviews);
 
     if blocking && !run.redrafted {
         run.redrafted = true;

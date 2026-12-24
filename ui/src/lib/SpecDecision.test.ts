@@ -233,3 +233,94 @@ describe('SpecDecision', () => {
     );
   });
 });
+
+describe('SpecDecision: hallazgos marcados', () => {
+  function viewWithFindings(round = 1): ApprovalView {
+    const view = makeView();
+    view.run.specReviews = [
+      {
+        kind: 'design',
+        round,
+        summary: 'Resumen',
+        findings: [
+          { blocking: false, quote: 'cita A', problem: 'problema A', suggestion: 'haz A' },
+          { blocking: true, quote: 'cita B', problem: 'problema B', suggestion: '' },
+        ],
+      },
+    ];
+    return view;
+  }
+
+  async function open(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole('button', { name: /Pedir cambios|Seguir con/ }));
+  }
+
+  it('sin comentario envía los marcados', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    render(SpecDecision, {
+      view: viewWithFindings(),
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+    await open(user);
+    expect(
+      screen.getByRole('group', { name: 'Hallazgos que quieres corregir' }),
+    ).toBeInTheDocument();
+    for (const box of screen.getAllByRole('checkbox')) {
+      expect(box).not.toBeChecked();
+    }
+    expect(screen.getByRole('button', { name: 'Enviar' })).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'problema A' }));
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    expect(onRequestChanges).toHaveBeenCalledWith(
+      'Corrige también estos hallazgos de la revisión:\n- Cita: «cita A». Problema: problema A Sugerencia: haz A',
+    );
+  });
+
+  it('con comentario los añade detrás y conserva lo marcado solo en la misma ronda', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const first = render(SpecDecision, {
+      view: viewWithFindings(),
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+    await open(user);
+    await user.click(screen.getByRole('checkbox', { name: /problema B/ }));
+    first.unmount();
+
+    const other = render(SpecDecision, {
+      view: viewWithFindings(2),
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+    await open(user);
+    expect(screen.getByRole('checkbox', { name: /problema B/ })).not.toBeChecked();
+    other.unmount();
+
+    render(SpecDecision, {
+      view: viewWithFindings(),
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+    await open(user);
+    expect(screen.getByRole('checkbox', { name: /Bloqueante problema B/ })).toBeChecked();
+    await user.type(screen.getByLabelText('Comentario para pedir cambios'), 'Cambia esto');
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    expect(onRequestChanges).toHaveBeenCalledWith(
+      'Cambia esto\n\nCorrige también estos hallazgos de la revisión:\n- Cita: «cita B». Problema: problema B',
+    );
+  });
+
+  it('sin hallazgos solo ofrece el comentario', async () => {
+    const user = userEvent.setup();
+    render(SpecDecision, {
+      view: makeView(),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+    await open(user);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+});

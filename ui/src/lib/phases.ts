@@ -1,7 +1,8 @@
-import type { Phase, RunSummary } from './api';
+import type { Depth, Phase, RunSummary } from './api';
 
 export type WorkPhaseName =
   | 'preparing'
+  | 'scoping'
   | 'drafting'
   | 'reviewingSpec'
   | 'implementing'
@@ -13,6 +14,7 @@ export function isWorkPhase(
 ): phase is Extract<Phase, { name: WorkPhaseName }> {
   switch (phase.name) {
     case 'preparing':
+    case 'scoping':
     case 'drafting':
     case 'reviewingSpec':
     case 'implementing':
@@ -26,6 +28,7 @@ export function isWorkPhase(
 
 export function runStatusText(phase: Phase, working: boolean): string {
   switch (phase.name) {
+    case 'awaitingScope':
     case 'awaitingSpec':
     case 'awaitingResult':
       return 'Espera tu aprobación';
@@ -44,6 +47,10 @@ export function phaseStepText(phase: Phase): string {
   switch (phase.name) {
     case 'preparing':
       return 'Preparar';
+    case 'scoping':
+      return 'Alcance';
+    case 'awaitingScope':
+      return 'Tu aprobación';
     case 'drafting':
       return 'Proponer';
     case 'reviewingSpec':
@@ -84,36 +91,55 @@ export const TRACK_STEPS = [
   'Entregar',
 ] as const;
 
+export const FULL_TRACK_STEPS = [
+  'Preparar',
+  'Alcance',
+  'Tu decisión',
+  ...TRACK_STEPS.slice(1),
+] as const;
+
+export function trackSteps(depth?: Depth): readonly string[] {
+  return depth === 'full' ? FULL_TRACK_STEPS : TRACK_STEPS;
+}
+
 /**
- * Índice del paso actual de la vía (0 a 6). `delivered` devuelve 7 porque
- * todos los pasos están hechos; `discarded` devuelve `null` porque no hay vía.
+ * Índice del paso actual dentro de `trackSteps(depth)`. `delivered` devuelve
+ * el número de pasos porque todos están hechos; `discarded` devuelve `null`
+ * porque no hay vía.
  */
 export function trackStep(
   phase: Phase,
   resumePhase: Phase | null = null,
+  depth?: Depth,
 ): number | null {
   if (phase.name === 'needsHelp') {
     if (resumePhase === null || resumePhase.name === 'needsHelp') return 0;
-    return trackStep(resumePhase, null);
+    return trackStep(resumePhase, null, depth);
   }
+  // En la completa, el alcance añade dos pasos tras «Preparar».
+  const extra = depth === 'full' ? 2 : 0;
   switch (phase.name) {
     case 'preparing':
       return 0;
+    case 'scoping':
+      return 1;
+    case 'awaitingScope':
+      return 2;
     case 'drafting':
     case 'reviewingSpec':
-      return 1;
+      return extra + 1;
     case 'awaitingSpec':
-      return 2;
+      return extra + 2;
     case 'implementing':
-      return 3;
+      return extra + 3;
     case 'reviewingDiff':
-      return 4;
+      return extra + 4;
     case 'awaitingResult':
-      return 5;
+      return extra + 5;
     case 'delivering':
-      return 6;
+      return extra + 6;
     case 'delivered':
-      return TRACK_STEPS.length;
+      return trackSteps(depth).length;
     case 'discarded':
       return null;
   }
@@ -123,6 +149,8 @@ function workLine(phase: Phase, taskCount: number): string {
   switch (phase.name) {
     case 'preparing':
       return 'Prepara el proyecto';
+    case 'scoping':
+      return 'Estudia el alcance';
     case 'drafting':
       return 'Redacta la propuesta';
     case 'reviewingSpec':
@@ -142,6 +170,8 @@ function workLine(phase: Phase, taskCount: number): string {
 
 function classifyRun(run: RunLike): { line: string; group: RunGroup } {
   switch (run.phase.name) {
+    case 'awaitingScope':
+      return { line: 'Decide el alcance', group: 'Te esperan' };
     case 'awaitingSpec':
       return { line: 'Revisa la propuesta', group: 'Te esperan' };
     case 'awaitingResult':

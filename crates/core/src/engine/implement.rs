@@ -1,16 +1,18 @@
-//! Fase de implementación: una tarea por vez, con un reintento correctivo.
+//! Fase de implementación: una tarea por vez, con un reintento correctivo y,
+//! si el proyecto lo tiene, un tercero con el modelo de refuerzo.
 
 use std::fs;
 use std::path::Path;
 
-use harness_agents::{Access, AgentError};
+use harness_agents::{Access, AgentError, ModelChoice};
 use harness_workspace::{ChangeStatus, Workspace};
 use tokio_util::sync::CancellationToken;
 
 use crate::checks::{failure_text, regressions, run_checks, tail_chars, OUTPUT_TAIL_CHARS};
 use crate::findings::{extended_tests, is_test_path, modified_tests};
 use crate::model::{
-    CheckResult, CoreError, EventKind, Finding, Phase, Reproduction, ResultSummary, Run, Task,
+    AttemptRecord, CheckResult, CoreError, EventKind, Finding, Phase, Reproduction, ResultSummary,
+    Run, Task,
 };
 use crate::openspec::OpenSpec;
 use crate::prompts::{
@@ -219,6 +221,8 @@ async fn attempt_task(
     ws: &Workspace,
     task_index: usize,
     attempt: u8,
+    label: &str,
+    choice: ModelChoice,
     cancel: &CancellationToken,
     procs: &Path,
 ) -> PhaseResult<AttemptOutcome> {
@@ -230,7 +234,7 @@ async fn attempt_task(
         change.tasks.get(task_index).cloned().ok_or_else(|| {
             PhaseError::help("Falta la tarea a implementar", "índice fuera de rango")
         })?;
-    let failure = if attempt == 2 {
+    let failure = if attempt >= 2 {
         task.last_failure.as_deref()
     } else {
         None
@@ -263,11 +267,10 @@ async fn attempt_task(
     ws.shield()
         .map_err(|err| ws_help("No se pudo proteger la copia privada", err))?;
 
-    let choice = run.models.implementer.clone();
     let call = match engine
         .call_agent(
             &run.id,
-            "Implementador",
+            label,
             crate::model::Role::Implementer,
             choice,
             Access::EditFiles,
@@ -297,7 +300,7 @@ async fn attempt_task(
     }
     match call.reply {
         CallReply::Agent(AgentError::Cancelled) => return Err(PhaseError::Cancelled),
-        CallReply::Agent(err) => return Err(agent_help("Implementador", &err)),
+        CallReply::Agent(err) => return Err(agent_help(label, &err)),
         CallReply::Reply(_) => {}
         CallReply::Cancelled => return Err(PhaseError::Cancelled),
     }
@@ -566,7 +569,39 @@ pub(super) async fn implementing(
         ));
     };
 
-    let outcome = attempt_task(engine, run, &ws, task_index, attempt, cancel, procs).await?;
+    let implementer = run.models.implementer.clone();
+    let escalation = run
+        .models
+        .effective_escalation()
+        .filter(|_| attempt == 3)
+        .cloned();
+    let escalated = escalation.is_some();
+    let choice = escalation.unwrap_or_else(|| implementer.clone());
+    let label = if escalated {
+        "Implementador de refuerzo"
+    } else {
+        "Implementador"
+    };
+
+    let outcome = attempt_task(
+        engine,
+        run,
+        &ws,
+        task_index,
+        attempt,
+        label,
+        choice.clone(),
+        cancel,
+        procs,
+    )
+    .await?;
+    run.attempts.push(AttemptRecord {
+        choice,
+        implementer,
+        attempt,
+        escalated,
+        passed: matches!(outcome, AttemptOutcome::Success { .. }),
+    });
     match outcome {
         AttemptOutcome::Success {
             commit,
@@ -639,27 +674,46 @@ pub(super) async fn implementing(
                 };
                 task.last_failure = Some(text.clone());
             }
-            if attempt == 1 {
-                run.phase = Phase::Implementing {
-                    task: task_index,
-                    attempt: 2,
-                };
-                *keep_edits = true;
-                engine.event(
-                    &run.id,
-                    EventKind::Warning,
-                    &format!(
+            let escalation = run
+                .models
+                .effective_escalation()
+                .filter(|_| attempt == 2)
+                .cloned();
+            let (next, message) = if attempt == 1 {
+                (
+                    2,
+                    format!(
                         "La tarea {} falló en el primer intento; se reintenta con las ediciones",
                         task_index + 1
                     ),
-                )?;
-                Ok(())
+                )
+            } else if let Some(choice) = escalation {
+                (
+                    3,
+                    format!(
+                        "La tarea {} falló en el segundo intento; lo intenta el modelo de refuerzo ({}, {})",
+                        task_index + 1,
+                        choice.cli,
+                        choice.model
+                    ),
+                )
             } else {
-                Err(PhaseError::help(
-                    format!("La tarea {} falló en el segundo intento", task_index + 1),
-                    text,
-                ))
-            }
+                let reason = if escalated {
+                    format!(
+                        "La tarea {} también falló con el modelo de refuerzo",
+                        task_index + 1
+                    )
+                } else {
+                    format!("La tarea {} falló en el segundo intento", task_index + 1)
+                };
+                return Err(PhaseError::help(reason, text));
+            };
+            run.phase = Phase::Implementing {
+                task: task_index,
+                attempt: next,
+            };
+            *keep_edits = true;
+            engine.event(&run.id, EventKind::Warning, &message)
         }
     }
 }

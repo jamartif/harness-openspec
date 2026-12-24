@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use harness_agents::{CliAgentRunner, ModelChoice, SearchDirs};
 use harness_core::{
-    ApprovalView, Check, CoreError, Decision, Engine, EventKind, Finding, Models, NewRun, Phase,
-    ProjectConfig, Review, ReviewKind, Role, Run, RunKind, Scope, Store,
+    ApprovalView, Check, CoreError, Decision, Depth, Engine, EventKind, Finding, Models, NewRun,
+    Phase, ProjectConfig, Review, ReviewKind, Role, Run, RunKind, Scope, ScopeChoice,
+    ScopeDecision, Scoping, Store,
 };
 use harness_workspace::{ChangeStatus, ChangedFile};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -21,31 +22,38 @@ use tokio_util::sync::CancellationToken;
 
 const AYUDA: &str = "\
 Uso:
-  run <repo> <rama> <petición> [--bug] [--setup CMD]... [--check NOMBRE=CMD]...
-      [--data DIR] [--drafter cli:modelo] [--reviewer cli:modelo]
-      [--implementer cli:modelo]
+  run <repo> <rama> <petición> [--bug] [--full] [--setup CMD]... [--check NOMBRE=CMD]...
+      [--docs CARPETA]... [--data DIR] [--drafter cli:modelo]
+      [--reviewer cli:modelo] [--implementer cli:modelo]
+      [--escalation cli:modelo] [--token-limit N]
   run --resume <id> --data DIR [--drafter cli:modelo]
       [--reviewer cli:modelo] [--implementer cli:modelo]
+      [--escalation cli:modelo]
 
 Ejecuta el flujo ligero de OpenSpec sobre <repo>, partiendo de <rama>, y deja
 la rama entregada como harness/<id>. No cambia la rama activa del repositorio.
 
 Opciones:
   --bug                   La petición describe un bug que hay que reproducir.
+  --full                  Revisión completa: alcance antes de redactar y cuatro
+                          revisores. No se aplica a un bug.
   --setup CMD             Comando de preparación; se puede repetir.
   --check NOMBRE=CMD      Comprobación del proyecto; se puede repetir.
+  --docs CARPETA          Carpeta de documentos del proyecto; se puede repetir.
   --data DIR              Carpeta de datos. Por omisión:
                           ~/Library/Application Support/harness-openspec-cli
   --drafter cli:modelo    Agente que redacta la propuesta.
   --reviewer cli:modelo   Agente que revisa la propuesta y el diff.
   --implementer cli:modelo Agente que implementa las tareas.
+  --escalation cli:modelo Modelo de refuerzo: un tercer intento tras dos fallos.
+  --token-limit N         Parar al llegar a N tokens; r permite seguir.
                           Las CLI admitidas son claude, codex, copilot y opencode.
   --resume <id>           Reanuda una ejecución guardada; requiere --data.
   -h, --help              Muestra esta ayuda.
 
 Órdenes durante la ejecución:
-  a                       Aprobar la propuesta o el resultado mostrado.
-  c <comentario>          Pedir cambios en la propuesta o en el código.
+  a                       Aprobar el alcance, la propuesta o el resultado mostrado.
+  c <comentario>          Pedir otro alcance o cambios en la propuesta o en el código.
   e <comentario>          Pedir cambios en lo especificado (solo al ver el resultado).
   r                       Reintentar (solo cuando necesita ayuda).
   p [comentario]          Corregir la propuesta (cuando necesita ayuda).
@@ -67,11 +75,15 @@ struct Overrides {
     drafter: Option<ModelChoice>,
     reviewer: Option<ModelChoice>,
     implementer: Option<ModelChoice>,
+    escalation: Option<ModelChoice>,
 }
 
 impl Overrides {
     fn any(&self) -> bool {
-        self.drafter.is_some() || self.reviewer.is_some() || self.implementer.is_some()
+        self.drafter.is_some()
+            || self.reviewer.is_some()
+            || self.implementer.is_some()
+            || self.escalation.is_some()
     }
 
     fn apply(&self, models: &mut Models) {
@@ -84,6 +96,9 @@ impl Overrides {
         if let Some(choice) = &self.implementer {
             models.implementer = choice.clone();
         }
+        if let Some(choice) = &self.escalation {
+            models.escalation = Some(choice.clone());
+        }
     }
 }
 
@@ -93,8 +108,11 @@ struct Parsed {
     setup: Vec<String>,
     checks: Vec<Check>,
     data: Option<PathBuf>,
+    docs: Vec<PathBuf>,
     overrides: Overrides,
     bug: bool,
+    full: bool,
+    token_limit: Option<u64>,
 }
 
 enum Purpose {
@@ -114,7 +132,10 @@ struct Prepared {
     data_dir: PathBuf,
     setup: Vec<String>,
     checks: Vec<Check>,
+    docs: Vec<PathBuf>,
     overrides: Overrides,
+    token_limit: Option<u64>,
+    depth: Depth,
 }
 
 enum SessionError {
@@ -175,8 +196,11 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     let mut setup = Vec::new();
     let mut checks = Vec::new();
     let mut data = None;
+    let mut docs = Vec::new();
     let mut overrides = Overrides::default();
     let mut bug = false;
+    let mut full = false;
+    let mut token_limit = None;
     let mut options_done = false;
     let mut index = 0;
 
@@ -201,8 +225,36 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             "--data" => {
                 data = Some(PathBuf::from(take_value(&args, &mut index, "--data")?));
             }
+            "--docs" => {
+                let folder = take_value(&args, &mut index, "--docs")?;
+                if folder.trim().is_empty() {
+                    return Err("--docs requiere una carpeta no vacía".to_owned());
+                }
+                docs.push(PathBuf::from(folder));
+            }
             "--bug" => {
                 bug = true;
+            }
+            "--full" => {
+                full = true;
+            }
+            "--escalation" => {
+                overrides.escalation = Some(parse_model(&take_value(
+                    &args,
+                    &mut index,
+                    "--escalation",
+                )?)?);
+            }
+            "--token-limit" => {
+                let value = take_value(&args, &mut index, "--token-limit")?;
+                let limit = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|limit| *limit > 0)
+                    .ok_or_else(|| {
+                        format!("--token-limit espera un número, no «{}»", clean(&value))
+                    })?;
+                token_limit = Some(limit);
             }
             "--setup" => {
                 let command = take_value(&args, &mut index, "--setup")?;
@@ -267,8 +319,17 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         if !checks.is_empty() {
             return Err("--check no se puede usar con --resume".to_owned());
         }
+        if !docs.is_empty() {
+            return Err("--docs no se puede usar con --resume".to_owned());
+        }
         if bug {
             return Err("--bug no se puede usar con --resume".to_owned());
+        }
+        if full {
+            return Err("--full no se puede usar con --resume".to_owned());
+        }
+        if token_limit.is_some() {
+            return Err("--token-limit no se puede usar con --resume".to_owned());
         }
     } else {
         if positionals.len() != 3 {
@@ -294,8 +355,11 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         setup,
         checks,
         data,
+        docs,
         overrides,
         bug,
+        full,
+        token_limit,
     })
 }
 
@@ -350,12 +414,24 @@ fn prepare(parsed: Parsed) -> Result<Prepared, String> {
         }
     };
 
+    let docs = parsed
+        .docs
+        .iter()
+        .map(|folder| canonical_for_compare(folder))
+        .collect();
     Ok(Prepared {
         purpose,
         data_dir,
         setup: parsed.setup,
         checks: parsed.checks,
+        docs,
         overrides: parsed.overrides,
+        token_limit: parsed.token_limit,
+        depth: if parsed.full {
+            Depth::Full
+        } else {
+            Depth::Quick
+        },
     })
 }
 
@@ -466,9 +542,13 @@ async fn run(prepared: Prepared, store: &Store, engine: &Engine) -> Result<u8, S
                         setup: prepared.setup,
                         checks: prepared.checks,
                         check_timeout_secs: harness_core::DEFAULT_CHECK_TIMEOUT_SECS,
+                        documents: prepared.docs,
+                        document_exclusions: Vec::new(),
+                        token_limit: prepared.token_limit,
                     },
                     models,
                     kind,
+                    depth: prepared.depth,
                 })
                 .map_err(|err| format!("no se pudo iniciar la ejecución: {err}"))?;
             print_identity(&prepared.data_dir, &run.id);
@@ -588,6 +668,7 @@ async fn session_loop(
         }
         match run.phase.clone() {
             Phase::Preparing
+            | Phase::Scoping
             | Phase::Drafting
             | Phase::ReviewingSpec
             | Phase::Implementing { .. }
@@ -601,6 +682,55 @@ async fn session_loop(
                 if cancel.is_cancelled() {
                     return Err(SessionError::Signal);
                 }
+            }
+            Phase::AwaitingScope => {
+                let Some(scoping) = &run.scoping else {
+                    return Err(SessionError::Runtime(
+                        "la ejecución no tiene alcance que mostrar".to_owned(),
+                    ));
+                };
+                show_scope(scoping);
+
+                let answer = prompt(
+                    input,
+                    cancel,
+                    "Orden [a = aprobar la recomendada, c <comentario> = pedir otro, q = salir]: ",
+                )
+                .await?;
+                let line = match answer {
+                    Answer::Line(line) => line.trim().to_owned(),
+                    Answer::Eof => return Ok(0),
+                    Answer::Cancelled => return Err(SessionError::Signal),
+                };
+                let choice = if line == "q" {
+                    return Ok(0);
+                } else if line == "a" {
+                    ScopeChoice::Approve {
+                        revision: scoping.revision,
+                        decision: ScopeDecision {
+                            alternative: scoping.proposal.recommended,
+                            answers: vec![String::new(); scoping.proposal.questions.len()],
+                            comment: String::new(),
+                        },
+                    }
+                } else if let Some(comment) = comment_after(&line, 'c') {
+                    if comment.is_empty() {
+                        println!("El comentario no puede estar vacío.");
+                        continue;
+                    }
+                    ScopeChoice::RequestChanges {
+                        revision: scoping.revision,
+                        comment,
+                    }
+                } else {
+                    println!("Orden no reconocida; repite la orden.");
+                    continue;
+                };
+                run = engine
+                    .decide_scope(id, choice)
+                    .await
+                    .map_err(|err| SessionError::Runtime(err.to_string()))?;
+                print_new_events(store, id, cursor);
             }
             Phase::AwaitingSpec => {
                 let view = engine
@@ -756,11 +886,14 @@ async fn session_loop(
                 } else {
                     println!("La ejecución pidió ayuda sin detalle.");
                 }
-                let can_revise = run
-                    .help
-                    .as_ref()
-                    .is_some_and(|help| matches!(help.resume_phase, Phase::Implementing { .. }));
-                let question = if can_revise {
+                let token_limit = run.help.as_ref().is_some_and(|help| help.token_limit);
+                let can_revise = !token_limit
+                    && run.help.as_ref().is_some_and(|help| {
+                        matches!(help.resume_phase, Phase::Implementing { .. })
+                    });
+                let question = if token_limit {
+                    "Orden [r = seguir, d = descartar, q = salir]: "
+                } else if can_revise {
                     "Orden [r = reintentar, p [comentario] = corregir la propuesta, d = descartar, q = salir]: "
                 } else {
                     "Orden [r = reintentar, d = descartar, q = salir]: "
@@ -835,6 +968,40 @@ async fn session_loop(
                 return Ok(0);
             }
         }
+    }
+}
+
+fn show_scope(scoping: &Scoping) {
+    let proposal = &scoping.proposal;
+    println!("\n===== ALCANCE =====");
+    println!("Para qué: {}", clean(&proposal.goal));
+    println!("Qué incluye:");
+    for item in &proposal.included {
+        println!("  - {}", clean(item));
+    }
+    if !proposal.excluded.is_empty() {
+        println!("Qué deja fuera:");
+        for item in &proposal.excluded {
+            println!("  - {}", clean(item));
+        }
+    }
+    println!("Cómo hacerlo:");
+    for (index, alternative) in proposal.alternatives.iter().enumerate() {
+        let recommended = if index == proposal.recommended {
+            " (recomendada)"
+        } else {
+            ""
+        };
+        println!(
+            "  - {}{recommended}: {} {}",
+            clean(&alternative.name),
+            clean(&alternative.description),
+            clean(&alternative.tradeoffs)
+        );
+    }
+    for question in &proposal.questions {
+        println!("Duda: {}", clean(&question.question));
+        println!("  Si no respondes: {}", clean(&question.assumption));
     }
 }
 
@@ -1088,6 +1255,8 @@ fn show_reviews(title: &str, reviews: &[Review]) {
             ReviewKind::Comprehension => "comprensión",
             ReviewKind::Design => "diseño",
             ReviewKind::Diff => "diff",
+            ReviewKind::Simplicity => "simplicidad",
+            ReviewKind::Readiness => "preparación",
         };
         println!("  - {kind}: {}", clean(&review.summary));
     }

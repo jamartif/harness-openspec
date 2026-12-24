@@ -2044,7 +2044,8 @@ async fn create_cancelado_child() {
     });
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !marker.exists() {
+    // El archivo existe antes de que el script escriba en él.
+    while fs::read_to_string(&marker).map_or(true, |text| text.trim().is_empty()) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "el clon falso no llegó a arrancar"
@@ -2762,4 +2763,35 @@ async fn sanitize_protege_rutas_nuevas_y_no_toca_el_resto() {
     assert!(warning_text.contains(".codex/nuevo.txt"));
     assert!(warning_text.contains(".github/hooks/hook.json"));
     assert!(warning_text.contains("sub/.claude/settings.json"));
+}
+
+#[tokio::test]
+async fn branch_commit_sigue_a_la_rama_sin_tocar_el_origen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = base_repo(tmp.path());
+    let head = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let branch = git_ok(&repo, &["symbolic-ref", "--short", "HEAD"])
+        .trim()
+        .to_owned();
+    let before = snapshot_repo(&repo);
+    assert_eq!(
+        harness_workspace::branch_commit(&repo, &branch)
+            .await
+            .unwrap(),
+        head
+    );
+    assert_eq!(snapshot_repo(&repo), before);
+
+    write_file(&repo, "nuevo.txt", "más\n");
+    commit_all(&repo, "avance");
+    assert_ne!(
+        harness_workspace::branch_commit(&repo, &branch)
+            .await
+            .unwrap(),
+        head
+    );
+    assert!(matches!(
+        harness_workspace::branch_commit(&repo, "no-existe").await,
+        Err(harness_workspace::WorkspaceError::BranchNotFound(_))
+    ));
 }

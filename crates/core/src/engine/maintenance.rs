@@ -48,6 +48,7 @@ impl Engine {
     /// que están en una fase de trabajo y el bloqueo está libre, sin cambiar
     /// fases. Devuelve los ids entregados a los que aún les queda copia o revisiones.
     pub fn recover(&self) -> Vec<String> {
+        self.recover_drift();
         let mut delivered = Vec::new();
         let entries = match self.store.scan_runs() {
             Ok(entries) => entries,
@@ -67,6 +68,7 @@ impl Engine {
             };
             match run.phase {
                 Phase::Preparing
+                | Phase::Scoping
                 | Phase::Drafting
                 | Phase::ReviewingSpec
                 | Phase::Implementing { .. }

@@ -256,3 +256,35 @@ describe('ResultDecision', () => {
     );
   });
 });
+
+describe('ResultDecision: hallazgos marcados', () => {
+  it('solo se ofrecen al ajustar el código', async () => {
+    const user = userEvent.setup();
+    const view = makeView();
+    view.run.diffReviews = [
+      {
+        kind: 'diff',
+        round: 1,
+        summary: 'Resumen',
+        findings: [
+          { blocking: false, quote: 'cita', problem: 'problema', suggestion: 'sugerencia' },
+        ],
+      },
+    ];
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    render(ResultDecision, { view, onApprove: vi.fn(), onRequestChanges });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.click(screen.getByRole('checkbox', { name: 'problema' }));
+    await user.click(screen.getByRole('radio', { name: /Cambiar lo especificado/ }));
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Enviar' })).toBeDisabled();
+
+    await user.click(screen.getByRole('radio', { name: 'Ajustar el código' }));
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    expect(onRequestChanges).toHaveBeenCalledWith(
+      'code',
+      'Corrige también estos hallazgos de la revisión:\n- Cita: «cita». Problema: problema Sugerencia: sugerencia',
+    );
+  });
+});

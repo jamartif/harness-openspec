@@ -45,7 +45,7 @@ pub fn is_waiting(summary: &RunSummary) -> bool {
     summary.stopped
         || matches!(
             summary.phase,
-            Phase::AwaitingSpec | Phase::AwaitingResult | Phase::NeedsHelp
+            Phase::AwaitingScope | Phase::AwaitingSpec | Phase::AwaitingResult | Phase::NeedsHelp
         )
 }
 
@@ -131,7 +131,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use harness_core::{Phase, RunKind};
+    use harness_core::{Depth, Phase, RunKind};
     use tokio::sync::mpsc;
 
     use super::*;
@@ -154,6 +154,7 @@ mod tests {
             request: "Petición".to_owned(),
             title: None,
             kind: RunKind::Change,
+            depth: Depth::Quick,
             phase,
             working,
             task_count: 0,
@@ -255,6 +256,7 @@ mod tests {
 
     #[test]
     fn espera_con_fases_de_aprobacion_ayuda_o_trabajo_parado() {
+        assert!(is_waiting(&summary(Phase::AwaitingScope, false, false)));
         assert!(is_waiting(&summary(Phase::AwaitingSpec, false, false)));
         assert!(is_waiting(&summary(Phase::AwaitingResult, false, false)));
         assert!(is_waiting(&summary(Phase::NeedsHelp, false, false)));

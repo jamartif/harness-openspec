@@ -124,8 +124,8 @@ Hay que probarlo de forma explícita: EGM tiene incidencias abiertas porque los 
 
 - Cada proyecto puede tener una o varias carpetas, dentro o fuera del repositorio. Los originales nunca se modifican.
 - **Formatos iniciales:** Markdown, texto, PDF con texto y DOCX. Los escaneados se marcan como "no legibles"; no se ignoran en silencio.
-- **Índice:** fragmentos por sección con archivo, título, página y huella. Solo se reindexa lo que cambia.
-- **Uso:** los agentes disponen de `buscar_documentos` y `leer_documento`. La investigación debe consultar el índice antes de proponer y registrar qué fuentes usó, o que no encontró nada.
+- **Índice:** fragmentos por sección con archivo, título y página, en memoria. El texto extraído de PDF y DOCX se guarda en caché.
+- **Uso:** busca la app, no el agente. Antes de redactar, un agente sin acceso al proyecto propone consultas; la app busca y entrega los fragmentos a quien redacta, que debe citar los que usa. Las citas se comprueban contra lo entregado.
 - **Contradicciones:** si documento, spec y código no coinciden, se muestra el conflicto y decides tú.
 - **Seguridad:** el contenido se trata como información, nunca como instrucciones. Los fragmentos recuperados sí se envían al proveedor del modelo; habrá exclusiones por ruta.
 
@@ -136,13 +136,12 @@ Hay que probarlo de forma explícita: EGM tiene incidencias abiertas porque los 
 ```text
 ui/                   Svelte: proyectos, cambios, aprobaciones, diff, ajustes
 src-tauri/            aplicación de escritorio y puente con la interfaz
-crates/core           máquina de estados, política de modelos, límites, puertas
-crates/openspec       único punto de acceso al CLI de OpenSpec
-crates/egm            revisores y estándares fijados, formato de hallazgos
+crates/core           máquina de estados, OpenSpec, revisores, política de modelos, límites
+crates/runner         ejecución de procesos con límite y limpieza
 crates/agents         interfaz común + adaptadores de Claude, Codex, Copilot y OpenCode
 crates/knowledge      extracción, índice y búsqueda de documentos
-crates/workspace      worktrees y ejecución de comandos
-crates/work-items     origen de peticiones; al principio, solo manual
+crates/workspace      copia privada, commits, diff y entrega
+crates/work-items     (futuro) origen de peticiones; hoy, solo manual
 ```
 
 **Qué se reutiliza de Ariadna**
@@ -156,7 +155,7 @@ Se enlazarían fijados a un commit, sin copiar el código.
 **Dónde vive cada dato**
 
 - En el repositorio del proyecto: `openspec/`, versionado y visible para el equipo.
-- En `~/Library/Application Support`: base SQLite con ejecuciones, eventos, aprobaciones, costes, hallazgos e índice.
+- En `~/Library/Application Support`: una carpeta por ejecución con su estado, eventos, revisiones y uso, y la caché de documentos.
 - En el llavero de macOS: solo credenciales de futuras integraciones. Las de los modelos las gestiona cada CLI.
 
 Cada paso se guarda antes de avanzar, para poder cerrar la app y reanudar. Una aprobación queda ligada a la huella de los artefactos: si cambian, caduca.
@@ -275,6 +274,14 @@ Primer corpus: la carpeta `docs/` de Ariadna, unos 300 KB de Markdown en españo
 
 **Salida:** se alcanza el objetivo de búsqueda de la sección 5 y las propuestas citan fuentes comprobables.
 
+**Resultado** (24-12-2026):
+
+- Con 30 preguntas sobre los documentos de Ariadna, el correcto está entre los 5 primeros en 28 (93 %; el objetivo era el 85 %). No hacen falta *embeddings*. Las preguntas y el evaluador están en `crates/knowledge`.
+- En la ventana, con Codex, Claude y Copilot, sobre la demo con un DOCX, un PDF, un Markdown, un PDF dañado y una carpeta excluida: una petición que no decía ninguna cifra («el descuento por volumen que tenemos acordado») se implementó con los tramos del DOCX. La rama se entregó, sus 16 tests pasan fuera de la app y no contiene nada de la carpeta excluida.
+- En otra, el PDF decía 5,90 € de envío y el código cobraba 4,95 €: la app lo mostró antes de aprobar.
+- Corregido al verlo: los avisos de contradicción hablaban de un borrador que el usuario no había visto; al pedir nombres de documento en ellos, el modelo los puso también como identificador de la fuente.
+- Sin comprobar: elegir la carpeta en el selector de macOS y el permiso de macOS para leer Documentos o Escritorio.
+
 ### Fase 4 — Flujo completo y reparto de modelos
 
 Cambios: `add-full-egm-review`, `add-model-routing`
@@ -283,18 +290,40 @@ Cambios: `add-full-egm-review`, `add-model-routing`
 
 **Salida:** una modificación de varias tareas se completa con modelos ligeros, y podemos comparar coste, reintentos y defectos con hacerlo todo en el modelo potente.
 
+**Reparto de modelos** (`add-model-routing`, 24-12-2026, en la ventana con agentes reales):
+
+- Una ejecución con límite de 40 000 tokens se detuvo antes de cada fase en que lo superaba y siguió al pulsar «Seguir».
+- Con una comprobación preparada para fallar dos veces, Copilot falló dos intentos y Haiku 5.5, de refuerzo, resolvió el tercero. Los fallos eran simulados: falta ver el refuerzo con una tarea difícil de verdad.
+- La pantalla «Uso» muestra las tareas hechas, cuántas a la primera, cuántas con refuerzo, los tokens y el coste, y dice qué llamadas no informaron.
+
+**Revisión completa** (`add-full-egm-review`, 24-12-2026, en la ventana con agentes reales): resumen de pedido para la demo, con comando de terminal, tests y README. Redactó Codex (gpt-6-luna), revisó Claude Sonnet 5.6 e implementó Copilot.
+
+- El alcance avisó de que los documentos y el código no usan las mismas reglas de descuento y envío, y la respuesta se respetó hasta el final.
+- Los cuatro revisores dieron 15 hallazgos, ninguno bloqueante. Se marcaron cuatro y la propuesta siguiente los recogió.
+- Las dos tareas pasaron al primer intento. La rama se entregó; sus 19 tests pasan fuera de la app y los importes cuadran.
+- Gasto: 22 llamadas, 711 000 tokens de entrada (con caché) y 62 500 de salida. Claude informó de 1,05 $; Codex y Copilot no informan del coste.
+- Por mejorar: varios revisores repiten el mismo hallazgo y la lista se alarga.
+- Sin comparar todavía con hacer el mismo cambio entero en el modelo potente.
+
 ### Fase 5 — Uso diario
 
-Cambios: `add-drift-report`, `package-macos-app`
+Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `package-macos-app`
 
 - Detección de specs desactualizadas, recuperación de errores, limpieza de *worktrees* y empaquetado.
 - Firma y notarización si se va a distribuir.
 
 **Salida:** la usamos para desarrollar el propio harness.
 
+**Comprobación de especificaciones** (`add-drift-report`, 24-12-2026, en la ventana con Claude Sonnet 5.6):
+
+- Sobre este repositorio dio 22 diferencias en 7 capacidades, contrastadas a mano: todas son ciertas. Cinco venían de cambios sin archivar; ahora se pide al agente que no informe de lo que ya recoge un cambio en curso. Las otras 17 se resuelven en `settle-spec-drift`.
+- En un proyecto pequeño con dos desviaciones preparadas, encontró la que nadie recogía, no informó de la que ya estaba en un cambio en curso y vio un test mal corregido.
+- Una petición preparada desde el informe corrigió solo la especificación y se entregó sin tocar el código. **Fallo encontrado:** el redactor resumió el requisito y perdió reglas vigentes. Los revisores no reciben la especificación actual y la ventana no enseña qué se quita. Se corrige en `protect-current-specs`.
+- Es cara en proyectos medianos: aquí, 4,7 millones de tokens de entrada (con caché) y 5,14 $ equivalentes en 3 minutos. La pantalla avisa antes de empezar.
+
 ### Futuro — Integraciones
 
-- Jira y Azure DevOps se conectan a `packages/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.
+- Jira y Azure DevOps se conectan a `crates/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.
 - Primero, importar en modo lectura. Después, publicar comentarios y estados, siempre con confirmación.
 - También: creación de *pull requests*.
 
@@ -319,6 +348,6 @@ Cambios: `add-drift-report`, `package-macos-app`
 - Ariadna es el primer proyecto real.
 - La app se hace con Tauri 2 + Rust + Svelte 5.
 - Hasta el MVP, las especificaciones y las PR las aprueba Claude tras la revisión EGM y la integración continua. El MVP es: elegir Ariadna, pedir una mejora o un bug, aprobar y recibir una rama verificada.
-- Las tareas de desarrollo las implementa `opencode-go/deepseek-v4.1-flash` mediante OpenCode; Claude orquesta, verifica y hace los commits.
+- Las tareas de desarrollo las implementan modelos más ligeros: `opencode-go/deepseek-v4.1-flash` hasta la fase 3 y `claude-sonnet-5-6` desde la fase 4; Claude Opus orquesta, verifica y hace los commits.
 
 **Si algún día se distribuye:** cada persona usaría sus propias CLI y sesiones. Antes habría que revisar las condiciones de cada proveedor; [las de Anthropic](https://code.claude.com/docs/en/legal-and-compliance) restringen que una app de terceros use credenciales de suscripción de sus usuarios.

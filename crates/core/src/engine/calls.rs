@@ -68,56 +68,42 @@ impl Engine {
             timeout,
             proc_dir: Some(proc_dir),
         };
+        let (result, record) = self.measured_call(role, request, cancel).await;
+        let (stage, reply) = match result {
+            Ok(reply) => ("fin", CallReply::Reply(reply)),
+            Err(AgentError::Cancelled) => ("cancelado", CallReply::Cancelled),
+            Err(err) => ("error", CallReply::Agent(err)),
+        };
+        self.store
+            .append_event(run_id, EventKind::Info, &call_event(label, stage, &choice))?;
+        Ok(AgentCall { reply, record })
+    }
+
+    /// Llama al agente y devuelve su registro de uso, falle o no.
+    pub(super) async fn measured_call(
+        &self,
+        role: Role,
+        request: AgentRequest,
+        cancel: &CancellationToken,
+    ) -> (Result<AgentReply, AgentError>, CallRecord) {
+        let choice = request.choice.clone();
         let started = Instant::now();
         let result = self.runner.run(request, cancel).await;
-        let elapsed = started.elapsed();
-        let measured_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-
-        match result {
-            Ok(reply) => {
-                let record = CallRecord {
-                    role,
-                    choice: choice.clone(),
-                    usage: reply.usage.clone(),
-                    duration_ms: reply.duration_ms,
-                    ok: true,
-                };
-                self.store.append_event(
-                    run_id,
-                    EventKind::Info,
-                    &call_event(label, "fin", &choice),
-                )?;
-                Ok(AgentCall {
-                    reply: CallReply::Reply(reply),
-                    record,
-                })
-            }
-            Err(err) => {
-                let record = CallRecord {
-                    role,
-                    choice: choice.clone(),
-                    usage: unknown_usage(),
-                    duration_ms: measured_ms,
-                    ok: false,
-                };
-                let stage = if err == AgentError::Cancelled {
-                    "cancelado"
-                } else {
-                    "error"
-                };
-                self.store.append_event(
-                    run_id,
-                    EventKind::Info,
-                    &call_event(label, stage, &choice),
-                )?;
-                let reply = if err == AgentError::Cancelled {
-                    CallReply::Cancelled
-                } else {
-                    CallReply::Agent(err)
-                };
-                Ok(AgentCall { reply, record })
-            }
-        }
+        let (usage, duration_ms) = match &result {
+            Ok(reply) => (reply.usage.clone(), reply.duration_ms),
+            Err(_) => (
+                unknown_usage(),
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ),
+        };
+        let record = CallRecord {
+            role,
+            choice,
+            usage,
+            duration_ms,
+            ok: result.is_ok(),
+        };
+        (result, record)
     }
 }
 

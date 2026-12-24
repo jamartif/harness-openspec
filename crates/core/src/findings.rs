@@ -63,7 +63,7 @@ pub fn validate_findings(output: &ReviewOutput, files: &[(String, String)]) -> V
         .collect()
 }
 
-fn quote_is_valid(quote: &str, normalized_files: &[String]) -> bool {
+pub(crate) fn quote_is_valid(quote: &str, normalized_files: &[String]) -> bool {
     let normalized = collapse_whitespace(quote);
     if normalized.chars().count() < 8 {
         return false;
@@ -73,7 +73,7 @@ fn quote_is_valid(quote: &str, normalized_files: &[String]) -> bool {
         .any(|content| content.contains(&normalized))
 }
 
-fn collapse_whitespace(text: &str) -> String {
+pub(crate) fn collapse_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pending_space = false;
     for ch in text.chars() {

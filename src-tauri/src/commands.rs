@@ -1,11 +1,16 @@
 //! Comandos de Tauri: capa fina sobre `RunManager` y el selector de carpetas nativo.
 
-use harness_core::{ApprovalView, Models, RunKind};
+use harness_core::{ApprovalView, Depth, Models, RunKind};
 use tauri::State;
 
 use crate::error::AppError;
-use crate::projects::{AddProjectResult, CommandSuggestion, Project, ProjectBranches};
-use crate::runs::{DecisionInput, RunDetails, RunEvents, RunList, RunManager};
+use crate::projects::{
+    AddProjectResult, CommandSuggestion, DocumentsReport, Project, ProjectBranches,
+};
+use crate::runs::{
+    DecisionInput, DriftState, ProjectUsage, RunDetails, RunEvents, RunList, RunManager,
+    ScopeDecisionInput,
+};
 
 // ---------------------------------------------------------------------------
 // Capa de comandos sin Tauri (para probar el recorrido completo sin ventana)
@@ -34,12 +39,36 @@ pub async fn update_project(manager: &RunManager, project: Project) -> Result<Pr
     manager.update_project(project).await
 }
 
+pub async fn check_documents(
+    manager: &RunManager,
+    documents: Vec<String>,
+    exclusions: Vec<String>,
+) -> Result<DocumentsReport, AppError> {
+    manager.check_documents(documents, exclusions).await
+}
+
 pub async fn remove_project(manager: &RunManager, id: &str) -> Result<(), AppError> {
     manager.remove_project(id).await
 }
 
 pub async fn list_runs(manager: &RunManager) -> Result<RunList, AppError> {
     manager.list_runs().await
+}
+
+pub async fn project_usage(manager: &RunManager, id: &str) -> Result<ProjectUsage, AppError> {
+    manager.project_usage(id).await
+}
+
+pub async fn start_drift(manager: &RunManager, id: &str) -> Result<(), AppError> {
+    manager.start_drift(id).await
+}
+
+pub async fn cancel_drift(manager: &RunManager, id: &str) -> Result<(), AppError> {
+    manager.cancel_drift(id).await
+}
+
+pub async fn drift_state(manager: &RunManager, id: &str) -> Result<DriftState, AppError> {
+    manager.drift_state(id).await
 }
 
 pub async fn get_run(manager: &RunManager, id: &str) -> Result<RunDetails, AppError> {
@@ -63,8 +92,9 @@ pub async fn start_run(
     project_id: &str,
     request: &str,
     kind: RunKind,
+    depth: Option<Depth>,
 ) -> Result<String, AppError> {
-    manager.start_run(project_id, request, kind).await
+    manager.start_run(project_id, request, kind, depth).await
 }
 
 pub async fn resume_run(manager: &RunManager, id: &str) -> Result<(), AppError> {
@@ -81,6 +111,14 @@ pub async fn decide_run(
     decision: DecisionInput,
 ) -> Result<(), AppError> {
     manager.decide_run(id, decision).await
+}
+
+pub async fn decide_scope(
+    manager: &RunManager,
+    id: &str,
+    decision: ScopeDecisionInput,
+) -> Result<(), AppError> {
+    manager.decide_scope(id, decision).await
 }
 
 pub async fn retry_run(
@@ -159,6 +197,15 @@ pub async fn tauri_update_project(
     update_project(manager.inner(), project).await
 }
 
+#[tauri::command(rename = "check_documents")]
+pub async fn tauri_check_documents(
+    manager: State<'_, RunManager>,
+    documents: Vec<String>,
+    exclusions: Vec<String>,
+) -> Result<DocumentsReport, AppError> {
+    check_documents(manager.inner(), documents, exclusions).await
+}
+
 #[tauri::command(rename = "remove_project")]
 pub async fn tauri_remove_project(
     manager: State<'_, RunManager>,
@@ -170,6 +217,35 @@ pub async fn tauri_remove_project(
 #[tauri::command(rename = "list_runs")]
 pub async fn tauri_list_runs(manager: State<'_, RunManager>) -> Result<RunList, AppError> {
     list_runs(manager.inner()).await
+}
+
+#[tauri::command(rename = "project_usage")]
+pub async fn tauri_project_usage(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<ProjectUsage, AppError> {
+    project_usage(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "start_drift")]
+pub async fn tauri_start_drift(manager: State<'_, RunManager>, id: String) -> Result<(), AppError> {
+    start_drift(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "cancel_drift")]
+pub async fn tauri_cancel_drift(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<(), AppError> {
+    cancel_drift(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "drift_state")]
+pub async fn tauri_drift_state(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<DriftState, AppError> {
+    drift_state(manager.inner(), &id).await
 }
 
 #[tauri::command(rename = "get_run")]
@@ -203,8 +279,9 @@ pub async fn tauri_start_run(
     project_id: String,
     request: String,
     kind: RunKind,
+    depth: Option<Depth>,
 ) -> Result<String, AppError> {
-    start_run(manager.inner(), &project_id, &request, kind).await
+    start_run(manager.inner(), &project_id, &request, kind, depth).await
 }
 
 #[tauri::command(rename = "resume_run")]
@@ -224,6 +301,15 @@ pub async fn tauri_decide_run(
     decision: DecisionInput,
 ) -> Result<(), AppError> {
     decide_run(manager.inner(), &id, decision).await
+}
+
+#[tauri::command(rename = "decide_scope")]
+pub async fn tauri_decide_scope(
+    manager: State<'_, RunManager>,
+    id: String,
+    decision: ScopeDecisionInput,
+) -> Result<(), AppError> {
+    decide_scope(manager.inner(), &id, decision).await
 }
 
 #[tauri::command(rename = "retry_run")]
@@ -252,16 +338,19 @@ pub async fn tauri_discard_run(manager: State<'_, RunManager>, id: String) -> Re
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::fs;
     use std::sync::Arc;
 
     use crate::commands;
     use harness_agents::AgentError;
-    use harness_core::{CoreError, Decision, Models, Phase, RunKind, Scope};
+    use harness_core::{
+        CoreError, Decision, Depth, Models, Phase, RunKind, Scope, ScopeChoice, ScopeDecision,
+    };
     use serde_json::{json, Value};
     use tokio::sync::Notify;
 
     use crate::error::{AppError, ErrorCode};
-    use crate::runs::DecisionInput;
+    use crate::runs::{DecisionInput, ScopeDecisionInput};
     use crate::test_support::{FakeStep, TestEnv};
 
     fn keys(value: &Value) -> BTreeSet<String> {
@@ -333,6 +422,122 @@ mod tests {
     }
 
     #[test]
+    fn argumentos_del_alcance_como_en_api_ts() {
+        let approve: ScopeDecisionInput = serde_json::from_value(json!({
+            "kind": "approve",
+            "revision": 2,
+            "alternative": 1,
+            "answers": ["", "Sí"],
+            "comment": ""
+        }))
+        .unwrap();
+        assert_eq!(
+            approve.into_core().unwrap(),
+            ScopeChoice::Approve {
+                revision: 2,
+                decision: ScopeDecision {
+                    alternative: 1,
+                    answers: vec![String::new(), "Sí".to_owned()],
+                    comment: String::new(),
+                },
+            }
+        );
+
+        let changes: ScopeDecisionInput = serde_json::from_value(
+            json!({"kind": "requestChanges", "revision": 1, "comment": "Más corto"}),
+        )
+        .unwrap();
+        assert_eq!(
+            changes.into_core().unwrap(),
+            ScopeChoice::RequestChanges {
+                revision: 1,
+                comment: "Más corto".to_owned(),
+            }
+        );
+
+        let blank: ScopeDecisionInput = serde_json::from_value(
+            json!({"kind": "requestChanges", "revision": 1, "comment": "  "}),
+        )
+        .unwrap();
+        let err = blank.into_core().unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(err.message, "Escribe un comentario para pedir cambios.");
+    }
+
+    #[tokio::test]
+    async fn revision_completa_espera_el_alcance_y_sigue_al_aprobarlo() {
+        let env = TestEnv::new();
+        let added = commands::add_project(&env.manager, env.repo.to_str().unwrap())
+            .await
+            .unwrap();
+        env.runner.reply_json(
+            "scope",
+            json!({
+                "goal": "Mejorar",
+                "included": ["Una mejora"],
+                "excluded": [],
+                "alternatives": [{"name": "Directa", "description": "Se cambia", "tradeoffs": "Rápida"}],
+                "recommended": 0,
+                "questions": []
+            }),
+        );
+        let id = commands::start_run(
+            &env.manager,
+            &added.project.id,
+            "Petición",
+            RunKind::Change,
+            Some(Depth::Full),
+        )
+        .await
+        .unwrap();
+        env.manager.wait_idle_for_test(&id).await;
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert_eq!(details.run.phase, Phase::AwaitingScope);
+        let json = serde_json::to_value(&details).unwrap();
+        assert_eq!(json["run"]["depth"], "full");
+        assert_eq!(json["run"]["phase"]["name"], "awaitingScope");
+        assert_eq!(json["run"]["scoping"]["revision"], 1);
+        assert!(commands::approval_view(&env.manager, &id).await.is_err());
+
+        let stale = commands::decide_scope(
+            &env.manager,
+            &id,
+            ScopeDecisionInput::RequestChanges {
+                revision: 2,
+                comment: "Otro".to_owned(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale.code, ErrorCode::Stale);
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        commands::decide_scope(
+            &env.manager,
+            &id,
+            ScopeDecisionInput::Approve {
+                revision: 1,
+                alternative: 0,
+                answers: Vec::new(),
+                comment: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+        started.notified().await;
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert_eq!(details.run.phase, Phase::Drafting);
+        assert!(details.working);
+        commands::pause_run(&env.manager, &id).await.unwrap();
+    }
+
+    #[test]
     fn errores_tienen_codigo_mensaje_y_campos_opcionales() {
         assert_eq!(AppError::from(CoreError::Busy).code, ErrorCode::Busy);
         assert_eq!(
@@ -373,11 +578,25 @@ mod tests {
         assert_keys(&added_json["project"], &["config", "id", "models", "name"]);
         assert_keys(
             &added_json["project"]["config"],
-            &["baseBranch", "checkTimeoutSecs", "checks", "repo", "setup"],
+            &[
+                "baseBranch",
+                "checkTimeoutSecs",
+                "checks",
+                "documentExclusions",
+                "documents",
+                "repo",
+                "setup",
+                "tokenLimit",
+            ],
+        );
+        assert_eq!(added_json["project"]["config"]["documents"], json!([]));
+        assert_eq!(
+            added_json["project"]["config"]["documentExclusions"],
+            json!([])
         );
         assert_keys(
             &added_json["project"]["models"],
-            &["drafter", "implementer", "reviewer"],
+            &["drafter", "escalation", "implementer", "reviewer"],
         );
         assert_keys(
             &added_json["project"]["models"]["drafter"],
@@ -407,6 +626,30 @@ mod tests {
         );
         assert_keys(&suggestion_json["checks"][0], &["command", "name"]);
 
+        let docs = env.tmp_path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("guia.md"), "# Guía\n\nContenido.\n").unwrap();
+        let missing = env.tmp_path().join("no-existe");
+        let report = commands::check_documents(
+            &env.manager,
+            vec![
+                docs.to_string_lossy().into_owned(),
+                missing.to_string_lossy().into_owned(),
+            ],
+            vec![],
+        )
+        .await
+        .unwrap();
+        let report_json = serde_json::to_value(&report).unwrap();
+        assert_keys(
+            &report_json,
+            &["files", "unmatchedExclusions", "unreadable"],
+        );
+        assert_eq!(report_json["files"], 1);
+        assert_eq!(report_json["unmatchedExclusions"], json!([]));
+        assert_keys(&report_json["unreadable"][0], &["path", "reason"]);
+        assert_eq!(report_json["unreadable"][0]["reason"], "missingFolder");
+
         let started = Arc::new(Notify::new());
         env.runner.push(
             "drafter",
@@ -414,7 +657,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project_id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project_id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -432,17 +675,21 @@ mod tests {
             &details_json["run"],
             &[
                 "archived",
+                "attempts",
+                "attemptsComplete",
                 "baseCommit",
                 "baseline",
                 "calls",
                 "change",
                 "createdAt",
+                "depth",
                 "diffFixed",
                 "diffReviews",
                 "head",
                 "help",
                 "id",
                 "kind",
+                "knowledge",
                 "models",
                 "phase",
                 "project",
@@ -450,8 +697,10 @@ mod tests {
                 "reproduction",
                 "request",
                 "result",
+                "scoping",
                 "specFeedback",
                 "specReviews",
+                "tokensAccepted",
             ],
         );
         assert_eq!(details_json["run"]["kind"], "change");
@@ -464,6 +713,7 @@ mod tests {
             &list_json["items"][0],
             &[
                 "createdAt",
+                "depth",
                 "id",
                 "kind",
                 "phase",
@@ -476,12 +726,23 @@ mod tests {
             ],
         );
         assert_eq!(list_json["items"][0]["kind"], "change");
+        assert_eq!(list_json["items"][0]["depth"], "quick");
         assert_eq!(list_json["items"][0]["projectId"], project_id.as_str());
         assert_eq!(list_json["items"][0]["taskCount"], 0);
         assert_eq!(list_json["items"][0]["stopped"], false);
         assert_eq!(list_json["items"][0]["title"], Value::Null);
         assert_eq!(list_json["items"][0]["working"], true);
         assert_eq!(list_json["warnings"], json!([]));
+
+        let usage = commands::project_usage(&env.manager, &project_id)
+            .await
+            .unwrap();
+        let usage_json = serde_json::to_value(&usage).unwrap();
+        assert_keys(&usage_json, &["report", "warnings"]);
+        assert_keys(
+            &usage_json["report"],
+            &["implementers", "mixedRuns", "models", "runs"],
+        );
 
         let events = commands::run_events(&env.manager, &id, 0).await.unwrap();
         let events_json = serde_json::to_value(&events).unwrap();
@@ -514,7 +775,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id2 = commands::start_run(&env.manager, &project_id, "Otra", RunKind::Change)
+        let id2 = commands::start_run(&env.manager, &project_id, "Otra", RunKind::Change, None)
             .await
             .unwrap();
         env.manager.wait_idle_for_test(&id2).await;
@@ -668,17 +929,21 @@ mod tests {
             &bug_json,
             &[
                 "archived",
+                "attempts",
+                "attemptsComplete",
                 "baseCommit",
                 "baseline",
                 "calls",
                 "change",
                 "createdAt",
+                "depth",
                 "diffFixed",
                 "diffReviews",
                 "head",
                 "help",
                 "id",
                 "kind",
+                "knowledge",
                 "models",
                 "phase",
                 "project",
@@ -686,20 +951,24 @@ mod tests {
                 "reproduction",
                 "request",
                 "result",
+                "scoping",
                 "specFeedback",
                 "specReviews",
+                "tokensAccepted",
             ],
         );
         assert_eq!(bug_json["kind"], "bug");
         assert_keys(
             &bug_json["change"],
             &[
+                "conflicts",
                 "diagnosis",
                 "id",
                 "noReproductionReason",
                 "openQuestions",
                 "overview",
                 "skipSpecs",
+                "sources",
                 "tasks",
                 "title",
             ],
@@ -804,9 +1073,15 @@ mod tests {
             "drafter",
             AgentError::ModelUnavailable("sin cupo".to_owned()),
         );
-        let id = commands::start_run(&env.manager, &added.project.id, "Petición", RunKind::Change)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &added.project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+        )
+        .await
+        .unwrap();
         env.manager.wait_idle_for_test(&id).await;
         let run = env.manager.store().load(&id).unwrap();
         assert_eq!(run.phase, Phase::NeedsHelp);

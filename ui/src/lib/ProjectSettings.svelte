@@ -1,11 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import {
+    checkDocuments,
+    pickFolder,
     projectBranches,
     removeProject,
     suggestCommands,
     toAppError,
     updateProject,
+    type DocumentsReport,
     type ModelChoice,
     type Models,
     type Project,
@@ -21,15 +24,18 @@
     cloneModels,
     formFromProject,
     formSignature,
+    formTokenLimit,
     projectSignature,
     readConfigDraft,
     secondsFromMinutes,
     type ConfigFormState,
   } from './config';
   import { mergeSuggestions } from './suggestions';
+  import { unreadableReasonText } from './knowledge';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import DecisionBar from './DecisionBar.svelte';
   import ModelFields from './ModelFields.svelte';
+  import EscalationFields from './EscalationFields.svelte';
 
   type Props = {
     project: Project;
@@ -56,7 +62,7 @@
     { key: 'reviewer', label: 'Revisar', role: 'revisar' },
     { key: 'implementer', label: 'Implementar', role: 'implementar' },
   ] as const satisfies ReadonlyArray<{
-    key: keyof Models;
+    key: 'drafter' | 'reviewer' | 'implementer';
     label: string;
     role: 'redactar' | 'revisar' | 'implementar';
   }>;
@@ -94,6 +100,12 @@
   let detectError = $state<string | null>(null);
   let detectionGeneration = 0;
   let autoDetectConsumed = false;
+
+  let pickingFolder = $state(false);
+  let checkingDocuments = $state(false);
+  let documentsReport = $state<DocumentsReport | null>(null);
+  let documentsError = $state<string | null>(null);
+  let documentsGeneration = 0;
 
   const branchOptions = $derived.by(() => {
     const options = [...branches];
@@ -175,6 +187,101 @@
     }
   }
 
+  function resetDocumentCheck() {
+    documentsGeneration += 1;
+    checkingDocuments = false;
+    documentsReport = null;
+    documentsError = null;
+  }
+
+  async function pickDocumentFolder() {
+    if (pickingFolder) return;
+    pickingFolder = true;
+    const projectId = project.id;
+    try {
+      const path = await pickFolder();
+      if (destroyed || projectId !== project.id) return;
+      if (path === null) return;
+      if (form.documents.includes(path)) return;
+      fieldErrors = {};
+      form.documents = [...form.documents, path];
+      resetDocumentCheck();
+    } catch (error) {
+      if (destroyed || projectId !== project.id) return;
+      documentsError = toAppError(error).message;
+    } finally {
+      if (!destroyed && projectId === project.id) {
+        pickingFolder = false;
+      }
+    }
+  }
+
+  async function checkProjectDocuments() {
+    if (checkingDocuments) return;
+    checkingDocuments = true;
+    fieldErrors = {};
+    documentsError = null;
+    documentsReport = null;
+    const projectId = project.id;
+    const generation = ++documentsGeneration;
+    try {
+      const report = await checkDocuments(
+        [...form.documents],
+        [...form.documentExclusions],
+      );
+      if (
+        destroyed ||
+        projectId !== project.id ||
+        generation !== documentsGeneration
+      ) {
+        return;
+      }
+      documentsReport = report;
+    } catch (error) {
+      if (
+        destroyed ||
+        projectId !== project.id ||
+        generation !== documentsGeneration
+      ) {
+        return;
+      }
+      const appError = toAppError(error);
+      documentsError = appError.message;
+      fieldErrors = appError.fields ?? {};
+    } finally {
+      if (!destroyed && generation === documentsGeneration) {
+        checkingDocuments = false;
+      }
+    }
+  }
+
+  function removeDocument(index: number) {
+    fieldErrors = {};
+    form.documents = form.documents.filter(
+      (_, position) => position !== index,
+    );
+    resetDocumentCheck();
+  }
+
+  function addExclusion() {
+    fieldErrors = {};
+    form.documentExclusions = [...form.documentExclusions, ''];
+    resetDocumentCheck();
+  }
+
+  function removeExclusion(index: number) {
+    fieldErrors = {};
+    form.documentExclusions = form.documentExclusions.filter(
+      (_, position) => position !== index,
+    );
+    resetDocumentCheck();
+  }
+
+  function updateExclusion(index: number, value: string) {
+    form.documentExclusions[index] = value;
+    resetDocumentCheck();
+  }
+
   onMount(() => {
     destroyed = false;
     void loadBranches(project.id);
@@ -184,6 +291,8 @@
     destroyed = true;
     branchesGeneration += 1;
     detectionGeneration += 1;
+    documentsGeneration += 1;
+    pickingFolder = false;
   });
 
   $effect(() => {
@@ -199,6 +308,8 @@
         detecting = false;
         detectNotice = null;
         detectError = null;
+        resetDocumentCheck();
+        pickingFolder = false;
         const draft = readConfigDraft(incoming.id);
         form = draft ?? formFromProject(incoming);
         formVersion += 1;
@@ -206,6 +317,7 @@
       } else if (!wasDirty) {
         form = formFromProject(incoming);
         formVersion += 1;
+        resetDocumentCheck();
       }
     });
   });
@@ -267,13 +379,25 @@
       }
       return null;
     }
+    if (key.startsWith('documents.')) {
+      return `settings-document-${key.slice('documents.'.length)}`;
+    }
+    if (key.startsWith('documentExclusions.')) {
+      return `settings-exclusion-${key.slice('documentExclusions.'.length)}`;
+    }
     if (key.startsWith('models.')) {
       const role = key.slice('models.'.length);
-      if (role === 'drafter' || role === 'reviewer' || role === 'implementer') {
+      if (
+        role === 'drafter' ||
+        role === 'reviewer' ||
+        role === 'implementer' ||
+        role === 'escalation'
+      ) {
         return `settings-model-${role}`;
       }
       return null;
     }
+    if (key === 'tokenLimit') return 'settings-token-limit';
     return null;
   }
 
@@ -285,7 +409,12 @@
       keys.push(`checks.${index}.command`);
     });
     keys.push('checkTimeoutSecs');
+    form.documents.forEach((_, index) => keys.push(`documents.${index}`));
+    form.documentExclusions.forEach((_, index) =>
+      keys.push(`documentExclusions.${index}`),
+    );
     for (const role of MODEL_ROLES) keys.push(`models.${role.key}`);
+    keys.push('models.escalation', 'tokenLimit');
     return keys;
   }
 
@@ -320,7 +449,10 @@
     form.checks = form.checks.filter((_, position) => position !== index);
   }
 
-  function updateModel(key: keyof Models, choice: ModelChoice) {
+  function updateModel(
+    key: 'drafter' | 'reviewer' | 'implementer',
+    choice: ModelChoice,
+  ) {
     form.models[key].cli = choice.cli;
     form.models[key].model = choice.model;
   }
@@ -333,6 +465,8 @@
     savedNotice = false;
     detectNotice = null;
     detectError = null;
+    resetDocumentCheck();
+    pickingFolder = false;
   }
 
   async function save() {
@@ -350,6 +484,9 @@
         setup: [...form.setup],
         checks: cloneChecks(form.checks),
         checkTimeoutSecs: secondsFromMinutes(form.timeoutMinutes),
+        documents: [...form.documents],
+        documentExclusions: [...form.documentExclusions],
+        tokenLimit: formTokenLimit(form),
       },
       models: cloneModels(form.models),
     };
@@ -366,6 +503,7 @@
       knownProject = updated;
       clearProjectDraft(project.id, CONFIG_DRAFT_FIELD);
       detectNotice = null;
+      resetDocumentCheck();
       savedNotice = true;
       if (scrollElement) scrollElement.scrollTop = 0;
       onSaved?.(updated);
@@ -374,6 +512,8 @@
       const appError = toAppError(error);
       formError = appError.message;
       fieldErrors = appError.fields ?? {};
+      // Los campos de modelo se desactivan al guardar y no admiten el foco.
+      saving = false;
       await focusFirstError(fieldErrors);
     } finally {
       saving = false;
@@ -666,6 +806,144 @@
         </div>
       </section>
 
+      <section class="settings-section" aria-labelledby="settings-documents-title">
+        <h2 id="settings-documents-title">Documentos</h2>
+        <p class="hint">
+          La app busca aquí antes de redactar. Los originales no se modifican.
+          Los títulos y los fragmentos relacionados se envían al proveedor del
+          modelo que redacta. Los datos que use la propuesta quedan en el
+          repositorio y los reciben también los modelos que revisan e
+          implementan.
+        </p>
+
+        <fieldset class="group">
+          <legend class="visually-hidden">Carpetas de documentos</legend>
+          {#each form.documents as folder, index (index)}
+            {@const key = `documents.${index}`}
+            <div class="row">
+              <div class="field">
+                <label
+                  class="visually-hidden"
+                  for={`settings-document-${index}`}
+                >
+                  Carpeta de documentos {index + 1}
+                </label>
+                <input
+                  id={`settings-document-${index}`}
+                  type="text"
+                  readonly
+                  value={folder}
+                  aria-invalid={errorFor(key) ? 'true' : undefined}
+                  aria-describedby={describedBy(key)}
+                />
+                {#if errorFor(key)}
+                  <p id={errorId(key)} class="field-error">{errorFor(key)}</p>
+                {/if}
+              </div>
+              <button
+                type="button"
+                onclick={() => removeDocument(index)}
+                aria-label={`Quitar carpeta ${index + 1}`}
+              >
+                Quitar
+              </button>
+            </div>
+          {/each}
+          <button
+            type="button"
+            onclick={() => void pickDocumentFolder()}
+            disabled={pickingFolder}
+          >
+            Añadir carpeta
+          </button>
+        </fieldset>
+
+        <fieldset class="group">
+          <legend>No leer</legend>
+          {#each form.documentExclusions as _, index (index)}
+            {@const key = `documentExclusions.${index}`}
+            <div class="row">
+              <div class="field">
+                <label
+                  class="visually-hidden"
+                  for={`settings-exclusion-${index}`}
+                >
+                  Exclusión {index + 1}
+                </label>
+                <input
+                  id={`settings-exclusion-${index}`}
+                  type="text"
+                  value={form.documentExclusions[index]}
+                  oninput={(event) => {
+                    updateExclusion(index, event.currentTarget.value);
+                  }}
+                  aria-invalid={errorFor(key) ? 'true' : undefined}
+                  aria-describedby={describedBy(key)}
+                />
+                {#if errorFor(key)}
+                  <p id={errorId(key)} class="field-error">{errorFor(key)}</p>
+                {/if}
+              </div>
+              <button
+                type="button"
+                onclick={() => removeExclusion(index)}
+                aria-label={`Quitar exclusión ${index + 1}`}
+              >
+                Quitar
+              </button>
+            </div>
+          {/each}
+          <button type="button" onclick={addExclusion}>Añadir exclusión</button>
+          <p class="hint">
+            Solo afecta a esta búsqueda: si la carpeta está en el repositorio,
+            los agentes pueden leerla como el resto del código. Los cambios se
+            aplican a las ejecuciones nuevas.
+          </p>
+        </fieldset>
+
+        {#if documentsError}
+          <p class="notice error" role="alert">{documentsError}</p>
+        {/if}
+        {#if form.documents.length > 0}
+          <div class="detect-commands">
+            <button
+              type="button"
+              onclick={() => void checkProjectDocuments()}
+              disabled={checkingDocuments}
+            >
+              {checkingDocuments ? 'Comprobando…' : 'Comprobar documentos'}
+            </button>
+            {#if documentsReport}
+              <div class="notice documents-report" role="status">
+                <p>
+                  {documentsReport.files === 1
+                    ? '1 documento legible.'
+                    : `${documentsReport.files} documentos legibles.`}
+                </p>
+                {#if documentsReport.unreadable.length > 0}
+                  <ul>
+                    {#each documentsReport.unreadable as item, index (index)}
+                      <li>
+                        {item.path} ({unreadableReasonText(item.reason)})
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+                {#if documentsReport.unmatchedExclusions.length > 0}
+                  <ul>
+                    {#each documentsReport.unmatchedExclusions as exclusion, index (index)}
+                      <li>
+                        “{exclusion}” no coincide con nada en estas carpetas.
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </section>
+
       <section class="settings-section" aria-labelledby="settings-models-title">
         <h2 id="settings-models-title">Modelos</h2>
         <div class="notice warning">
@@ -697,7 +975,60 @@
               </fieldset>
             </div>
           {/each}
+          {#key formVersion}
+            <EscalationFields
+              choice={form.models.escalation}
+              implementerCli={form.models.implementer.cli}
+              idPrefix="settings"
+              error={errorFor('models.escalation')}
+              errorId={errorId('models.escalation')}
+              hideLabels
+              disabled={saving}
+              onChange={(choice) => {
+                form.models.escalation = choice;
+              }}
+            />
+          {/key}
         </fieldset>
+      </section>
+
+      <section class="settings-section" aria-labelledby="settings-tokens-title">
+        <h2 id="settings-tokens-title">Límite de tokens</h2>
+        <label class="check-label">
+          <input type="checkbox" bind:checked={form.tokenLimitEnabled} />
+          <span>Parar al llegar a un número de tokens</span>
+        </label>
+        {#if form.tokenLimitEnabled}
+          <div class="field narrow">
+            <label for="settings-token-limit">Tokens por ejecución</label>
+            <input
+              id="settings-token-limit"
+              type="number"
+              min="10000"
+              max="1000000000"
+              step="1"
+              value={form.tokenLimit}
+              oninput={(event) => {
+                form.tokenLimit = event.currentTarget.value;
+              }}
+              aria-invalid={errorFor('tokenLimit') ? 'true' : undefined}
+              aria-describedby={errorFor('tokenLimit')
+                ? `settings-token-hint ${errorId('tokenLimit')}`
+                : 'settings-token-hint'}
+            />
+            {#if errorFor('tokenLimit')}
+              <p id={errorId('tokenLimit')} class="field-error">
+                {errorFor('tokenLimit')}
+              </p>
+            {/if}
+          </div>
+          <p id="settings-token-hint" class="hint">
+            Cuenta la entrada y la salida de todos los agentes de una ejecución.
+            Se comprueba entre tareas, así que puede pasarse un poco. Se aplica a
+            las ejecuciones nuevas y a las que se reintenten desde la
+            preparación.
+          </p>
+        {/if}
       </section>
     </form>
 
@@ -901,6 +1232,18 @@
     font-weight: 600;
   }
 
+  .check-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+
+  .check-label input {
+    flex: none;
+    width: auto;
+  }
+
   .narrow {
     max-width: 22rem;
   }
@@ -915,6 +1258,15 @@
 
   .detect-commands .notice {
     margin: 0;
+  }
+
+  .documents-report ul {
+    margin: 0.35rem 0 0;
+    padding-left: 1.25rem;
+  }
+
+  .documents-report > :last-child {
+    margin-bottom: 0;
   }
 
   .danger-zone {

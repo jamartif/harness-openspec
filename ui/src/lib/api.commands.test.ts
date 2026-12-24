@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addProject,
   approvalView,
+  checkDocuments,
   decideRun,
   discardRun,
   getRun,
@@ -10,12 +11,14 @@ import {
   pauseRun,
   pickFolder,
   projectBranches,
+  projectUsage,
   removeProject,
   resumeRun,
   retryRun,
   reviseRun,
   runEvents,
   startRun,
+  decideScope,
   suggestCommands,
   toAppError,
   updateProject,
@@ -81,6 +84,23 @@ describe('comandos de la API', () => {
 
     await expect(suggestCommands('p1')).resolves.toEqual(suggestion);
     expect(invokeMock).toHaveBeenCalledWith('suggest_commands', { id: 'p1' });
+  });
+
+  it('comprueba los documentos con carpetas y exclusiones', async () => {
+    const report = {
+      files: 2,
+      unreadable: [{ path: 'a.pdf', reason: 'scanned' as const }],
+      unmatchedExclusions: ['privado'],
+    };
+    invokeMock.mockResolvedValueOnce(report);
+
+    await expect(
+      checkDocuments(['/tmp/docs'], ['privado']),
+    ).resolves.toEqual(report);
+    expect(invokeMock).toHaveBeenCalledWith('check_documents', {
+      documents: ['/tmp/docs'],
+      exclusions: ['privado'],
+    });
   });
 
   it('actualiza el proyecto completo', async () => {
@@ -151,11 +171,35 @@ describe('comandos de la API', () => {
       projectId: 'p1',
       request: 'Añade envío gratis',
       kind: 'change',
+      depth: 'quick',
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'start_run', {
       projectId: 'p1',
       request: 'El envío falla',
       kind: 'bug',
+      depth: 'quick',
+    });
+  });
+
+  it('envía la revisión completa y la decisión del alcance', async () => {
+    invokeMock.mockResolvedValue('r1');
+
+    await startRun('p1', 'Cambio grande', 'change', 'full');
+    await decideScope('r1', {
+      kind: 'requestChanges',
+      revision: 2,
+      comment: 'Más pequeño',
+    });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'start_run', {
+      projectId: 'p1',
+      request: 'Cambio grande',
+      kind: 'change',
+      depth: 'full',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'decide_scope', {
+      id: 'r1',
+      decision: { kind: 'requestChanges', revision: 2, comment: 'Más pequeño' },
     });
   });
 
@@ -290,5 +334,15 @@ describe('toAppError', () => {
       code: 'other',
       message: 'Ha ocurrido un error inesperado.',
     });
+  });
+});
+
+describe('uso', () => {
+  it('pide el uso de un proyecto por su id', async () => {
+    invokeMock.mockResolvedValueOnce(null);
+
+    await projectUsage('p1');
+
+    expect(invokeMock).toHaveBeenCalledWith('project_usage', { id: 'p1' });
   });
 });

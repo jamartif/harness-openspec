@@ -94,5 +94,16 @@ export function cost(usd: number | null | undefined): string {
     return 'desconocido';
   }
   const decimals = usd !== 0 && Math.abs(usd) < 0.01 ? 4 : 2;
-  return `${usd.toFixed(decimals).replace('.', ',')} USD`;
+  const [whole, fraction] = usd.toFixed(decimals).split('.');
+  return `${whole.replace(/\B(?=(\d{3})+$)/g, '.')},${fraction} USD`;
+}
+
+// 'always' es de ES2023 y la configuración de TypeScript llega a ES2022.
+const INTEGER = new Intl.NumberFormat('es', {
+  maximumFractionDigits: 0,
+  useGrouping: 'always',
+} as unknown as Intl.NumberFormatOptions);
+
+export function integer(value: number): string {
+  return INTEGER.format(value);
 }

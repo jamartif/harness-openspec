@@ -51,6 +51,7 @@ export function defaultModels(): Models {
     drafter: { cli: 'claude', model: 'claude-opus-5-6' },
     reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
     implementer: { cli: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' },
+    escalation: null,
   };
 }
 
@@ -61,6 +62,9 @@ export function makeConfig(overrides: Partial<ProjectConfig> = {}): ProjectConfi
     setup: [],
     checks: [],
     checkTimeoutSecs: 1800,
+    documents: [],
+    documentExclusions: [],
+    tokenLimit: null,
     ...overrides,
   };
 }

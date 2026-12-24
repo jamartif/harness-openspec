@@ -5,7 +5,7 @@ PETICIÓN DEL USUARIO
 
 {{feedback}}
 
-ANTES DE REDACTAR
+{{documents}}{{scope}}ANTES DE REDACTAR
 1. Si existe AGENTS.md o CLAUDE.md en la raíz, léelo: son las reglas del proyecto.
 2. Lee openspec/specs/ para conocer los requisitos vigentes de la zona afectada.
 3. Localiza el código afectado, quién lo llama y sus tests. Comprueba cada afirmación en el código; no supongas.
@@ -17,7 +17,7 @@ QUÉ ENTREGAR
 - specs: un archivo por capacidad, de un solo nivel. Solo secciones «## ADDED Requirements», «## MODIFIED Requirements» o «## REMOVED Requirements»; si la capacidad es nueva, empieza por «## Purpose» y una frase que diga para qué sirve. Cada requisito empieza por «### Requirement: Nombre», contiene SHALL o MUST en su texto y al menos un «#### Scenario: Nombre» con líneas «- **WHEN** …» y «- **THEN** …». Al modificar un requisito, copia entero el vigente, con todos sus escenarios, y edítalo.
 - skipSpecs: true solo si no cambia ningún comportamiento observable o si el código incumple una especificación ya correcta; en ese caso, specs vacío.
 - design: null si el cambio es sencillo. Si no, las decisiones, las alternativas descartadas y los riesgos.
-- tasks: las menos posibles, en orden, cada una verificable por sí sola y dejando los tests en verde. Las implementará otro modelo que no ve esta conversación: en instructions da los archivos, las funciones, el comportamiento exacto, los casos límite y los tests que debe añadir. En files, las rutas que tendrá que leer o cambiar.
+- tasks: las menos posibles, en orden, cada una verificable por sí sola y dejando los tests en verde. Las implementará otro modelo que no ve esta conversación: en instructions da los archivos, las funciones, el comportamiento exacto, los casos límite y los tests que debe añadir. En files, las rutas que tendrá que leer o cambiar. Si la petición solo corrige una especificación y el código no cambia, tasks va vacío.
 - Si el cambio necesita instalar una dependencia nueva, no crees esa tarea: dilo en openQuestions y propone la mejor solución sin ella.
 - openQuestions: solo dudas de negocio que cambiarían el resultado, con la suposición que has hecho. Vacío si no hay.
 

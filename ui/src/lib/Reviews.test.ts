@@ -145,3 +145,19 @@ describe('Reviews', () => {
     expect(document.querySelector('img')).toBeNull();
   });
 });
+
+describe('Reviews: revisión completa', () => {
+  it('rotula y ordena los cuatro revisores', () => {
+    render(Reviews, {
+      title: 'Revisión de la propuesta',
+      reviews: (
+        ['readiness', 'design', 'simplicity', 'comprehension'] as const
+      ).map((kind) => ({ kind, round: 1, summary: kind, findings: [] })),
+    });
+    expect(
+      [...document.querySelectorAll('.review-heading strong')].map(
+        (element) => element.textContent,
+      ),
+    ).toEqual(['Comprensión', 'Simplicidad', 'Diseño', 'Preparación']);
+  });
+});
