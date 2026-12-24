@@ -1,6 +1,6 @@
 # Plan: harness OpenSpec + EGM para macOS
 
-Estado: fase 0 en curso; falta confirmar la tecnología de la app (sección 9) · 24-12-2026
+Estado: aprobado; fase 0 en curso · 24-12-2026
 
 ## 1. Qué construimos
 
@@ -16,7 +16,7 @@ Una aplicación de Mac a la que añades un repositorio existente y su carpeta de
 
 | Tema | Decisión | Motivo |
 |---|---|---|
-| Aplicación | **Propuesta:** Tauri 2 + Rust + Svelte 5 | Es la base de Ariadna, cuyos módulos de procesos, git e IA podemos reutilizar (MIT). Al usar las CLI ya no hace falta Node: OpenSpec 2 ofrece un ejecutable independiente. Alternativa: Electron + TypeScript, que obligaría a reescribir esa parte. |
+| Aplicación | Tauri 2 + Rust + Svelte 5 | Es la base de Ariadna, cuyos módulos de procesos, git e IA podemos reutilizar (MIT). Al usar las CLI ya no hace falta Node: OpenSpec 2 ofrece un ejecutable independiente. Alternativa: Electron + TypeScript, que obligaría a reescribir esa parte. |
 | Núcleo | Paquete Rust sin dependencia de la interfaz | Se prueba sin interfaz y se puede usar desde terminal. |
 | Quién controla el flujo | Una máquina de estados en código, no el modelo | El orquestador propone y razona, pero no puede saltarse una aprobación ni dar por buenos unos tests que no han pasado. |
 | OpenSpec | Fijado en **2.4.2**, incluido en la app | Probado con EGM; solo hay que ampliar su límite de versión (ver 2.1). |
@@ -255,9 +255,7 @@ Cambios: `add-drift-report`, `package-macos-app`
 - La app usa las CLI instaladas: Claude, Codex, GitHub Copilot y OpenCode.
 - `openspec/` se versiona dentro de cada proyecto.
 - Ariadna es el primer proyecto real.
-
-**Pendiente**
-
-- **Tecnología de la app.** Propuesta: Tauri 2 + Rust + Svelte 5. Mi primera propuesta, Electron, partía de que Rust no estaba instalado, y era un error.
+- La app se hace con Tauri 2 + Rust + Svelte 5.
+- Las tareas de desarrollo las implementa `opencode-go/deepseek-v4.1-flash` mediante OpenCode; Claude orquesta, verifica y hace los commits.
 
 **Si algún día se distribuye:** cada persona usaría sus propias CLI y sesiones. Antes habría que revisar las condiciones de cada proveedor; [las de Anthropic](https://code.claude.com/docs/en/legal-and-compliance) restringen que una app de terceros use credenciales de suscripción de sus usuarios.
