@@ -1,5 +1,6 @@
 //! Núcleo de la aplicación: proyectos, ejecuciones y comandos.
 
+pub mod attention;
 pub mod commands;
 pub mod error;
 pub mod projects;

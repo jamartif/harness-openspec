@@ -38,8 +38,8 @@ pub async fn remove_project(manager: &RunManager, id: &str) -> Result<(), AppErr
     manager.remove_project(id).await
 }
 
-pub async fn list_runs(manager: &RunManager, project_id: &str) -> Result<RunList, AppError> {
-    manager.list_runs(project_id).await
+pub async fn list_runs(manager: &RunManager) -> Result<RunList, AppError> {
+    manager.list_runs().await
 }
 
 pub async fn get_run(manager: &RunManager, id: &str) -> Result<RunDetails, AppError> {
@@ -168,11 +168,8 @@ pub async fn tauri_remove_project(
 }
 
 #[tauri::command(rename = "list_runs")]
-pub async fn tauri_list_runs(
-    manager: State<'_, RunManager>,
-    project_id: String,
-) -> Result<RunList, AppError> {
-    list_runs(manager.inner(), &project_id).await
+pub async fn tauri_list_runs(manager: State<'_, RunManager>) -> Result<RunList, AppError> {
+    list_runs(manager.inner()).await
 }
 
 #[tauri::command(rename = "get_run")]
@@ -460,9 +457,7 @@ mod tests {
         assert_eq!(details_json["run"]["kind"], "change");
         assert_eq!(details_json["run"]["reproduction"], Value::Null);
 
-        let list = commands::list_runs(&env.manager, &project_id)
-            .await
-            .unwrap();
+        let list = commands::list_runs(&env.manager).await.unwrap();
         let list_json = serde_json::to_value(&list).unwrap();
         assert_keys(&list_json, &["items", "warnings"]);
         assert_keys(
@@ -472,12 +467,18 @@ mod tests {
                 "id",
                 "kind",
                 "phase",
+                "projectId",
                 "request",
+                "stopped",
+                "taskCount",
                 "title",
                 "working",
             ],
         );
         assert_eq!(list_json["items"][0]["kind"], "change");
+        assert_eq!(list_json["items"][0]["projectId"], project_id.as_str());
+        assert_eq!(list_json["items"][0]["taskCount"], 0);
+        assert_eq!(list_json["items"][0]["stopped"], false);
         assert_eq!(list_json["items"][0]["title"], Value::Null);
         assert_eq!(list_json["items"][0]["working"], true);
         assert_eq!(list_json["warnings"], json!([]));
@@ -775,11 +776,16 @@ mod tests {
         let pick_some = Some("/tmp/proyecto".to_owned());
         assert_eq!(serde_json::to_value(pick_some).unwrap(), "/tmp/proyecto");
 
-        let list2 = commands::list_runs(&env.manager, &project_id)
-            .await
-            .unwrap();
+        let list2 = commands::list_runs(&env.manager).await.unwrap();
         let list2_json = serde_json::to_value(&list2).unwrap();
-        assert_eq!(list2_json["items"][0]["title"], "Mejora");
+        let item2 = list2_json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id2.as_str())
+            .expect("ejecución en la lista");
+        assert_eq!(item2["title"], "Mejora");
+        assert_eq!(item2["taskCount"], 1);
 
         commands::discard_run(&env.manager, &id2).await.unwrap();
     }

@@ -88,11 +88,17 @@ fn main() {
         });
     }
 
-    app.run(move |app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(move |app_handle, event| match event {
+        tauri::RunEvent::Ready => {
+            if let Some(manager) = app_handle.try_state::<RunManager>() {
+                harness_app::attention::start(app_handle.clone(), manager.inner().clone());
+            }
+        }
+        tauri::RunEvent::Exit => {
             if let Some(manager) = app_handle.try_state::<RunManager>() {
                 manager.shutdown(SHUTDOWN_TIMEOUT);
             }
         }
+        _ => {}
     });
 }

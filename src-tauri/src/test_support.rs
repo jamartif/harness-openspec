@@ -135,6 +135,11 @@ pub enum FakeStep {
     WaitCancel {
         started: Arc<Notify>,
     },
+    WaitReply {
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+        reply: Result<AgentReply, AgentError>,
+    },
     WaitCancelGate {
         started: Arc<Notify>,
         cancel_seen: Arc<Notify>,
@@ -260,6 +265,15 @@ impl AgentRunner for FakeRunner {
                         _ = cancel.cancelled() => Err(AgentError::Cancelled),
                         _ = std::future::pending::<()>() => unreachable!(),
                     }
+                }
+                FakeStep::WaitReply {
+                    started,
+                    release,
+                    reply,
+                } => {
+                    started.notify_one();
+                    release.notified().await;
+                    reply
                 }
                 FakeStep::WaitCancelGate {
                     started,
