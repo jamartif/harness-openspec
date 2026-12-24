@@ -18,6 +18,7 @@ COMPROBACIONES QUE PASABAN AL EMPEZAR
 QUÉ ENTREGAR
 - El arreglo más pequeño que corrige el bug. No añadas mejoras que no se piden.
 - proposal: secciones «## Why», «## What Changes», «## Capabilities» (con «### New Capabilities» y «### Modified Capabilities») y «## Impact». Cita archivos reales y di cómo se comporta hoy la zona afectada.
+- overview: resumen para quien pidió el cambio, que decidirá con él sin leer el código. why: por qué ocurre el fallo. what: cómo se va a corregir y qué seguirá igual. De una a tres frases cada uno, en lenguaje llano, sin rutas de archivos; un nombre de función solo si es imprescindible. Usa comillas invertidas para el código.
 - diagnosis: expected (lo que debería ocurrir), observed (lo que ocurre) y cause (la causa raíz con referencias al código). Los tres textos son obligatorios y no pueden estar en blanco.
 - reproduction: null o un objeto con checks, instructions y files.
   - instructions describe solo un test que falla con el código actual por el síntoma: archivo, preparación, llamada y aserción exacta. El test usa la interfaz actual: si no compila, no demuestra nada. No incluye el arreglo. Mejor en un archivo de test propio que dentro de un archivo de código, si el proyecto lo permite.

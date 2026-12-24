@@ -697,6 +697,7 @@ mod tests {
                 "id",
                 "noReproductionReason",
                 "openQuestions",
+                "overview",
                 "skipSpecs",
                 "tasks",
                 "title",

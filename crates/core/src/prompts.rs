@@ -323,6 +323,7 @@ mod tests {
             open_questions: Vec::new(),
             diagnosis: None,
             no_reproduction_reason: None,
+            overview: None,
             tasks: vec![sample_task()],
         }
     }
@@ -361,6 +362,9 @@ mod tests {
     fn plantillas_se_renderizan_sin_marcas_pendientes() {
         let draft_text = draft("Añade envío gratis", "").unwrap();
         assert!(draft_text.contains("Añade envío gratis"));
+        assert!(draft_text.contains(
+            "- overview: resumen para quien pidió el cambio, que decidirá con él sin leer el código. why: para qué sirve el cambio. what: qué se va a hacer y qué seguirá igual."
+        ));
         assert!(!draft_text.contains("{{"));
 
         for kind in [
@@ -500,6 +504,9 @@ mod tests {
         }];
         let fresh = draft_bug("Arregla el total", &checks, DraftStage::Fresh, "").unwrap();
         assert!(fresh.contains("Arregla el total"));
+        assert!(fresh.contains(
+            "- overview: resumen para quien pidió el cambio, que decidirá con él sin leer el código. why: por qué ocurre el fallo. what: cómo se va a corregir y qué seguirá igual."
+        ));
         assert!(fresh.contains("- tests: node --test"));
         assert!(!fresh.contains("{{"));
         assert!(fresh.contains("reproduction"));

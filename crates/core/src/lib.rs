@@ -17,9 +17,9 @@ pub use findings::{
 };
 pub use model::{
     is_valid_id, new_id, now_rfc3339, ApprovalView, CallRecord, Change, Check, CheckResult,
-    CoreError, Diagnosis, Document, Event, EventKind, Feedback, Finding, Help, Models, Phase,
-    ProjectConfig, Reproduction, ResultSummary, Review, ReviewKind, Role, Run, RunKind, Task,
-    DEFAULT_CHECK_TIMEOUT_SECS,
+    CoreError, Diagnosis, Document, Event, EventKind, Feedback, Finding, Help, Models, Overview,
+    Phase, ProjectConfig, Reproduction, ResultSummary, Review, ReviewKind, Role, Run, RunKind,
+    Task, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
