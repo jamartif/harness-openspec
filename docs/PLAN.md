@@ -1,6 +1,6 @@
 # Plan: harness OpenSpec + EGM para macOS
 
-Estado: aprobado; fase 0 en curso · 24-12-2026
+Estado: aprobado; fase 0 terminada, fase 1 en curso · 24-12-2026
 
 ## 1. Qué construimos
 
@@ -163,10 +163,10 @@ Cada paso se guarda antes de avanzar, para poder cerrar la app y reanudar. Una a
 
 ### Reglas para código en producción
 
-- Nunca se trabaja sobre tu copia ni sobre la rama principal, siempre en un *worktree* y una rama propios.
+- Nunca se trabaja sobre tu copia ni sobre la rama principal, siempre en un clon privado con una rama propia. Tu repositorio solo recibe la rama cuando apruebas el resultado.
 - Los commits los hace el harness. No hay push, merge ni despliegue.
 - Los agentes no reciben credenciales de producción, y los archivos `.env` quedan excluidos por defecto.
-- Los comandos fuera de la lista del proyecto piden permiso. Un *worktree* separa archivos, pero **no es un sandbox**; el aislamiento del sistema se resuelve en la fase 1.
+- Los comandos fuera de la lista del proyecto piden permiso. Un clon separa archivos, pero **no es un sandbox**: los agentes trabajan sin terminal, y las comprobaciones se ejecutan con tus permisos y sin secretos en el entorno.
 - Si un agente modifica o elimina tests existentes, se destaca en la revisión.
 
 ## 7. Fases
@@ -177,16 +177,16 @@ Cada fase se compone de uno o varios cambios de OpenSpec, con su revisión EGM y
 
 - [x] Instalar OpenSpec 2.4.2 y el plugin EGM con el parche, e inicializar este repositorio (`scripts/setup-dev.sh`).
 - [x] Crear la estructura del proyecto, los tests y la integración continua.
-- [ ] Documentar el flujo en `AGENTS.md` y crear un repositorio de prueba con un bug y una mejora conocidos.
+- [x] Documentar el flujo en `AGENTS.md`. El proyecto de prueba, con un bug y una mejora conocidos, se crea en `add-lite-change-run`.
 
 **Salida:** un cambio pequeño de este repositorio completa propuesta, revisión, implementación y archivo.
 
 ### Fase 1 — Recorrido mínimo de extremo a extremo
 
-Cambio: `add-lite-change-run`
+Cambios: `add-lite-change-run` (motor, sin interfaz) y `add-change-run-ui` (ventana)
 
 - App básica: elegir un repositorio, escribir una petición, ver el progreso y aprobar.
-- Flujo ligero completo con Claude, *worktree*, verificación y diff. Adaptador de Codex como segunda CLI, para validar que la interfaz común sirve.
+- Flujo ligero completo con Claude, *worktree*, verificación y diff. Adaptador de OpenCode como segunda CLI, porque es la que da acceso a los modelos ligeros; Codex pasa a la fase 4.
 - Pruebas de aislamiento de peces y de restricciones de escritura.
 
 **Salida:** la app resuelve la mejora del repositorio de prueba sin tocar la copia original, y se puede cerrar y reanudar a mitad.
@@ -216,7 +216,7 @@ Primer corpus: la carpeta `docs/` de Ariadna, unos 300 KB de Markdown en españo
 
 Cambios: `add-full-egm-review`, `add-model-routing`
 
-- Adaptadores de OpenCode y Copilot.
+- Adaptadores de Codex y Copilot.
 - Todas las etapas de EGM, resolución de hallazgos, escalado, presupuestos y panel de costes.
 
 **Salida:** una modificación de varias tareas se completa con modelos ligeros, y podemos comparar coste, reintentos y defectos con hacerlo todo en el modelo potente.
@@ -256,6 +256,7 @@ Cambios: `add-drift-report`, `package-macos-app`
 - `openspec/` se versiona dentro de cada proyecto.
 - Ariadna es el primer proyecto real.
 - La app se hace con Tauri 2 + Rust + Svelte 5.
+- Hasta el MVP, las especificaciones y las PR las aprueba Claude tras la revisión EGM y la integración continua. El MVP es: elegir Ariadna, pedir una mejora o un bug, aprobar y recibir una rama verificada.
 - Las tareas de desarrollo las implementa `opencode-go/deepseek-v4.1-flash` mediante OpenCode; Claude orquesta, verifica y hace los commits.
 
 **Si algún día se distribuye:** cada persona usaría sus propias CLI y sesiones. Antes habría que revisar las condiciones de cada proveedor; [las de Anthropic](https://code.claude.com/docs/en/legal-and-compliance) restringen que una app de terceros use credenciales de suscripción de sus usuarios.
