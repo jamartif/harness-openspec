@@ -140,7 +140,7 @@ pub fn extended_tests(files: &[ChangedFile]) -> Vec<String> {
     tests
 }
 
-fn is_test_path(path: &str) -> bool {
+pub fn is_test_path(path: &str) -> bool {
     let components: Vec<&str> = path
         .split('/')
         .filter(|part| !part.is_empty() && *part != ".")

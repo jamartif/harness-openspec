@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use harness_agents::ModelChoice;
-use harness_core::{new_id, Check, Models, ProjectConfig, DEFAULT_CHECK_TIMEOUT_SECS};
-use harness_workspace::{inspect_source, WorkspaceError};
+use harness_core::{
+    new_id, suggest, suggest_wants, Check, Models, ProjectConfig, DEFAULT_CHECK_TIMEOUT_SECS,
+};
+use harness_workspace::{inspect_source, source_files, WorkspaceError};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
@@ -37,6 +39,13 @@ pub struct AddProjectResult {
 pub struct ProjectBranches {
     pub branches: Vec<String>,
     pub current: Option<String>,
+}
+
+/// Comandos propuestos para un proyecto a partir de los manifiestos de su rama de partida.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandSuggestion {
+    pub setup: Vec<String>,
+    pub checks: Vec<Check>,
 }
 
 const PROJECTS_FILE: &str = "projects.json";
@@ -230,6 +239,22 @@ impl ProjectStore {
         Ok(ProjectBranches {
             branches: source.branches,
             current: source.current,
+        })
+    }
+
+    pub async fn suggest_commands(&self, id: &str) -> Result<CommandSuggestion, AppError> {
+        let project = self.get(id)?;
+        let tree = source_files(
+            &project.config.repo,
+            &project.config.base_branch,
+            &suggest_wants,
+        )
+        .await
+        .map_err(|err| AppError::from_workspace(&err))?;
+        let suggestion = suggest(&tree);
+        Ok(CommandSuggestion {
+            setup: suggestion.setup,
+            checks: suggestion.checks,
         })
     }
 
@@ -452,6 +477,7 @@ mod tests {
     use tempfile::tempdir;
     use tokio::sync::Barrier;
 
+    use crate::commands;
     use crate::error::ErrorCode;
     use crate::test_support::{commit_all, git_ok, init_repo, snapshot_repo, write_file, TestEnv};
 
@@ -788,5 +814,175 @@ mod tests {
                 .code,
             ErrorCode::NotFound
         );
+    }
+
+    #[tokio::test]
+    async fn suggest_commands_propone_manifiestos_sin_tocar_repo_ni_projects_json() {
+        let env = TestEnv::with_extra(&[
+            (
+                "package.json",
+                r#"{"scripts":{"lint":"eslint .","test":"node --test"}}"#,
+            ),
+            ("package-lock.json", "{}"),
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ]);
+        let before_repo = snapshot_repo(&env.repo);
+        let project = commands::add_project(&env.manager, env.repo.to_str().unwrap())
+            .await
+            .unwrap()
+            .project;
+        let projects_path = ProjectStore::new(&env.root).path().to_path_buf();
+        let before_projects = fs::read(&projects_path).unwrap();
+
+        let suggestion = commands::suggest_commands(&env.manager, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            suggestion,
+            CommandSuggestion {
+                setup: vec!["npm ci".to_owned()],
+                checks: vec![
+                    Check {
+                        name: "lint".to_owned(),
+                        command: "npm run lint".to_owned(),
+                    },
+                    Check {
+                        name: "test".to_owned(),
+                        command: "npm run test".to_owned(),
+                    },
+                    Check {
+                        name: "tests".to_owned(),
+                        command: "cargo test".to_owned(),
+                    },
+                ],
+            }
+        );
+        assert_eq!(snapshot_repo(&env.repo), before_repo);
+        assert_eq!(fs::read(&projects_path).unwrap(), before_projects);
+    }
+
+    #[tokio::test]
+    async fn suggest_commands_sin_manifiestos_devuelve_listas_vacias() {
+        let env = TestEnv::new();
+        let project = commands::add_project(&env.manager, env.repo.to_str().unwrap())
+            .await
+            .unwrap()
+            .project;
+        let suggestion = commands::suggest_commands(&env.manager, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            suggestion,
+            CommandSuggestion {
+                setup: Vec::new(),
+                checks: Vec::new(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn suggest_commands_usa_la_rama_guardada_y_no_la_activa_ni_cambios_sin_confirmar() {
+        let env = TestEnv::new();
+        write_file(
+            &env.repo,
+            "package.json",
+            r#"{"scripts":{"test":"node --test"}}"#,
+        );
+        commit_all(&env.repo, "manifiesto en main");
+        let project = commands::add_project(&env.manager, env.repo.to_str().unwrap())
+            .await
+            .unwrap()
+            .project;
+        assert_eq!(project.config.base_branch, "main");
+
+        git_ok(&env.repo, &["checkout", "-q", "-b", "otra"]);
+        write_file(
+            &env.repo,
+            "package.json",
+            r#"{"scripts":{"lint":"eslint .","test":"node --test"}}"#,
+        );
+        write_file(&env.repo, "Cargo.toml", "[package]\nname = \"otra\"\n");
+        commit_all(&env.repo, "rama otra");
+        write_file(
+            &env.repo,
+            "package.json",
+            r#"{"scripts":{"check":"comprobacion-sucia","test":"node --test"}}"#,
+        );
+        let before_repo = snapshot_repo(&env.repo);
+        let projects_path = ProjectStore::new(&env.root).path().to_path_buf();
+        let before_projects = fs::read(&projects_path).unwrap();
+
+        let suggestion = commands::suggest_commands(&env.manager, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            suggestion,
+            CommandSuggestion {
+                setup: Vec::new(),
+                checks: vec![Check {
+                    name: "test".to_owned(),
+                    command: "npm run test".to_owned(),
+                }],
+            }
+        );
+        assert_eq!(snapshot_repo(&env.repo), before_repo);
+        assert_eq!(fs::read(&projects_path).unwrap(), before_projects);
+        assert_eq!(
+            git_ok(&env.repo, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+            "otra"
+        );
+        assert_eq!(
+            fs::read_to_string(env.repo.join("package.json")).unwrap(),
+            r#"{"scripts":{"check":"comprobacion-sucia","test":"node --test"}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn suggest_commands_errores_como_project_branches() {
+        let env = TestEnv::new();
+        commands::add_project(&env.manager, env.repo.to_str().unwrap())
+            .await
+            .unwrap();
+        let err = commands::suggest_commands(&env.manager, "20261224-101112-ffff")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+
+        let env_deleted = TestEnv::new();
+        let project_deleted =
+            commands::add_project(&env_deleted.manager, env_deleted.repo.to_str().unwrap())
+                .await
+                .unwrap()
+                .project;
+        fs::remove_dir_all(&env_deleted.repo).unwrap();
+        let branches_err = commands::project_branches(&env_deleted.manager, &project_deleted.id)
+            .await
+            .unwrap_err();
+        let suggest_err = commands::suggest_commands(&env_deleted.manager, &project_deleted.id)
+            .await
+            .unwrap_err();
+        assert_eq!(suggest_err, branches_err);
+        assert!(suggest_err.message.contains("repositorio"));
+
+        let env_branch = TestEnv::new();
+        git_ok(&env_branch.repo, &["checkout", "-q", "-b", "rama-guardada"]);
+        let project_branch =
+            commands::add_project(&env_branch.manager, env_branch.repo.to_str().unwrap())
+                .await
+                .unwrap()
+                .project;
+        assert_eq!(project_branch.config.base_branch, "rama-guardada");
+        git_ok(&env_branch.repo, &["checkout", "-q", "main"]);
+        git_ok(&env_branch.repo, &["branch", "-D", "rama-guardada"]);
+        let err = commands::suggest_commands(&env_branch.manager, &project_branch.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Other);
+        assert_eq!(
+            err.message,
+            AppError::from_workspace(&WorkspaceError::BranchNotFound("rama-guardada".to_owned()))
+                .message
+        );
+        assert_eq!(err.message, "No existe la rama «rama-guardada».");
     }
 }

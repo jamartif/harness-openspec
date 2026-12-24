@@ -2,15 +2,19 @@
 
 # Harness OpenSpec
 
-Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el equipo y OpenSpec para llevar una petición de cambio desde el contrato hasta una rama revisada. El plan completo está en [docs/PLAN.md](docs/PLAN.md).
+Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el equipo y OpenSpec para llevar un cambio o un bug desde el contrato hasta una rama revisada. El plan completo está en [docs/PLAN.md](docs/PLAN.md).
 
 ## Qué hace hoy
 
-1. Añades una carpeta con un repositorio git y configuras su rama de partida, los comandos de preparación, las comprobaciones (por ejemplo, `npm test`) y el modelo de cada función.
-2. Escribes un cambio con tus palabras. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación.
+1. Añades una carpeta con un repositorio git. La app lee sus manifiestos y su integración continua y propone los comandos de preparación y las comprobaciones (por ejemplo, `npm test`); los revisas y guardas, junto con la rama de partida y el modelo de cada función.
+2. Eliges «Cambio» o «Bug» y lo escribes con tus palabras. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación.
 3. Apruebas la propuesta o pides cambios.
 4. Otro agente la implementa en una copia aparte, la app ejecuta tus comprobaciones y un revisor lee el diff.
 5. Ves el diff completo y decides. Al aprobar se crea la rama `harness/<id>` en tu repositorio, sin push ni merge y sin tocar la rama activa ni tus archivos.
+
+Con un **bug**, la propuesta lleva además el diagnóstico (qué se espera, qué ocurre y la causa). Después de aprobarla, lo primero que se escribe es un test que lo reproduce: la app comprueba que falla con el código actual y otro agente revisa que falle por ese motivo. El arreglo no puede cambiar ese test. Si no se puede automatizar, la propuesta explica por qué y tú decides.
+
+Si una tarea falla dos veces, la app se detiene y te deja reintentar, cambiar de modelo, corregir la propuesta o descartar.
 
 Puedes pausar o cerrar la app a mitad: al volver, «Continuar» repite solo el paso interrumpido. Los datos se guardan en `~/Library/Application Support/es.javiermartinez.harness-openspec`.
 
@@ -20,10 +24,11 @@ Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con l
 
 ## Qué está planificado
 
-Un flujo específico para bugs, la detección de los comandos de cada proyecto, carpetas de documentos y lectura de Jira y Azure DevOps. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
+Carpetas de documentos por proyecto, reparto automático de modelos y lectura de Jira y Azure DevOps. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
 
 ## Limitaciones actuales
 
+- Una comprobación que ya falla antes de empezar no detecta errores nuevos; la app lo avisa al aprobar la propuesta.
 - La sesión de GitHub Copilot siempre aparece como desconocida, porque su CLI no ofrece consulta de sesión.
 - «Sesión no iniciada» significa que no hay una sesión guardada visible para la app. Si la CLI usa una credencial externa, la app no lo puede saber.
 - Las CLI instaladas con un gestor de versiones de Node pueden no encontrarse si quedan fuera de las carpetas de búsqueda conocidas.
@@ -123,7 +128,7 @@ cargo run --locked -p harness-core --example run -- \
   --check "tests=node --test"
 ```
 
-Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer` y `--implementer` (`cli:modelo`, con `claude` u `opencode`) y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
+Con `--bug`, la petición describe un bug y sigue el flujo de reproducción. Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer` y `--implementer` (`cli:modelo`, con `claude` u `opencode`) y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
 
 Durante la ejecución se ven los eventos con su hora y tipo. Cuando el motor espera aprobación muestra la propuesta o el resultado y admite estas órdenes por la entrada estándar:
 
@@ -131,6 +136,7 @@ Durante la ejecución se ven los eventos con su hora y tipo. Cuando el motor esp
 - `c <comentario>`: pedir cambios en la propuesta o en el código (según la fase).
 - `e <comentario>`: pedir cambios en lo especificado, solo al ver el resultado.
 - `r`: reintentar cuando el motor necesita ayuda.
+- `p [comentario]`: corregir la propuesta cuando la implementación necesita ayuda.
 - `d`: descartar cuando necesita ayuda (pide confirmación escribiendo el id).
 - `q`: salir sin aprobar ni descartar; el fin de la entrada equivale a `q`.
 

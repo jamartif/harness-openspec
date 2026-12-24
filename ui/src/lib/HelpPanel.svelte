@@ -5,6 +5,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import type { ExecCli, Models, Run } from './api';
+  import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
 
   type Props = {
     run: Run;
@@ -12,6 +13,7 @@
     error?: string | null;
     fieldErrors?: Record<string, string>;
     onRetry: (models: Models | null) => Promise<boolean> | boolean | void;
+    onRevise?: (comment: string) => Promise<boolean> | boolean | void;
     onOpenSettings?: () => void;
   };
 
@@ -21,10 +23,12 @@
     error = null,
     fieldErrors = {},
     onRetry,
+    onRevise,
     onOpenSettings,
   }: Props = $props();
 
   const uid = `help-panel-${++nextHelpId}`;
+  const REVISE_FIELD = 'comment:revise';
   const MODEL_ROLES = [
     { key: 'drafter', label: 'redactar' },
     { key: 'reviewer', label: 'revisar' },
@@ -56,6 +60,7 @@
   let currentRunId = $state(untrack(() => run.id));
   let baseModels = $state<Models>(cloneModels(untrack(() => run.models)));
   let selected = $state<Models>(cloneModels(untrack(() => run.models)));
+  let comment = $state(getRunDraft(untrack(() => run.id), REVISE_FIELD));
   let sending = $state(false);
   let destroyed = false;
 
@@ -70,6 +75,7 @@
         currentRunId = id;
         baseModels = cloneModels(run.models);
         selected = cloneModels(run.models);
+        comment = getRunDraft(id, REVISE_FIELD);
         sending = false;
       }
     });
@@ -77,6 +83,7 @@
 
   const help = $derived(run.help);
   const failedPreparing = $derived(help?.resumePhase.name === 'preparing');
+  const canRevise = $derived(help?.resumePhase.name === 'implementing');
   const disabled = $derived(busy || sending);
 
   function updateCli(role: keyof Models, value: string) {
@@ -95,6 +102,11 @@
     return `${uid}-error-${role}`;
   }
 
+  function updateComment(value: string) {
+    comment = value;
+    setRunDraft(run.id, REVISE_FIELD, value);
+  }
+
   async function retry() {
     if (disabled) return;
     const payload = sameModels(selected, baseModels)
@@ -107,6 +119,28 @@
       // El padre muestra el error de la acción.
     } finally {
       if (!destroyed) sending = false;
+    }
+  }
+
+  async function revise() {
+    if (disabled || !onRevise) return;
+    const sentRunId = run.id;
+    const sentText = comment;
+    sending = true;
+    let ok = false;
+    try {
+      const result = await onRevise(sentText.trim());
+      ok = result !== false;
+    } catch {
+      ok = false;
+    } finally {
+      if (!destroyed) sending = false;
+    }
+    if (ok) {
+      clearRunDraft(sentRunId, REVISE_FIELD);
+      if (!destroyed && run.id === sentRunId && comment === sentText) {
+        comment = '';
+      }
     }
   }
 </script>
@@ -194,6 +228,28 @@
       Reintentar
     </button>
   </div>
+
+  {#if canRevise}
+    <div class="revise-action">
+      <div class="field">
+        <label for={`${uid}-revise-comment`}>
+          Comentario para corregir la propuesta (opcional)
+        </label>
+        <textarea
+          id={`${uid}-revise-comment`}
+          bind:value={comment}
+          oninput={(event) => updateComment(event.currentTarget.value)}
+        ></textarea>
+      </div>
+      <button
+        type="button"
+        onclick={() => void revise()}
+        disabled={disabled}
+      >
+        Corregir la propuesta
+      </button>
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -277,5 +333,17 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem;
+  }
+
+  .revise-action {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.6rem;
+    min-width: 0;
+  }
+
+  .revise-action .field {
+    width: 100%;
   }
 </style>

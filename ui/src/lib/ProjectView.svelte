@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     listRuns,
     startRun,
@@ -9,15 +9,22 @@
   } from './api';
   import {
     clearRequestDraft,
+    clearRequestKindDraft,
     getRequestDraft,
+    getRequestKindDraft,
     setRequestDraft,
+    setRequestKindDraft,
+    type RequestKind,
   } from './drafts';
   import { runStatusText } from './phases';
+  import { hasDirtyConfigDraft } from './config';
   import ProjectSettings from './ProjectSettings.svelte';
 
   type Props = {
     project: Project;
     openSettingsInitially?: boolean;
+    detectOnOpen?: boolean;
+    onDetectOnOpenConsumed?: () => void;
     onOpenRun: (runId: string) => void;
     onProjectUpdated: (project: Project) => void;
     onProjectRemoved: (id: string) => void;
@@ -26,6 +33,8 @@
   let {
     project,
     openSettingsInitially = false,
+    detectOnOpen = false,
+    onDetectOnOpenConsumed,
     onOpenRun,
     onProjectUpdated,
     onProjectRemoved,
@@ -34,9 +43,23 @@
   const initialProject = untrack(() => project);
   const initiallyOpen = untrack(() => openSettingsInitially);
   let settingsOpen = $state(initiallyOpen);
+  let settingsSection = $state<HTMLElement>();
+  let configDirty = $state(hasDirtyConfigDraft(initialProject));
+  let pendingDetect = $state(untrack(() => detectOnOpen));
   let requestText = $state(getRequestDraft(initialProject.id));
+  let requestKind = $state<RequestKind>(getRequestKindDraft(initialProject.id));
   let requestError = $state<string | null>(null);
   let submitting = $state(false);
+
+  const isBug = $derived(requestKind === 'bug');
+  const requestLabel = $derived(
+    isBug ? '¿Qué falla?' : '¿Qué quieres cambiar?',
+  );
+  const requestHelp = $derived(
+    isBug
+      ? 'Di qué esperabas, qué ocurre y cómo provocarlo. Pulsa Cmd+Intro para empezar.'
+      : 'Describe el cambio que quieres. Pulsa Cmd+Intro para empezar.',
+  );
 
   let runs = $state<RunSummary[]>([]);
   let warnings = $state<string[]>([]);
@@ -106,8 +129,9 @@
     runsError = null;
     runsLoading = true;
     requestText = getRequestDraft(projectId);
+    requestKind = getRequestKindDraft(projectId);
     requestError = null;
-    void refreshRuns(generation, projectId);
+    void showProject(generation, projectId, openSettingsInitially);
   }
 
   onMount(() => {
@@ -121,19 +145,25 @@
   });
 
   $effect(() => {
-    const id = project.id;
+    const incoming = project;
     const initiallyOpen = openSettingsInitially;
     untrack(() => {
-      if (id !== currentProjectId) {
+      if (incoming.id !== currentProjectId) {
         settingsOpen = initiallyOpen;
-        startForProject(id);
+        startForProject(incoming.id);
       }
+      configDirty = hasDirtyConfigDraft(incoming);
     });
   });
 
   function updateRequest(value: string) {
     requestText = value;
     setRequestDraft(project.id, value);
+  }
+
+  function updateKind(value: RequestKind) {
+    requestKind = value;
+    setRequestKindDraft(project.id, value);
   }
 
   async function submitRequest() {
@@ -143,11 +173,14 @@
     requestError = null;
     // El usuario puede cambiar de proyecto mientras se envía.
     const projectId = project.id;
+    const kind = requestKind;
     try {
-      const runId = await startRun(projectId, requestText.trim());
+      const runId = await startRun(projectId, requestText.trim(), kind);
       clearRequestDraft(projectId);
+      clearRequestKindDraft(projectId);
       if (destroyed || projectId !== project.id) return;
       requestText = '';
+      requestKind = 'change';
       onOpenRun(runId);
     } catch (error) {
       if (projectId === project.id) requestError = toAppError(error).message;
@@ -155,6 +188,35 @@
       submitting = false;
     }
   }
+
+  /** Al abrir ya desplegada (alta, enlace desde una ejecución), queda a la vista. */
+  async function showProject(
+    projectGeneration: number,
+    projectId: string,
+    revealSettings: boolean,
+  ) {
+    // Después de cargar la lista, que está encima y desplazaría la configuración.
+    await refreshRuns(projectGeneration, projectId);
+    if (!revealSettings) return;
+    await tick();
+    if (destroyed || projectGeneration !== generation) return;
+    settingsSection?.scrollIntoView?.({ block: 'start' });
+  }
+
+  function handleDetectConsumed() {
+    pendingDetect = false;
+    onDetectOnOpenConsumed?.();
+  }
+
+  let lastDetectOnOpen = untrack(() => detectOnOpen);
+  $effect(() => {
+    const shouldDetect = detectOnOpen;
+    untrack(() => {
+      if (shouldDetect && !lastDetectOnOpen) pendingDetect = true;
+      if (!shouldDetect) pendingDetect = false;
+      lastDetectOnOpen = shouldDetect;
+    });
+  });
 
   function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
@@ -176,8 +238,31 @@
   </header>
 
   <form class="request-form" onsubmit={handleSubmit}>
+    <fieldset class="request-kind">
+      <legend>Tipo de petición</legend>
+      <label class="kind-option">
+        <input
+          type="radio"
+          name="request-kind"
+          value="change"
+          checked={requestKind === 'change'}
+          onchange={() => updateKind('change')}
+        />
+        Cambio
+      </label>
+      <label class="kind-option">
+        <input
+          type="radio"
+          name="request-kind"
+          value="bug"
+          checked={requestKind === 'bug'}
+          onchange={() => updateKind('bug')}
+        />
+        Bug
+      </label>
+    </fieldset>
     <div class="field">
-      <label for="request-text">¿Qué quieres cambiar?</label>
+      <label for="request-text">{requestLabel}</label>
       <textarea
         id="request-text"
         bind:value={requestText}
@@ -185,14 +270,22 @@
         onkeydown={handleRequestKeydown}
         aria-describedby="request-help"
       ></textarea>
-      <p id="request-help" class="hint">
-        Describe el cambio que quieres. Pulsa Cmd+Intro para empezar.
-      </p>
+      <p id="request-help" class="hint">{requestHelp}</p>
     </div>
     {#if requestError}
       <p class="notice error" role="alert">{requestError}</p>
     {/if}
-    <div>
+    <div class="request-actions">
+      {#if configDirty}
+        <p class="notice warning" role="status">
+          Hay cambios de configuración sin guardar: no se usarán.
+        </p>
+      {/if}
+      {#if project.config.checks.length === 0}
+        <p class="notice warning" role="status">
+          Este proyecto no tiene comprobaciones: el cambio no se verificará.
+        </p>
+      {/if}
       <button
         type="submit"
         class="primary"
@@ -235,7 +328,9 @@
             >
               <span class="run-title">{run.title || run.request}</span>
               <span class="run-status">
-                {runStatusText(run.phase, run.working)}
+                {run.kind === 'bug'
+                  ? `Bug · ${runStatusText(run.phase, run.working)}`
+                  : runStatusText(run.phase, run.working)}
               </span>
             </button>
           </li>
@@ -244,7 +339,11 @@
     {/if}
   </section>
 
-  <section class="settings-section" aria-label="Configuración">
+  <section
+    class="settings-section"
+    aria-label="Configuración"
+    bind:this={settingsSection}
+  >
     <button
       type="button"
       class="disclosure"
@@ -260,6 +359,11 @@
       <div id="project-settings-panel" class="settings-panel">
         <ProjectSettings
           {project}
+          detectOnOpen={pendingDetect}
+          onDetectOnOpenConsumed={handleDetectConsumed}
+          onConfigDirtyChange={(dirty) => {
+            configDirty = dirty;
+          }}
           onSaved={onProjectUpdated}
           onRemoved={onProjectRemoved}
         />
@@ -296,10 +400,54 @@
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
+    min-width: 0;
     padding: 1rem;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface);
+  }
+
+  .request-actions .notice {
+    margin: 0;
+  }
+
+  .request-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+
+  .request-kind {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .request-kind > legend {
+    margin-bottom: 0.35rem;
+    padding: 0;
+    font-weight: 600;
+  }
+
+  .kind-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    cursor: pointer;
+  }
+
+  .kind-option input {
+    width: auto;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
   }
 
   .run-list {

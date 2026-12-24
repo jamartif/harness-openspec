@@ -21,6 +21,7 @@ const {
   projectBranchesMock,
   updateProjectMock,
   removeProjectMock,
+  suggestCommandsMock,
 } = vi.hoisted(() => ({
   listProjectsMock: vi.fn(),
   pickFolderMock: vi.fn(),
@@ -33,6 +34,7 @@ const {
   projectBranchesMock: vi.fn(),
   updateProjectMock: vi.fn(),
   removeProjectMock: vi.fn(),
+  suggestCommandsMock: vi.fn(),
 }));
 
 vi.mock('./lib/api', async (importOriginal) => {
@@ -50,6 +52,7 @@ vi.mock('./lib/api', async (importOriginal) => {
     projectBranches: projectBranchesMock,
     updateProject: updateProjectMock,
     removeProject: removeProjectMock,
+    suggestCommands: suggestCommandsMock,
   };
 });
 
@@ -69,6 +72,7 @@ beforeEach(() => {
   projectBranchesMock.mockReset();
   updateProjectMock.mockReset();
   removeProjectMock.mockReset();
+  suggestCommandsMock.mockReset();
 
   listProjectsMock.mockResolvedValue([]);
   pickFolderMock.mockResolvedValue(null);
@@ -79,6 +83,7 @@ beforeEach(() => {
     branches: ['main', 'dev'],
     current: 'main',
   });
+  suggestCommandsMock.mockResolvedValue({ setup: [], checks: [] });
 });
 
 describe('App', () => {
@@ -403,5 +408,172 @@ describe('App', () => {
     expect(await screen.findByText('Cambio pendiente')).toBeInTheDocument();
     const modal = screen.queryByRole('dialog');
     expect(modal).toBeNull();
+  });
+
+  it('tras añadir un proyecto nuevo detecta sin guardar y muestra el aviso junto a Empezar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    render(App);
+    await screen.findByRole('heading', {
+      name: 'Cambia tus proyectos sin usar la terminal',
+    });
+    pickFolderMock.mockResolvedValueOnce('/tmp/tienda');
+    addProjectMock.mockResolvedValueOnce({ project, existing: false });
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: ['npm ci'],
+      checks: [{ name: 'tests', command: 'npm test' }],
+    });
+
+    await user.click(
+      within(screen.getByRole('main')).getByRole('button', {
+        name: 'Añadir proyecto',
+      }),
+    );
+
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+    expect(suggestCommandsMock).toHaveBeenCalledWith('p1');
+    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
+      'npm ci',
+    );
+    expect(
+      screen.getByLabelText('Comando de la comprobación 1'),
+    ).toHaveValue('npm test');
+    expect(updateProjectMock).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(
+        'Hay cambios de configuración sin guardar: no se usarán.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('no repite la detección al plegar o desplegar la configuración ni al volver al proyecto', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    render(App);
+    await screen.findByRole('heading', {
+      name: 'Cambia tus proyectos sin usar la terminal',
+    });
+    pickFolderMock.mockResolvedValueOnce('/tmp/tienda');
+    addProjectMock.mockResolvedValueOnce({ project, existing: false });
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: ['npm ci'],
+      checks: [],
+    });
+
+    await user.click(
+      within(screen.getByRole('main')).getByRole('button', {
+        name: 'Añadir proyecto',
+      }),
+    );
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+    expect(suggestCommandsMock).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    expect(
+      screen.queryByRole('button', { name: 'Guardar cambios' }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    expect(
+      await screen.findByRole('button', { name: 'Guardar cambios' }),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(suggestCommandsMock).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole('button', { name: 'Agentes' }));
+    await screen.findByRole('heading', { name: 'Agentes', level: 1 });
+    await user.click(screen.getByRole('button', { name: 'Tienda' }));
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
+    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    expect(
+      await screen.findByRole('button', { name: 'Guardar cambios' }),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(suggestCommandsMock).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
+      'npm ci',
+    );
+  });
+
+  it('un proyecto repetido no lanza la detección', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    pickFolderMock.mockResolvedValueOnce('/tmp/tienda');
+    addProjectMock.mockResolvedValueOnce({ project, existing: true });
+    render(App);
+
+    await screen.findByRole('button', { name: 'Tienda' });
+    await user.click(screen.getByRole('button', { name: 'Añadir proyecto' }));
+
+    await waitFor(() => expect(addProjectMock).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('heading', { name: 'Tienda', level: 1 }),
+      ).toBeInTheDocument(),
+    );
+    expect(suggestCommandsMock).not.toHaveBeenCalled();
+  });
+
+  it('abrir la configuración desde una ejecución no repite la detección', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    startRunMock.mockResolvedValueOnce('r1');
+    getRunMock.mockResolvedValue(
+      makeRunDetails({
+        run: makeRun({
+          id: 'r1',
+          project: project.config,
+          request: 'Cambio',
+          phase: { name: 'needsHelp' },
+          help: {
+            reason: 'Falló la preparación.',
+            detail: 'npm ci',
+            resumePhase: { name: 'preparing' },
+          },
+        }),
+        working: false,
+      }),
+    );
+    render(App);
+    await screen.findByRole('heading', {
+      name: 'Cambia tus proyectos sin usar la terminal',
+    });
+    pickFolderMock.mockResolvedValueOnce('/tmp/tienda');
+    addProjectMock.mockResolvedValueOnce({ project, existing: false });
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: ['npm ci'],
+      checks: [],
+    });
+
+    await user.click(
+      within(screen.getByRole('main')).getByRole('button', {
+        name: 'Añadir proyecto',
+      }),
+    );
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+    expect(suggestCommandsMock).toHaveBeenCalledTimes(1);
+
+    await user.type(screen.getByLabelText('¿Qué quieres cambiar?'), 'Cambio');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    expect(
+      await screen.findByText('Se usará la configuración actual del proyecto'),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: /configuración del proyecto/i }),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Guardar cambios' }),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(suggestCommandsMock).toHaveBeenCalledTimes(1));
   });
 });

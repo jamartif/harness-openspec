@@ -6,13 +6,13 @@ use harness_agents::{Access, AgentError, AgentReply};
 use harness_workspace::{Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{Change, CoreError, EventKind, Finding, Phase, Role, Run, Task};
+use crate::model::{Change, Check, CoreError, EventKind, Finding, Phase, Role, Run, RunKind, Task};
 use crate::openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
-    OpenSpec,
+    DraftRules, DraftStage, OpenSpec, REPRODUCTION_TASK_TITLE,
 };
 use crate::prompts::{
-    draft, draft_feedback_from_comment, draft_feedback_from_findings,
+    draft, draft_bug, draft_feedback_from_comment, draft_feedback_from_findings,
     draft_feedback_from_validation,
 };
 
@@ -86,6 +86,38 @@ enum DraftAttempt {
     Retry(RetryInfo),
 }
 
+fn draft_stage(run: &Run) -> DraftStage {
+    if run.reproduction.is_some() {
+        DraftStage::Reproduced
+    } else if run.result.is_some() {
+        DraftStage::CodeDone
+    } else {
+        DraftStage::Fresh
+    }
+}
+
+fn draft_rules(run: &Run) -> DraftRules {
+    DraftRules {
+        kind: run.kind,
+        passing_checks: run
+            .baseline
+            .iter()
+            .filter(|result| result.passed)
+            .map(|result| result.name.clone())
+            .collect(),
+        stage: draft_stage(run),
+    }
+}
+
+fn passing_checks(run: &Run, rules: &DraftRules) -> Vec<Check> {
+    run.project
+        .checks
+        .iter()
+        .filter(|check| rules.passing_checks.contains(&check.name))
+        .cloned()
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn attempt_draft(
     engine: &Engine,
@@ -94,6 +126,7 @@ async fn attempt_draft(
     head: &str,
     openspec: &OpenSpec,
     schema: &serde_json::Value,
+    rules: &DraftRules,
     retry: Option<&(String, String)>,
     cancel: &CancellationToken,
     procs: &Path,
@@ -107,7 +140,13 @@ async fn attempt_draft(
         }
         feedback.push_str(&validation);
     }
-    let prompt = draft(&run.request, &feedback).map_err(|err| {
+    let prompt = if run.kind == RunKind::Bug {
+        let checks = passing_checks(run, rules);
+        draft_bug(&run.request, &checks, rules.stage, &feedback)
+    } else {
+        draft(&run.request, &feedback)
+    }
+    .map_err(|err| {
         PhaseError::help(
             "No se pudo preparar el prompt del redactor",
             err.to_string(),
@@ -203,7 +242,7 @@ async fn attempt_draft(
         }
     };
 
-    let errors = check_draft(&draft);
+    let errors = check_draft(&draft, rules);
     if !errors.is_empty() {
         return Ok(DraftAttempt::Retry(RetryInfo {
             reason: "El borrador no es válido",
@@ -213,8 +252,24 @@ async fn attempt_draft(
         }));
     }
 
-    let mut tasks = Vec::with_capacity(draft.tasks.len());
+    let mut tasks = Vec::with_capacity(draft.tasks.len() + 1);
     let mut warnings = Vec::new();
+    if run.kind == RunKind::Bug {
+        if let Some(reproduction) = &draft.reproduction {
+            let (files, task_warnings) = normalize_files(&reproduction.files);
+            warnings.extend(task_warnings);
+            tasks.push(Task {
+                title: REPRODUCTION_TASK_TITLE.to_owned(),
+                instructions: reproduction.instructions.clone(),
+                files,
+                commit: None,
+                last_failure: None,
+                reproduces: reproduction.checks.clone(),
+                may_edit_reproduction: false,
+            });
+        }
+    }
+    let may_edit_reproduction = run.reproduction.is_some();
     for task in &draft.tasks {
         let (files, task_warnings) = normalize_files(&task.files);
         warnings.extend(task_warnings);
@@ -224,6 +279,8 @@ async fn attempt_draft(
             files,
             commit: None,
             last_failure: None,
+            reproduces: Vec::new(),
+            may_edit_reproduction,
         });
     }
 
@@ -232,8 +289,14 @@ async fn attempt_draft(
         None => (available_change_id(&ws.work(), &draft.change_id), None),
     };
 
-    write_draft(&ws.work(), &change_id, previous_id.as_deref(), &draft)
-        .map_err(|err| PhaseError::help("No se pudo escribir el borrador", err.to_string()))?;
+    write_draft(
+        &ws.work(),
+        &change_id,
+        previous_id.as_deref(),
+        &draft,
+        rules,
+    )
+    .map_err(|err| PhaseError::help("No se pudo escribir el borrador", err.to_string()))?;
     if cancel.is_cancelled() {
         return Err(PhaseError::Cancelled);
     }
@@ -273,11 +336,23 @@ async fn attempt_draft(
         return Err(PhaseError::Cancelled);
     }
 
+    let (diagnosis, no_reproduction_reason) = if run.kind == RunKind::Bug {
+        (
+            draft.diagnosis,
+            draft
+                .no_reproduction_reason
+                .filter(|reason| !reason.trim().is_empty()),
+        )
+    } else {
+        (None, None)
+    };
     let change = Change {
         id: change_id,
         title: draft.title,
         skip_specs: draft.skip_specs,
         open_questions: draft.open_questions,
+        diagnosis,
+        no_reproduction_reason,
         tasks,
     };
     Ok(DraftAttempt::Done(DraftSuccess {
@@ -323,7 +398,8 @@ pub(super) async fn drafting(
 
     let openspec = OpenSpec::locate(&engine.dirs)
         .map_err(|err| PhaseError::help("No se encontró OpenSpec", err.to_string()))?;
-    let schema = draft_schema();
+    let schema = draft_schema(run.kind);
+    let rules = draft_rules(run);
 
     let mut retry: Option<(String, String)> = None;
     let mut need_reset = false;
@@ -343,6 +419,7 @@ pub(super) async fn drafting(
             &head,
             &openspec,
             &schema,
+            &rules,
             retry.as_ref(),
             cancel,
             procs,

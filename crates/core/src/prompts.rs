@@ -9,14 +9,18 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 
-use crate::model::{Change, Check, CoreError, Finding, ReviewKind, Task};
+use crate::model::{Change, Check, CheckResult, CoreError, Finding, ReviewKind, Run, Task};
+use crate::openspec::DraftStage;
 
 const DRAFT: &str = include_str!("../prompts/draft.md");
+const DRAFT_BUG: &str = include_str!("../prompts/draft-bug.md");
 const REVIEW_COMPREHENSION: &str = include_str!("../prompts/review-comprehension.md");
 const REVIEW_DESIGN: &str = include_str!("../prompts/review-design.md");
 const REVIEW_DIFF: &str = include_str!("../prompts/review-diff.md");
+const REVIEW_REPRODUCTION: &str = include_str!("../prompts/review-reproduction.md");
 const REVIEW_RULES: &str = include_str!("../prompts/review-rules.md");
 const IMPLEMENT: &str = include_str!("../prompts/implement.md");
+const REPRODUCE: &str = include_str!("../prompts/reproduce.md");
 
 /// Sustituye las marcas `{{nombre}}` de una plantilla en una sola pasada.
 ///
@@ -73,6 +77,39 @@ pub fn draft(request: &str, feedback: &str) -> Result<String, CoreError> {
     render(DRAFT, &[("request", request), ("feedback", feedback)])
 }
 
+/// Texto para `{{stage}}` en el prompt de un bug.
+pub fn draft_bug_stage(stage: DraftStage) -> &'static str {
+    match stage {
+        DraftStage::Fresh => "",
+        DraftStage::Reproduced => {
+            "El bug ya está reproducido por un test en esta copia: reproduction y noReproductionReason deben ser null."
+        }
+        DraftStage::CodeDone => {
+            "El arreglo ya está empezado en esta copia: reproduction debe ser null; explica en noReproductionReason por qué no hay reproducción."
+        }
+    }
+}
+
+/// Prompt del redactor para un bug.
+pub fn draft_bug(
+    request: &str,
+    passing_checks: &[Check],
+    stage: DraftStage,
+    feedback: &str,
+) -> Result<String, CoreError> {
+    let checks = format_checks(passing_checks);
+    let stage = draft_bug_stage(stage);
+    render(
+        DRAFT_BUG,
+        &[
+            ("request", request),
+            ("checks", checks.as_str()),
+            ("stage", stage),
+            ("feedback", feedback),
+        ],
+    )
+}
+
 /// Prompt de un revisor según el tipo de revisión.
 pub fn review(kind: ReviewKind) -> Result<String, CoreError> {
     let template = match kind {
@@ -81,6 +118,11 @@ pub fn review(kind: ReviewKind) -> Result<String, CoreError> {
         ReviewKind::Diff => REVIEW_DIFF,
     };
     render(template, &[("rules", REVIEW_RULES.trim_end())])
+}
+
+/// Prompt del revisor de reproducción.
+pub fn review_reproduction() -> Result<String, CoreError> {
+    render(REVIEW_REPRODUCTION, &[("rules", REVIEW_RULES.trim_end())])
 }
 
 /// Prompt del implementador para una tarea.
@@ -94,6 +136,7 @@ pub fn implement(
     task: &Task,
     checks: &[Check],
     last_failure: Option<&str>,
+    reproduction: &str,
 ) -> Result<String, CoreError> {
     let number = task_number.to_string();
     let total = total.to_string();
@@ -113,6 +156,92 @@ pub fn implement(
             ("taskTitle", task.title.as_str()),
             ("instructions", task.instructions.as_str()),
             ("files", files.as_str()),
+            ("reproduction", reproduction),
+            ("checks", checks.as_str()),
+            ("failure", failure.as_str()),
+        ],
+    )
+}
+
+/// Texto para `{{reproduction}}` en el prompt del implementador.
+pub fn reproduction_note(run: &Run, task: &Task) -> String {
+    let Some(reproduction) = &run.reproduction else {
+        return String::new();
+    };
+    let names: Vec<&str> = reproduction
+        .checks
+        .iter()
+        .map(|check| check.name.as_str())
+        .collect();
+    let mut text = format!(
+        "El bug se reprodujo con un test en «{}», en estos archivos: {}.",
+        names.join(", "),
+        reproduction.files.join(", ")
+    );
+    let red: Vec<&CheckResult> = run
+        .result
+        .as_ref()
+        .map(|result| {
+            result
+                .checks
+                .iter()
+                .filter(|check| {
+                    !check.passed
+                        && reproduction
+                            .checks
+                            .iter()
+                            .any(|repro| repro.name == check.name)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !red.is_empty() {
+        text.push_str(" Ahora falla:");
+        for check in red {
+            text.push_str(&format!("\n{}:\n{}", check.name, check.output_tail));
+        }
+    }
+    if !task.may_edit_reproduction {
+        text.push_str(" No cambies ese test.");
+        if !reproduction.test_files.is_empty() {
+            text.push_str(&format!(
+                " No toques estos archivos, ni para añadir otros tests: {}. Si la tarea pide más tests, ponlos en otro archivo.",
+                reproduction.test_files.join(", ")
+            ));
+        }
+    }
+    text
+}
+
+/// Prompt del implementador para la tarea que reproduce un bug.
+pub fn reproduce(
+    change: &Change,
+    task: &Task,
+    checks: &[Check],
+    last_failure: Option<&str>,
+) -> Result<String, CoreError> {
+    let diagnosis = change
+        .diagnosis
+        .as_ref()
+        .ok_or_else(|| prompt_error("el cambio no tiene diagnóstico para reproducir el bug"))?;
+    let files = format_files(&task.files);
+    let checks = format_checks(checks);
+    let failing = task.reproduces.join(", ");
+    let failure = match last_failure {
+        Some(text) => implement_failure(text),
+        None => String::new(),
+    };
+    render(
+        REPRODUCE,
+        &[
+            ("title", change.title.as_str()),
+            ("changeId", change.id.as_str()),
+            ("expected", diagnosis.expected.as_str()),
+            ("observed", diagnosis.observed.as_str()),
+            ("cause", diagnosis.cause.as_str()),
+            ("instructions", task.instructions.as_str()),
+            ("files", files.as_str()),
+            ("failing", failing.as_str()),
             ("checks", checks.as_str()),
             ("failure", failure.as_str()),
         ],
@@ -192,6 +321,8 @@ mod tests {
             title: "Envío gratis".to_owned(),
             skip_specs: true,
             open_questions: Vec::new(),
+            diagnosis: None,
+            no_reproduction_reason: None,
             tasks: vec![sample_task()],
         }
     }
@@ -206,6 +337,8 @@ mod tests {
             ],
             commit: None,
             last_failure: None,
+            reproduces: Vec::new(),
+            may_edit_reproduction: false,
         }
     }
 
@@ -248,7 +381,7 @@ mod tests {
             name: "tests".to_owned(),
             command: "node --test".to_owned(),
         }];
-        let first = implement(&change, 1, 2, &task, &checks, None).unwrap();
+        let first = implement(&change, 1, 2, &task, &checks, None, "").unwrap();
         assert!(first.contains("CAMBIO: Envío gratis"));
         assert!(first.contains("openspec/changes/envio-gratis/"));
         assert!(first.contains("TAREA 1 DE 2: Calcular envío"));
@@ -258,7 +391,7 @@ mod tests {
         assert!(!first.contains("EL INTENTO ANTERIOR FALLÓ"));
         assert!(!first.contains("{{"));
 
-        let second = implement(&change, 1, 2, &task, &[], Some("falló el test")).unwrap();
+        let second = implement(&change, 1, 2, &task, &[], Some("falló el test"), "").unwrap();
         assert!(second.contains("Ninguna"));
         assert!(second.contains(
             "EL INTENTO ANTERIOR FALLÓ. Corrige la causa, no el síntoma:\nfalló el test"
@@ -275,6 +408,7 @@ mod tests {
             },
             &[],
             None,
+            "",
         )
         .unwrap();
         assert!(empty_files.contains("Archivos relacionados: ninguno indicado"));
@@ -341,11 +475,14 @@ mod tests {
     fn atribucion_de_egm_queda_fuera_de_los_prompts() {
         for text in [
             DRAFT,
+            DRAFT_BUG,
             REVIEW_COMPREHENSION,
             REVIEW_DESIGN,
             REVIEW_DIFF,
+            REVIEW_REPRODUCTION,
             REVIEW_RULES,
             IMPLEMENT,
+            REPRODUCE,
         ] {
             assert!(!text.contains("EGM"));
             assert!(!text.contains("elephant-goldfish-model"));
@@ -353,5 +490,59 @@ mod tests {
             assert!(text.ends_with('\n'));
         }
         assert!(!DRAFT.starts_with("//"));
+    }
+
+    #[test]
+    fn plantillas_de_bug_se_renderizan_y_usan_textos_por_etapa() {
+        let checks = vec![Check {
+            name: "tests".to_owned(),
+            command: "node --test".to_owned(),
+        }];
+        let fresh = draft_bug("Arregla el total", &checks, DraftStage::Fresh, "").unwrap();
+        assert!(fresh.contains("Arregla el total"));
+        assert!(fresh.contains("- tests: node --test"));
+        assert!(!fresh.contains("{{"));
+        assert!(fresh.contains("reproduction"));
+
+        let reproduced =
+            draft_bug("Arregla el total", &checks, DraftStage::Reproduced, "fb").unwrap();
+        assert!(reproduced.contains(
+            "El bug ya está reproducido por un test en esta copia: reproduction y noReproductionReason deben ser null."
+        ));
+        assert!(reproduced.contains("fb"));
+        let done = draft_bug("Arregla el total", &checks, DraftStage::CodeDone, "").unwrap();
+        assert!(done.contains(
+            "El arreglo ya está empezado en esta copia: reproduction debe ser null; explica en noReproductionReason por qué no hay reproducción."
+        ));
+
+        let mut change = sample_change();
+        change.diagnosis = Some(crate::model::Diagnosis {
+            expected: "Total positivo".to_owned(),
+            observed: "Total negativo".to_owned(),
+            cause: "Falta un límite".to_owned(),
+        });
+        let mut task = sample_task();
+        task.title = "Reproducir el bug con un test".to_owned();
+        task.instructions = "Añade tests/total.test.js.".to_owned();
+        task.reproduces = vec!["tests".to_owned()];
+        let prompt = reproduce(&change, &task, &checks, None).unwrap();
+        assert!(prompt.contains("CAMBIO: Envío gratis"));
+        assert!(prompt.contains("Esperado: Total positivo"));
+        assert!(prompt.contains("Observado: Total negativo"));
+        assert!(prompt.contains("Causa: Falta un límite"));
+        assert!(prompt.contains("Se espera que fallen estas comprobaciones: tests"));
+        assert!(prompt.contains("Añade tests/total.test.js."));
+        assert!(prompt.contains("- tests: node --test"));
+        assert!(!prompt.contains("EL INTENTO ANTERIOR FALLÓ"));
+        assert!(!prompt.contains("{{"));
+        let retry = reproduce(&change, &task, &checks, Some("falla el test")).unwrap();
+        assert!(retry.contains(
+            "EL INTENTO ANTERIOR FALLÓ. Corrige la causa, no el síntoma:\nfalla el test"
+        ));
+
+        let review = review_reproduction().unwrap();
+        assert!(review.contains("salida.txt"));
+        assert!(review.contains("REGLAS DE LOS HALLAZGOS"));
+        assert!(!review.contains("{{"));
     }
 }

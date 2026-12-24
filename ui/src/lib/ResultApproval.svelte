@@ -7,6 +7,7 @@
   import type { ApprovalView, ChangedFile } from './api';
   import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
   import DiffView from './DiffView.svelte';
+  import ReproductionEvidence from './ReproductionEvidence.svelte';
   import Reviews, { latestBlockingFindings } from './Reviews.svelte';
 
   type Props = {
@@ -54,6 +55,11 @@
   const checks = $derived(result?.checks ?? []);
   const modifiedTests = $derived(result?.modifiedTests ?? []);
   const extendedTests = $derived(result?.extendedTests ?? []);
+  const reproduction = $derived(run.reproduction ?? null);
+  const reproductionChanged = $derived(result?.reproductionChanged ?? false);
+  const noReproductionReason = $derived(
+    run.change?.noReproductionReason ?? '',
+  );
   const binaryFiles = $derived(files.filter((file) => file.binary));
   const blocking = $derived(latestBlockingFindings(run.diffReviews));
   const unverified = $derived(checks.length === 0);
@@ -185,6 +191,9 @@
                   · Ya fallaba antes de la ejecución
                 </span>
               {/if}
+              {#if check.timedOut}
+                <span class="muted"> · agotó el tiempo</span>
+              {/if}
             </p>
             {#if !check.passed}
               {#if check.outputTail.trim() !== ''}
@@ -198,6 +207,15 @@
       </ul>
     {/if}
   </section>
+
+  {#if reproduction}
+    <ReproductionEvidence
+      {reproduction}
+      resultChecks={checks}
+      {reproductionChanged}
+      headingLevel={4}
+    />
+  {/if}
 
   <Reviews reviews={run.diffReviews} title="Revisión del resultado" />
 
@@ -259,6 +277,12 @@
     {#if unverified}
       <p class="notice warning unverified" role="status">
         Este resultado no se ha verificado
+      </p>
+    {/if}
+
+    {#if !reproduction && noReproductionReason.trim() !== ''}
+      <p class="notice warning no-reproduction" role="status">
+        No hay un test que demuestre el arreglo: {noReproductionReason}
       </p>
     {/if}
 
@@ -415,7 +439,8 @@
   .blocking-warning p,
   .modified-tests p,
   .binary-warning p,
-  .unverified {
+  .unverified,
+  .no-reproduction {
     margin: 0;
   }
 

@@ -13,7 +13,7 @@ use std::time::Duration;
 use harness_agents::{CliAgentRunner, ModelChoice, SearchDirs};
 use harness_core::{
     ApprovalView, Check, CoreError, Decision, Engine, EventKind, Finding, Models, NewRun, Phase,
-    ProjectConfig, Review, ReviewKind, Role, Run, Scope, Store,
+    ProjectConfig, Review, ReviewKind, Role, Run, RunKind, Scope, Store,
 };
 use harness_workspace::{ChangeStatus, ChangedFile};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 const AYUDA: &str = "\
 Uso:
-  run <repo> <rama> <petición> [--setup CMD]... [--check NOMBRE=CMD]...
+  run <repo> <rama> <petición> [--bug] [--setup CMD]... [--check NOMBRE=CMD]...
       [--data DIR] [--drafter cli:modelo] [--reviewer cli:modelo]
       [--implementer cli:modelo]
   run --resume <id> --data DIR [--drafter cli:modelo]
@@ -31,6 +31,7 @@ Ejecuta el flujo ligero de OpenSpec sobre <repo>, partiendo de <rama>, y deja
 la rama entregada como harness/<id>. No cambia la rama activa del repositorio.
 
 Opciones:
+  --bug                   La petición describe un bug que hay que reproducir.
   --setup CMD             Comando de preparación; se puede repetir.
   --check NOMBRE=CMD      Comprobación del proyecto; se puede repetir.
   --data DIR              Carpeta de datos. Por omisión:
@@ -47,6 +48,7 @@ Opciones:
   c <comentario>          Pedir cambios en la propuesta o en el código.
   e <comentario>          Pedir cambios en lo especificado (solo al ver el resultado).
   r                       Reintentar (solo cuando necesita ayuda).
+  p [comentario]          Corregir la propuesta (cuando necesita ayuda).
   d                       Descartar (solo cuando necesita ayuda; pide confirmación).
   q                       Salir sin aprobar ni descartar.
 
@@ -92,6 +94,7 @@ struct Parsed {
     checks: Vec<Check>,
     data: Option<PathBuf>,
     overrides: Overrides,
+    bug: bool,
 }
 
 enum Purpose {
@@ -99,6 +102,7 @@ enum Purpose {
         repo: PathBuf,
         branch: String,
         request: String,
+        kind: RunKind,
     },
     Resume {
         id: String,
@@ -172,6 +176,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     let mut checks = Vec::new();
     let mut data = None;
     let mut overrides = Overrides::default();
+    let mut bug = false;
     let mut options_done = false;
     let mut index = 0;
 
@@ -195,6 +200,9 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             }
             "--data" => {
                 data = Some(PathBuf::from(take_value(&args, &mut index, "--data")?));
+            }
+            "--bug" => {
+                bug = true;
             }
             "--setup" => {
                 let command = take_value(&args, &mut index, "--setup")?;
@@ -259,6 +267,9 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         if !checks.is_empty() {
             return Err("--check no se puede usar con --resume".to_owned());
         }
+        if bug {
+            return Err("--bug no se puede usar con --resume".to_owned());
+        }
     } else {
         if positionals.len() != 3 {
             return Err(
@@ -284,6 +295,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         checks,
         data,
         overrides,
+        bug,
     })
 }
 
@@ -330,6 +342,11 @@ fn prepare(parsed: Parsed) -> Result<Prepared, String> {
             repo,
             branch: parsed.positionals[1].clone(),
             request: parsed.positionals[2].clone(),
+            kind: if parsed.bug {
+                RunKind::Bug
+            } else {
+                RunKind::Change
+            },
         }
     };
 
@@ -436,6 +453,7 @@ async fn run(prepared: Prepared, store: &Store, engine: &Engine) -> Result<u8, S
             repo,
             branch,
             request,
+            kind,
         } => {
             let mut models = Models::default();
             prepared.overrides.apply(&mut models);
@@ -450,6 +468,7 @@ async fn run(prepared: Prepared, store: &Store, engine: &Engine) -> Result<u8, S
                         check_timeout_secs: harness_core::DEFAULT_CHECK_TIMEOUT_SECS,
                     },
                     models,
+                    kind,
                 })
                 .map_err(|err| format!("no se pudo iniciar la ejecución: {err}"))?;
             print_identity(&prepared.data_dir, &run.id);
@@ -737,12 +756,16 @@ async fn session_loop(
                 } else {
                     println!("La ejecución pidió ayuda sin detalle.");
                 }
-                let answer = prompt(
-                    input,
-                    cancel,
-                    "Orden [r = reintentar, d = descartar, q = salir]: ",
-                )
-                .await?;
+                let can_revise = run
+                    .help
+                    .as_ref()
+                    .is_some_and(|help| matches!(help.resume_phase, Phase::Implementing { .. }));
+                let question = if can_revise {
+                    "Orden [r = reintentar, p [comentario] = corregir la propuesta, d = descartar, q = salir]: "
+                } else {
+                    "Orden [r = reintentar, d = descartar, q = salir]: "
+                };
+                let answer = prompt(input, cancel, question).await?;
                 let line = match answer {
                     Answer::Line(line) => line.trim().to_owned(),
                     Answer::Eof => return Ok(0),
@@ -756,6 +779,21 @@ async fn session_loop(
                         Ok(updated) => {
                             run = updated;
                             print_new_events(store, id, cursor);
+                        }
+                        Err(err) => return Err(SessionError::Runtime(err.to_string())),
+                    }
+                } else if let Some(comment) = comment_after(&line, 'p') {
+                    if !can_revise {
+                        println!("La ejecución no admite corregir la propuesta en esta fase.");
+                        continue;
+                    }
+                    match engine.revise(id, &comment).await {
+                        Ok(updated) => {
+                            run = updated;
+                            print_new_events(store, id, cursor);
+                        }
+                        Err(CoreError::WrongPhase) => {
+                            println!("La ejecución no admite corregir la propuesta en esta fase.");
                         }
                         Err(err) => return Err(SessionError::Runtime(err.to_string())),
                     }

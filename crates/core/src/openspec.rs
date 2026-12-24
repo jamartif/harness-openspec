@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::model::CoreError;
+use crate::model::{CoreError, Diagnosis, RunKind};
 
 /// Tiempo límite de cada llamada a OpenSpec.
 const OPENSPEC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -40,7 +40,51 @@ pub struct DraftOutput {
     pub specs: Vec<DraftSpec>,
     pub tasks: Vec<DraftTask>,
     pub open_questions: Vec<String>,
+    #[serde(default)]
+    pub diagnosis: Option<Diagnosis>,
+    #[serde(default)]
+    pub reproduction: Option<DraftReproduction>,
+    #[serde(default)]
+    pub no_reproduction_reason: Option<String>,
 }
+
+/// Test y comprobaciones con los que un bug se reproduce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DraftReproduction {
+    pub checks: Vec<String>,
+    pub instructions: String,
+    pub files: Vec<String>,
+}
+
+/// Momento del borrador de un bug.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftStage {
+    Fresh,
+    Reproduced,
+    CodeDone,
+}
+
+/// Reglas que dependen de la ejecución y del momento del borrador.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftRules {
+    pub kind: RunKind,
+    pub passing_checks: Vec<String>,
+    pub stage: DraftStage,
+}
+
+impl Default for DraftRules {
+    fn default() -> Self {
+        Self {
+            kind: RunKind::Change,
+            passing_checks: Vec::new(),
+            stage: DraftStage::Fresh,
+        }
+    }
+}
+
+/// Título fijo de la tarea que reproduce un bug.
+pub const REPRODUCTION_TASK_TITLE: &str = "Reproducir el bug con un test";
 
 /// Capacidad y contenido de su archivo de requisitos.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +104,8 @@ pub struct DraftTask {
 }
 
 /// Esquema JSON estricto de la respuesta del redactor.
-pub fn draft_schema() -> Value {
-    json!({
+pub fn draft_schema(kind: RunKind) -> Value {
+    let mut schema = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "additionalProperties": false,
@@ -114,11 +158,51 @@ pub fn draft_schema() -> Value {
                 "items": { "type": "string" }
             }
         }
-    })
+    });
+    if kind == RunKind::Bug {
+        schema["required"]
+            .as_array_mut()
+            .expect("required del esquema")
+            .extend(
+                ["diagnosis", "reproduction", "noReproductionReason"]
+                    .into_iter()
+                    .map(|value| Value::String(value.to_owned())),
+            );
+        schema["properties"]["diagnosis"] = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["expected", "observed", "cause"],
+            "properties": {
+                "expected": { "type": "string" },
+                "observed": { "type": "string" },
+                "cause": { "type": "string" }
+            }
+        });
+        schema["properties"]["reproduction"] = json!({
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["checks", "instructions", "files"],
+            "properties": {
+                "checks": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                },
+                "instructions": { "type": "string" },
+                "files": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                }
+            }
+        });
+        schema["properties"]["noReproductionReason"] = json!({
+            "type": ["string", "null"]
+        });
+    }
+    schema
 }
 
-/// Reglas del borrador: identificadores, tareas, textos y capacidades.
-pub fn check_draft(draft: &DraftOutput) -> Vec<String> {
+/// Reglas del borrador: identificadores, tareas, textos, capacidades y bug.
+pub fn check_draft(draft: &DraftOutput, rules: &DraftRules) -> Vec<String> {
     let mut errors = Vec::new();
 
     if !is_identifier(&draft.change_id) {
@@ -167,7 +251,102 @@ pub fn check_draft(draft: &DraftOutput) -> Vec<String> {
         }
     }
 
+    if rules.kind == RunKind::Bug {
+        check_bug_draft(draft, rules, &mut errors);
+    }
+
     errors
+}
+
+fn check_bug_draft(draft: &DraftOutput, rules: &DraftRules, errors: &mut Vec<String>) {
+    match &draft.diagnosis {
+        None => errors.push(
+            "falta el diagnóstico del bug: expected, observed y cause son obligatorios".to_owned(),
+        ),
+        Some(diagnosis) => {
+            for (name, value) in [
+                ("expected", diagnosis.expected.as_str()),
+                ("observed", diagnosis.observed.as_str()),
+                ("cause", diagnosis.cause.as_str()),
+            ] {
+                if value.trim().is_empty() {
+                    errors.push(format!("el diagnóstico no tiene {name}"));
+                }
+            }
+        }
+    }
+
+    let has_reproduction = draft.reproduction.is_some();
+    let has_reason = draft
+        .no_reproduction_reason
+        .as_deref()
+        .is_some_and(|reason| !reason.trim().is_empty());
+    match rules.stage {
+        DraftStage::Fresh => {
+            if has_reproduction && has_reason {
+                errors.push(
+                    "el borrador nuevo indica reproduction y noReproductionReason: elige uno"
+                        .to_owned(),
+                );
+            } else if !has_reproduction && !has_reason {
+                errors.push(
+                    "el borrador nuevo necesita reproduction o noReproductionReason no vacío"
+                        .to_owned(),
+                );
+            }
+        }
+        DraftStage::Reproduced => {
+            if draft.reproduction.is_some() || draft.no_reproduction_reason.is_some() {
+                errors.push(
+                    "el bug ya está reproducido: reproduction y noReproductionReason deben ser null"
+                        .to_owned(),
+                );
+            }
+        }
+        DraftStage::CodeDone => {
+            if draft.reproduction.is_some() {
+                errors.push("el arreglo ya está empezado: reproduction debe ser null".to_owned());
+            }
+            if !has_reason {
+                errors.push(
+                    "el arreglo ya está empezado: noReproductionReason debe explicar el motivo"
+                        .to_owned(),
+                );
+            }
+        }
+    }
+
+    if let Some(reproduction) = &draft.reproduction {
+        if reproduction.instructions.trim().is_empty() {
+            errors.push("la reproducción no tiene instrucciones".to_owned());
+        }
+        if reproduction.checks.is_empty() {
+            errors.push("la reproducción no indica ninguna comprobación".to_owned());
+        }
+        let mut repeated = HashSet::new();
+        for name in &reproduction.checks {
+            if !repeated.insert(name.as_str()) {
+                errors.push(format!("la reproducción repite la comprobación «{name}»"));
+            }
+        }
+        let invalid: Vec<&str> = reproduction
+            .checks
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !rules.passing_checks.iter().any(|passing| passing == name))
+            .collect();
+        if !invalid.is_empty() {
+            let allowed = if rules.passing_checks.is_empty() {
+                "ninguna".to_owned()
+            } else {
+                rules.passing_checks.join(", ")
+            };
+            errors.push(format!(
+                "reproduction.checks solo puede usar comprobaciones que pasaban al empezar ({allowed}); no valen: {}",
+                invalid.join(", ")
+            ));
+        }
+    }
 }
 
 /// Normaliza las rutas de una tarea y avisa de las descartadas.
@@ -341,6 +520,7 @@ pub fn write_draft(
     change_id: &str,
     previous_id: Option<&str>,
     draft: &DraftOutput,
+    rules: &DraftRules,
 ) -> Result<(), CoreError> {
     if !is_identifier(change_id) {
         return Err(CoreError::OpenSpec(format!(
@@ -362,7 +542,7 @@ pub fn write_draft(
             )));
         }
     }
-    let errors = check_draft(draft);
+    let errors = check_draft(draft, rules);
     if !errors.is_empty() {
         return Err(CoreError::OpenSpec(format!(
             "el borrador no es válido: {}",
@@ -410,7 +590,12 @@ pub fn write_draft(
         "schema: spec-driven\n"
     };
     write_file_no_symlink(&change_dir, ".openspec.yaml", metadata)?;
-    write_file_no_symlink(&change_dir, "proposal.md", &draft.proposal)?;
+    let proposal = if rules.kind == RunKind::Bug {
+        proposal_with_diagnosis(draft)
+    } else {
+        draft.proposal.clone()
+    };
+    write_file_no_symlink(&change_dir, "proposal.md", &proposal)?;
     if let Some(design) = &draft.design {
         write_file_no_symlink(&change_dir, "design.md", design)?;
     }
@@ -419,18 +604,53 @@ pub fn write_draft(
         let spec_dir = ensure_dir_no_symlink(work, &spec_rel)?;
         write_file_no_symlink(&spec_dir, "spec.md", &spec.content)?;
     }
-    let tasks = render_tasks(&draft.tasks);
+    let reproduction = if rules.kind == RunKind::Bug {
+        draft.reproduction.as_ref()
+    } else {
+        None
+    };
+    let tasks = render_tasks(&draft.tasks, reproduction);
     write_file_no_symlink(&change_dir, "tasks.md", &tasks)?;
     Ok(())
 }
 
-fn render_tasks(tasks: &[DraftTask]) -> String {
+fn proposal_with_diagnosis(draft: &DraftOutput) -> String {
+    let mut text = draft.proposal.clone();
+    if let Some(diagnosis) = &draft.diagnosis {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str("## Diagnosis\n\n");
+        text.push_str(&format!("**Expected:** {}\n\n", diagnosis.expected));
+        text.push_str(&format!("**Observed:** {}\n\n", diagnosis.observed));
+        text.push_str(&format!("**Cause:** {}\n", diagnosis.cause));
+        if let Some(reason) = &draft.no_reproduction_reason {
+            if !reason.trim().is_empty() {
+                text.push('\n');
+                text.push_str(&format!("**No automated reproduction:** {reason}\n"));
+            }
+        }
+    }
+    text
+}
+
+fn render_tasks(tasks: &[DraftTask], reproduction: Option<&DraftReproduction>) -> String {
+    let mut all: Vec<(&str, &str)> = Vec::new();
+    if let Some(reproduction) = reproduction {
+        all.push((REPRODUCTION_TASK_TITLE, reproduction.instructions.as_str()));
+    }
+    for task in tasks {
+        all.push((task.title.as_str(), task.instructions.as_str()));
+    }
     let mut out = String::from("## 1. Implementación\n");
-    for (index, task) in tasks.iter().enumerate() {
-        let title = task.title.replace(['\r', '\n'], " ");
+    for (index, (title, instructions)) in all.iter().enumerate() {
+        let title = title.replace(['\r', '\n'], " ");
         out.push('\n');
         out.push_str(&format!("- [ ] 1.{} {}\n", index + 1, title));
-        let instructions = task.instructions.replace("\r\n", "\n").replace('\r', "\n");
+        let instructions = instructions.replace("\r\n", "\n").replace('\r', "\n");
         for line in instructions.lines() {
             out.push_str("  ");
             out.push_str(line);
@@ -808,24 +1028,31 @@ mod tests {
                 },
             ],
             open_questions: vec![],
+            diagnosis: None,
+            reproduction: None,
+            no_reproduction_reason: None,
         }
+    }
+
+    fn change_rules() -> DraftRules {
+        DraftRules::default()
     }
 
     #[test]
     fn check_draft_acepta_un_borrador_valido() {
-        assert!(check_draft(&valid_draft()).is_empty());
+        assert!(check_draft(&valid_draft(), &change_rules()).is_empty());
 
         let mut without_specs = valid_draft();
         without_specs.skip_specs = true;
         without_specs.specs.clear();
-        assert!(check_draft(&without_specs).is_empty());
+        assert!(check_draft(&without_specs, &change_rules()).is_empty());
     }
 
     #[test]
     fn check_draft_reserva_el_nombre_archive() {
         let mut draft = valid_draft();
         draft.change_id = "archive".to_owned();
-        assert_eq!(check_draft(&draft).len(), 1);
+        assert_eq!(check_draft(&draft, &change_rules()).len(), 1);
     }
 
     #[test]
@@ -846,7 +1073,7 @@ mod tests {
             instructions: "\n".to_owned(),
             files: vec![],
         }];
-        let errors = check_draft(&draft).join("\n");
+        let errors = check_draft(&draft, &change_rules()).join("\n");
         assert!(errors.contains("changeId"), "{errors}");
         assert!(errors.contains("título"), "{errors}");
         assert!(errors.contains("repetida"), "{errors}");
@@ -859,26 +1086,26 @@ mod tests {
 
         let mut no_tasks = valid_draft();
         no_tasks.tasks.clear();
-        assert!(check_draft(&no_tasks)
+        assert!(check_draft(&no_tasks, &change_rules())
             .iter()
             .any(|error| error.contains("al menos una tarea")));
 
         let mut skip_with_specs = valid_draft();
         skip_with_specs.skip_specs = true;
-        assert!(check_draft(&skip_with_specs)
+        assert!(check_draft(&skip_with_specs, &change_rules())
             .iter()
             .any(|error| error.contains("skipSpecs es true")));
 
         let mut specs_without_skip = valid_draft();
         specs_without_skip.specs.clear();
-        assert!(check_draft(&specs_without_skip)
+        assert!(check_draft(&specs_without_skip, &change_rules())
             .iter()
             .any(|error| error.contains("skipSpecs es false")));
     }
 
     #[test]
     fn draft_schema_es_estricto_y_con_todos_los_requeridos() {
-        let schema = draft_schema();
+        let schema = draft_schema(RunKind::Change);
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["additionalProperties"], false);
         let required: Vec<&str> = schema["required"]
@@ -942,6 +1169,9 @@ mod tests {
                 files: vec!["a".to_owned()],
             }],
             open_questions: vec!["¿?".to_owned()],
+            diagnosis: None,
+            reproduction: None,
+            no_reproduction_reason: None,
         };
         let value = serde_json::to_value(&draft).unwrap();
         assert_eq!(value["changeId"], "cambio");
@@ -1009,7 +1239,7 @@ mod tests {
         let work = temp.path();
         fs::create_dir_all(work.join("openspec/changes/otro")).unwrap();
         let draft = valid_draft();
-        write_draft(work, "agregar-saludo", None, &draft).unwrap();
+        write_draft(work, "agregar-saludo", None, &draft, &change_rules()).unwrap();
 
         let change = work.join("openspec/changes/agregar-saludo");
         assert_eq!(
@@ -1050,14 +1280,14 @@ mod tests {
         let temp = tempdir().unwrap();
         let work = temp.path();
         fs::create_dir_all(work.join("openspec/changes/otro")).unwrap();
-        write_draft(work, "viejo", None, &valid_draft()).unwrap();
+        write_draft(work, "viejo", None, &valid_draft(), &change_rules()).unwrap();
 
         let mut draft = valid_draft();
         draft.change_id = "nuevo".to_owned();
         draft.skip_specs = true;
         draft.specs.clear();
         draft.design = None;
-        write_draft(work, "nuevo", Some("viejo"), &draft).unwrap();
+        write_draft(work, "nuevo", Some("viejo"), &draft, &change_rules()).unwrap();
 
         assert!(!work.join("openspec/changes/viejo").exists());
         assert!(work.join("openspec/changes/otro").is_dir());
@@ -1076,11 +1306,11 @@ mod tests {
         let temp = tempdir().unwrap();
         let work = temp.path();
         let draft = valid_draft();
-        assert!(write_draft(work, "../malo", None, &draft).is_err());
-        assert!(write_draft(work, "malo", Some("../otro"), &draft).is_err());
+        assert!(write_draft(work, "../malo", None, &draft, &change_rules()).is_err());
+        assert!(write_draft(work, "malo", Some("../otro"), &draft, &change_rules()).is_err());
         let mut bad_capability = valid_draft();
         bad_capability.specs[0].capability = "../fuera".to_owned();
-        assert!(write_draft(work, "malo", None, &bad_capability).is_err());
+        assert!(write_draft(work, "malo", None, &bad_capability, &change_rules()).is_err());
         assert!(!work.join("openspec").exists());
 
         let outside = tempdir().unwrap();
@@ -1088,7 +1318,8 @@ mod tests {
         symlink(outside.path(), work.join("openspec/changes/enlazado")).unwrap();
         let mut symlink_draft = valid_draft();
         symlink_draft.change_id = "enlazado".to_owned();
-        let error = write_draft(work, "enlazado", None, &symlink_draft).unwrap_err();
+        let error =
+            write_draft(work, "enlazado", None, &symlink_draft, &change_rules()).unwrap_err();
         assert!(error.to_string().contains("enlace simbólico"), "{error}");
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 
@@ -1096,7 +1327,7 @@ mod tests {
         let work2 = temp2.path();
         let outside2 = tempdir().unwrap();
         symlink(outside2.path(), work2.join("openspec")).unwrap();
-        let error = write_draft(work2, "nuevo", None, &draft).unwrap_err();
+        let error = write_draft(work2, "nuevo", None, &draft, &change_rules()).unwrap_err();
         assert!(error.to_string().contains("enlace simbólico"), "{error}");
         assert_eq!(fs::read_dir(outside2.path()).unwrap().count(), 0);
     }
@@ -1105,7 +1336,7 @@ mod tests {
     fn mark_task_marca_existente_y_anade_nueva() {
         let temp = tempdir().unwrap();
         let work = temp.path();
-        write_draft(work, "cambio", None, &valid_draft()).unwrap();
+        write_draft(work, "cambio", None, &valid_draft(), &change_rules()).unwrap();
         let tasks_path = work.join("openspec/changes/cambio/tasks.md");
 
         OpenSpec::mark_task(work, "cambio", 1, "Primera").unwrap();
@@ -1506,7 +1737,7 @@ mod tests {
         assert!(work.join("openspec/config.yaml").is_file());
 
         let valid = valid_draft();
-        write_draft(work, "cambio-valido", None, &valid).unwrap();
+        write_draft(work, "cambio-valido", None, &valid, &change_rules()).unwrap();
         let errors = openspec
             .validate(work, "cambio-valido", &cancel, None)
             .await
@@ -1522,7 +1753,7 @@ mod tests {
             "Esto no declara obligación ni escenarios.\n",
         )
         .to_owned();
-        write_draft(work, "cambio-malo", None, &invalid).unwrap();
+        write_draft(work, "cambio-malo", None, &invalid, &change_rules()).unwrap();
         let errors = openspec
             .validate(work, "cambio-malo", &cancel, None)
             .await
@@ -1543,6 +1774,7 @@ mod tests {
             "cambio-sin-specs",
             Some("cambio-malo"),
             &without_specs,
+            &change_rules(),
         )
         .unwrap();
         assert!(!work.join("openspec/changes/cambio-malo").exists());
@@ -1572,5 +1804,234 @@ mod tests {
                     .ends_with("-cambio-sin-specs")
             });
         assert!(archived);
+    }
+
+    fn bug_draft() -> DraftOutput {
+        let mut draft = valid_draft();
+        draft.diagnosis = Some(Diagnosis {
+            expected: "El total nunca es negativo".to_owned(),
+            observed: "El total queda en negativo".to_owned(),
+            cause: "Falta limitar en src/saludo.js".to_owned(),
+        });
+        draft.reproduction = Some(DraftReproduction {
+            checks: vec!["tests".to_owned()],
+            instructions: "Añade un test en tests/saludo.test.js.".to_owned(),
+            files: vec!["tests/saludo.test.js".to_owned()],
+        });
+        draft.no_reproduction_reason = None;
+        draft
+    }
+
+    fn bug_rules(stage: DraftStage, passing: &[&str]) -> DraftRules {
+        DraftRules {
+            kind: RunKind::Bug,
+            passing_checks: passing.iter().map(|name| (*name).to_owned()).collect(),
+            stage,
+        }
+    }
+
+    #[test]
+    fn check_draft_de_bug_valida_diagnostico_reproduccion_y_etapas() {
+        let rules = bug_rules(DraftStage::Fresh, &["tests", "lint"]);
+        assert!(check_draft(&bug_draft(), &rules).is_empty());
+
+        let mut missing = bug_draft();
+        missing.diagnosis = None;
+        let errors = check_draft(&missing, &rules).join("\n");
+        assert!(errors.contains("diagnóstico"), "{errors}");
+
+        let mut blank = bug_draft();
+        blank.diagnosis = Some(Diagnosis {
+            expected: " ".to_owned(),
+            observed: String::new(),
+            cause: "\n".to_owned(),
+        });
+        let errors = check_draft(&blank, &rules).join("\n");
+        for name in ["expected", "observed", "cause"] {
+            assert!(errors.contains(name), "falta {name}: {errors}");
+        }
+
+        let mut both = bug_draft();
+        both.no_reproduction_reason = Some("no hay test".to_owned());
+        let errors = check_draft(&both, &rules).join("\n");
+        assert!(errors.contains("reproduction"), "{errors}");
+
+        let mut neither = bug_draft();
+        neither.reproduction = None;
+        let errors = check_draft(&neither, &rules).join("\n");
+        assert!(errors.contains("noReproductionReason"), "{errors}");
+
+        let mut no_reproduction = bug_draft();
+        no_reproduction.reproduction = None;
+        no_reproduction.no_reproduction_reason = Some("defecto visual".to_owned());
+        assert!(check_draft(&no_reproduction, &rules).is_empty());
+
+        let mut bad_reproduction = bug_draft();
+        bad_reproduction.reproduction = Some(DraftReproduction {
+            checks: vec![
+                "tests".to_owned(),
+                "tests".to_owned(),
+                "lint".to_owned(),
+                "no-pasaba".to_owned(),
+            ],
+            instructions: "  ".to_owned(),
+            files: vec![],
+        });
+        let errors = check_draft(&bad_reproduction, &rules).join("\n");
+        assert!(errors.contains("instrucciones"), "{errors}");
+        assert!(errors.contains("repite"), "{errors}");
+        assert!(errors.contains("tests, lint"), "{errors}");
+        assert!(errors.contains("no-pasaba"), "{errors}");
+
+        let empty_checks = DraftRules {
+            kind: RunKind::Bug,
+            passing_checks: Vec::new(),
+            stage: DraftStage::Fresh,
+        };
+        let errors = check_draft(&bug_draft(), &empty_checks).join("\n");
+        assert!(errors.contains("ninguna"), "{errors}");
+
+        // Reproduced: reproduction y noReproductionReason deben ser null.
+        let reproduced = bug_rules(DraftStage::Reproduced, &["tests"]);
+        assert!(!check_draft(&bug_draft(), &reproduced).is_empty());
+        let mut reproduced_ok = bug_draft();
+        reproduced_ok.reproduction = None;
+        reproduced_ok.no_reproduction_reason = None;
+        assert!(check_draft(&reproduced_ok, &reproduced).is_empty());
+        reproduced_ok.no_reproduction_reason = Some("motivo".to_owned());
+        assert!(!check_draft(&reproduced_ok, &reproduced).is_empty());
+
+        // CodeDone: reproduction null y noReproductionReason no en blanco.
+        let code_done = bug_rules(DraftStage::CodeDone, &["tests"]);
+        let mut done = bug_draft();
+        done.reproduction = None;
+        done.no_reproduction_reason = None;
+        assert!(!check_draft(&done, &code_done).is_empty());
+        done.no_reproduction_reason = Some("  ".to_owned());
+        assert!(!check_draft(&done, &code_done).is_empty());
+        done.no_reproduction_reason = Some("defecto visual".to_owned());
+        assert!(check_draft(&done, &code_done).is_empty());
+        done.reproduction = bug_draft().reproduction;
+        assert!(!check_draft(&done, &code_done).is_empty());
+    }
+
+    #[test]
+    fn draft_schema_de_bug_anade_campos_obligatorios() {
+        let change = draft_schema(RunKind::Change);
+        assert!(change["properties"].get("diagnosis").is_none());
+        assert!(change["properties"].get("reproduction").is_none());
+        let bug = draft_schema(RunKind::Bug);
+        let required: Vec<&str> = bug["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        for key in [
+            "changeId",
+            "title",
+            "proposal",
+            "design",
+            "skipSpecs",
+            "specs",
+            "tasks",
+            "openQuestions",
+            "diagnosis",
+            "reproduction",
+            "noReproductionReason",
+        ] {
+            assert!(required.contains(&key), "falta {key}");
+            assert!(bug["properties"].get(key).is_some(), "falta {key}");
+        }
+        let diagnosis = &bug["properties"]["diagnosis"];
+        assert_eq!(diagnosis["additionalProperties"], false);
+        let diagnosis_required: Vec<&str> = diagnosis["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert_eq!(diagnosis_required, vec!["expected", "observed", "cause"]);
+        let reproduction = &bug["properties"]["reproduction"];
+        let types: Vec<&str> = reproduction["type"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert!(types.contains(&"object"));
+        assert!(types.contains(&"null"));
+        for key in ["checks", "instructions", "files"] {
+            assert!(reproduction["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == key));
+        }
+        let reason_types: Vec<&str> = bug["properties"]["noReproductionReason"]["type"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert!(reason_types.contains(&"string"));
+        assert!(reason_types.contains(&"null"));
+    }
+
+    #[test]
+    fn write_draft_de_bug_anade_diagnostico_y_tarea_de_reproduccion() {
+        let temp = tempdir().unwrap();
+        let work = temp.path();
+        let draft = bug_draft();
+        let rules = bug_rules(DraftStage::Fresh, &["tests"]);
+        write_draft(work, "corregir-total", None, &draft, &rules).unwrap();
+        let dir = work.join("openspec/changes/corregir-total");
+        let proposal = fs::read_to_string(dir.join("proposal.md")).unwrap();
+        assert!(proposal.starts_with(&draft.proposal), "{proposal}");
+        assert!(proposal.ends_with(
+            "## Diagnosis\n\n**Expected:** El total nunca es negativo\n\n**Observed:** El total queda en negativo\n\n**Cause:** Falta limitar en src/saludo.js\n"
+        ), "{proposal}");
+        let tasks = fs::read_to_string(dir.join("tasks.md")).unwrap();
+        assert!(
+            tasks.contains("- [ ] 1.1 Reproducir el bug con un test\n"),
+            "{tasks}"
+        );
+        assert!(tasks.contains("  Añade un test en tests/saludo.test.js.\n"));
+        assert!(tasks.contains("- [ ] 1.2 Primera\n"), "{tasks}");
+        assert!(tasks.contains("- [ ] 1.3 Segunda\n"), "{tasks}");
+
+        let temp2 = tempdir().unwrap();
+        let work2 = temp2.path();
+        let mut no_test = bug_draft();
+        no_test.reproduction = None;
+        no_test.no_reproduction_reason = Some("defecto visual".to_owned());
+        let rules2 = bug_rules(DraftStage::Fresh, &["tests"]);
+        write_draft(work2, "sin-test", None, &no_test, &rules2).unwrap();
+        let dir2 = work2.join("openspec/changes/sin-test");
+        let proposal2 = fs::read_to_string(dir2.join("proposal.md")).unwrap();
+        assert!(proposal2.ends_with("**No automated reproduction:** defecto visual\n"));
+        let tasks2 = fs::read_to_string(dir2.join("tasks.md")).unwrap();
+        assert!(!tasks2.contains("Reproducir el bug"), "{tasks2}");
+        assert!(tasks2.contains("- [ ] 1.1 Primera\n"), "{tasks2}");
+
+        let temp3 = tempdir().unwrap();
+        let work3 = temp3.path();
+        let mut reproduced = bug_draft();
+        reproduced.reproduction = None;
+        write_draft(
+            work3,
+            "ya-reproducido",
+            None,
+            &reproduced,
+            &bug_rules(DraftStage::Reproduced, &["tests"]),
+        )
+        .unwrap();
+        let dir3 = work3.join("openspec/changes/ya-reproducido");
+        let proposal3 = fs::read_to_string(dir3.join("proposal.md")).unwrap();
+        assert!(proposal3.contains("## Diagnosis"), "{proposal3}");
+        assert!(
+            !proposal3.contains("No automated reproduction"),
+            "{proposal3}"
+        );
     }
 }

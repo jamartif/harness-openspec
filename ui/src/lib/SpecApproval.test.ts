@@ -47,6 +47,7 @@ function makeView(options: {
   specReviews?: ApprovalView['run']['specReviews'];
   documents?: ApprovalView['documents'];
   tree?: string;
+  baseline?: ApprovalView['run']['baseline'];
 } = {}): ApprovalView {
   const id = options.id ?? 'r1';
   const run = makeRun({
@@ -54,6 +55,7 @@ function makeView(options: {
     phase: { name: 'awaitingSpec' },
     change: options.change === undefined ? makeChange() : options.change,
     specReviews: options.specReviews ?? [],
+    baseline: options.baseline ?? [],
   });
   return {
     run,
@@ -291,6 +293,167 @@ describe('SpecApproval', () => {
     expect(screen.getByLabelText('Comentario para pedir cambios')).toHaveValue(
       '',
     );
+  });
+
+  it('muestra el diagnóstico antes que las dudas', () => {
+    render(SpecApproval, {
+      view: makeView({
+        change: makeChange({
+          diagnosis: {
+            expected: 'El envío cuesta 5 €',
+            observed: 'El envío sale gratis',
+            cause: 'La condición de envío gratis está invertida en src/envio.ts.',
+          },
+          openQuestions: ['¿Afecta a todos los países?'],
+        }),
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    expect(screen.getByRole('heading', { name: 'Diagnóstico' })).toBeInTheDocument();
+    expect(screen.getByText('Se espera')).toBeInTheDocument();
+    expect(screen.getByText('El envío cuesta 5 €')).toBeInTheDocument();
+    expect(screen.getByText('Ocurre')).toBeInTheDocument();
+    expect(screen.getByText('El envío sale gratis')).toBeInTheDocument();
+    expect(screen.getByText('Causa')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'La condición de envío gratis está invertida en src/envio.ts.',
+      ),
+    ).toBeInTheDocument();
+
+    const diagnosis = screen.getByRole('heading', { name: 'Diagnóstico' }).closest('section')!;
+    const questions = screen.getByText('Dudas abiertas').closest('section')!;
+    expect(
+      diagnosis.compareDocumentPosition(questions) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('avisa junto al botón cuando no hay reproducción, con su motivo', () => {
+    render(SpecApproval, {
+      view: makeView({
+        change: makeChange({
+          noReproductionReason: 'Es un defecto visual sin comprobación automática.',
+        }),
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    const actions = document.querySelector('.approval-actions') as HTMLElement;
+    expect(
+      within(actions).getByText(
+        'No hay un test que demuestre el arreglo: Es un defecto visual sin comprobación automática.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('avisa de las comprobaciones que ya fallaban con su salida y abre la configuración', async () => {
+    const user = userEvent.setup();
+    const onOpenProjectSettings = vi.fn();
+    render(SpecApproval, {
+      view: makeView({
+        baseline: [
+          {
+            name: 'tests',
+            passed: true,
+            failedBefore: false,
+            outputTail: 'todo bien',
+            durationMs: 10,
+          },
+          {
+            name: 'lint',
+            passed: false,
+            failedBefore: false,
+            outputTail: 'sh: lint: command not found',
+            durationMs: 5,
+          },
+        ],
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+      onOpenProjectSettings,
+    });
+
+    const actions = document.querySelector('.approval-actions') as HTMLElement;
+    expect(
+      within(actions).getByText(
+        /Estas comprobaciones ya fallaban antes de empezar, así que no detectarán errores nuevos/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(actions).getByText(
+        /Si el comando está mal, corrígelo en la configuración, descarta esta ejecución y pídelo de nuevo\./,
+      ),
+    ).toBeInTheDocument();
+    expect(within(actions).getByText('lint')).toBeInTheDocument();
+    expect(within(actions).queryByText('tests')).not.toBeInTheDocument();
+    const output = within(actions).getByText('sh: lint: command not found');
+    expect(output.tagName).toBe('PRE');
+    expect(output.closest('details')).not.toBeNull();
+
+    await user.click(
+      within(actions).getByRole('button', {
+        name: 'Abrir configuración del proyecto',
+      }),
+    );
+    expect(onOpenProjectSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('pinta como texto el HTML del diagnóstico, del motivo y de las salidas que ya fallaban', () => {
+    const payload = '<img src=x onerror="window.__x=1">';
+    render(SpecApproval, {
+      view: makeView({
+        change: makeChange({
+          diagnosis: {
+            expected: `Esperado ${payload}`,
+            observed: `Observado ${payload}`,
+            cause: `Causa ${payload}`,
+          },
+          noReproductionReason: `Motivo ${payload}`,
+        }),
+        baseline: [
+          {
+            name: `check ${payload}`,
+            passed: false,
+            failedBefore: false,
+            outputTail: `salida ${payload}`,
+            durationMs: 1,
+          },
+        ],
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain(`Esperado ${payload}`);
+    expect(text).toContain(`Observado ${payload}`);
+    expect(text).toContain(`Causa ${payload}`);
+    expect(text).toContain(`Motivo ${payload}`);
+    expect(text).toContain(`check ${payload}`);
+    expect(text).toContain(`salida ${payload}`);
+    expect(document.querySelector('img')).toBeNull();
+  });
+
+  it('tolera una propuesta antigua sin diagnóstico ni motivo de no reproducción', () => {
+    render(SpecApproval, {
+      view: makeView({ change: makeChange() }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    expect(
+      screen.queryByRole('heading', { name: 'Diagnóstico' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/No hay un test que demuestre el arreglo/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Estas comprobaciones ya fallaban/),
+    ).not.toBeInTheDocument();
   });
 
   it('pinta como texto el HTML de título, dudas, documentos y hallazgos', () => {

@@ -136,9 +136,20 @@ textarea {
   font: inherit;
 }
 
-/* WebKit dibuja los desplegables más bajos que los campos de texto. */
+/* WebKit fija la altura del select nativo: se dibuja aquí para igualarlo a los demás campos. */
 select {
-  min-height: calc(1.5em + 0.9rem + 2px);
+  min-height: 2.5rem;
+  padding-right: 2rem;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    right 1.05rem center,
+    right 0.75rem center;
+  background-size: 0.3rem 0.3rem;
+  background-repeat: no-repeat;
 }
 
 input[readonly] {
