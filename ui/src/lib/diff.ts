@@ -571,4 +571,70 @@ export function diffFileStatsByPath(
   return stats;
 }
 
+export type LineDiffKind = 'same' | 'add' | 'del';
+
+export type LineDiffEntry = {
+  kind: LineDiffKind;
+  text: string;
+};
+
+function splitSpecLines(text: string): string[] {
+  if (text === '') return [];
+  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines;
+}
+
+/**
+ * Subsecuencia común más larga por líneas, sin dependencias.
+ * Las líneas en blanco se conservan en la salida, pero quien cuenta
+ * líneas quitadas o añadidas no debe contarlas.
+ */
+export function lineDiff(before: string, after: string): LineDiffEntry[] {
+  const beforeLines = splitSpecLines(before);
+  const afterLines = splitSpecLines(after);
+  const rows = beforeLines.length;
+  const columns = afterLines.length;
+  const lcs: number[][] = Array.from({ length: rows + 1 }, () =>
+    new Array<number>(columns + 1).fill(0),
+  );
+
+  for (let row = rows - 1; row >= 0; row -= 1) {
+    for (let column = columns - 1; column >= 0; column -= 1) {
+      lcs[row][column] =
+        beforeLines[row] === afterLines[column]
+          ? lcs[row + 1][column + 1] + 1
+          : Math.max(lcs[row + 1][column], lcs[row][column + 1]);
+    }
+  }
+
+  const result: LineDiffEntry[] = [];
+  let row = 0;
+  let column = 0;
+  while (row < rows && column < columns) {
+    if (beforeLines[row] === afterLines[column]) {
+      result.push({ kind: 'same', text: beforeLines[row] });
+      row += 1;
+      column += 1;
+    } else if (lcs[row + 1][column] >= lcs[row][column + 1]) {
+      result.push({ kind: 'del', text: beforeLines[row] });
+      row += 1;
+    } else {
+      result.push({ kind: 'add', text: afterLines[column] });
+      column += 1;
+    }
+  }
+  while (row < rows) {
+    result.push({ kind: 'del', text: beforeLines[row] });
+    row += 1;
+  }
+  while (column < columns) {
+    result.push({ kind: 'add', text: afterLines[column] });
+    column += 1;
+  }
+  return result;
+}
+
 export { isSpecPath };

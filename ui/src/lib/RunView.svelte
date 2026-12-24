@@ -1376,7 +1376,11 @@
     {#if awaitingSpec || awaitingResult}
       {#if approval}
         {#if awaitingSpec}
-          <SpecSummary run={approval.run} documents={approval.documents} />
+          <SpecSummary
+            run={approval.run}
+            documents={approval.documents}
+            specChanges={approval.specChanges}
+          />
         {:else}
           <ResultSummary view={approval} onOpenFile={openDiffAt} />
         {/if}

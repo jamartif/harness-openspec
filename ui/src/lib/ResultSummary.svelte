@@ -23,6 +23,7 @@
   import FileList from './FileList.svelte';
   import Markdown from './Markdown.svelte';
   import ReproductionEvidence from './ReproductionEvidence.svelte';
+  import SpecChanges from './SpecChanges.svelte';
   import { latestFindings } from './Reviews.svelte';
   import { diffFileStatsByPath, parseDiff } from './diff';
 
@@ -148,6 +149,8 @@
       <Markdown source={overview.what} />
     </section>
   {/if}
+
+  <SpecChanges specChanges={view.specChanges} />
 
   {#if adjustments.length > 0}
     <section class="summary-section">

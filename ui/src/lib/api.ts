@@ -415,11 +415,22 @@ export type Document = {
   content: string;
 };
 
+export type SpecChangeKind = 'modified' | 'removed';
+
+export type SpecChange = {
+  capability: string;
+  requirement: string;
+  kind: SpecChangeKind;
+  before: string;
+  after: string;
+};
+
 export type ApprovalView = {
   run: Run;
   tree: string;
   documents: Document[];
   patch: string | null;
+  specChanges?: SpecChange[];
 };
 
 export type RunSummary = {

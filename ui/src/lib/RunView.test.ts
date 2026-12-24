@@ -909,6 +909,76 @@ describe('RunView: aprobaciones', () => {
     expect(screen.getByText('+nuevo')).toBeInTheDocument();
   });
 
+  it('awaitingSpec muestra los cambios de especificaciones que vienen en la ApprovalView', async () => {
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({
+          id: 'r1',
+          phase: { name: 'awaitingSpec' },
+          change: makeChange(1),
+        }),
+        working: false,
+      }),
+    );
+    approvalViewMock.mockResolvedValueOnce(
+      makeSpecView({
+        run: { id: 'r1', phase: { name: 'awaitingSpec' } },
+        specChanges: [
+          {
+            capability: 'cesta',
+            requirement: 'Envío gratis',
+            kind: 'modified',
+            before: 'El envío es gratis desde 50 €.',
+            after: 'El envío es gratis desde 40 €.',
+          },
+        ],
+      }),
+    );
+
+    renderRun();
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Qué cambia en las especificaciones',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Envío gratis')).toBeInTheDocument();
+  });
+
+  it('awaitingResult muestra los cambios de especificaciones que vienen en la ApprovalView', async () => {
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({
+          id: 'r1',
+          phase: { name: 'awaitingResult' },
+          change: makeChange(1),
+        }),
+        working: false,
+      }),
+    );
+    approvalViewMock.mockResolvedValueOnce(
+      makeResultView({
+        run: { id: 'r1', phase: { name: 'awaitingResult' } },
+        specChanges: [
+          {
+            capability: 'cesta',
+            requirement: 'Envío gratis',
+            kind: 'removed',
+            before: 'El envío es gratis.',
+            after: '',
+          },
+        ],
+      }),
+    );
+
+    renderRun();
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Qué cambia en las especificaciones',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('se quita entero')).toBeInTheDocument();
+  });
+
   it('tras una decisión vuelve a consultar aunque la primera respuesta diga working false', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-24T10:00:00Z'));
