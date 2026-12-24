@@ -81,6 +81,55 @@ function makeView(options: {
 }
 
 describe('ResultSummary', () => {
+  it('un resultado con tareas no dice que el código queda igual', () => {
+    const view = makeView({
+      change: makeChange({
+        tasks: [
+          {
+            title: 'Cambiar el límite',
+            instructions: '',
+            files: [],
+            commit: 'abc',
+            lastFailure: null,
+          },
+        ],
+      }),
+    });
+    render(ResultSummary, { view });
+
+    expect(
+      screen.queryByText(/Solo cambian las especificaciones/),
+    ).not.toBeInTheDocument();
+  });
+
+  it('un resultado sin tareas dice que solo cambian las especificaciones', () => {
+    const view = makeView({
+      change: makeChange({ tasks: [] }),
+      result: makeResult({
+        files: [
+          {
+            path: 'openspec/changes/envio/specs/cesta/spec.md',
+            status: 'added',
+            oldPath: null,
+            onlyAdditions: true,
+            binary: false,
+          },
+        ],
+      }),
+      patch: null,
+    });
+    render(ResultSummary, { view });
+
+    expect(
+      screen.getByText(
+        'Solo cambian las especificaciones; el código queda igual.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Pasa la única comprobación.'),
+    ).toBeInTheDocument();
+  });
+
   it('resume comprobaciones y revisión, lo aprobado, ajustes posteriores y archivos con sus líneas', async () => {
     const user = userEvent.setup();
     const onOpenFile = vi.fn();

@@ -9,7 +9,8 @@
     type ProjectUsage,
     type Role,
   } from './api';
-  import { cost, duration, integer } from './format';
+  import { duration, integer } from './format';
+  import { costText, tokensText } from './usage';
 
   type Props = {
     project: Project;
@@ -56,27 +57,6 @@
   function cliName(choice: ModelChoice): string {
     return CLI_NAMES[choice.cli] ?? choice.cli;
   }
-
-  function unreported(count: number): string {
-    if (count === 0) return '';
-    const noun = count === 1 ? 'llamada' : 'llamadas';
-    return ` y ${integer(count)} ${noun} sin informar`;
-  }
-
-  function tokensText(
-    value: number,
-    total: number,
-    missing: number,
-    calls: number,
-  ): string {
-    if (total === 0 && missing === calls && missing > 0) return 'desconocido';
-    return `${integer(Math.round(value))}${unreported(missing)}`;
-  }
-
-  function costText(value: number | null, missing: number): string {
-    if (value === null) return 'desconocido';
-    return `${cost(value)}${unreported(missing)}`;
-  }
 </script>
 
 <section class="project-usage" aria-labelledby="usage-title">
@@ -119,7 +99,7 @@
       </div>
     {/if}
 
-    {#if report.runs === 0}
+    {#if report.models.length === 0}
       <p class="muted">Todavía no hay ejecuciones que medir.</p>
     {:else}
       {#if report.implementers.length > 0 || report.mixedRuns > 0}

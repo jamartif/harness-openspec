@@ -1,4 +1,27 @@
 import type { AttemptRecord, ModelChoice, Models, Run } from './api';
+import { cost, integer } from './format';
+
+function unreported(count: number): string {
+  if (count === 0) return '';
+  const noun = count === 1 ? 'llamada' : 'llamadas';
+  return ` y ${integer(count)} ${noun} sin informar`;
+}
+
+/** Los datos sin informar se cuentan aparte, nunca como cero. */
+export function tokensText(
+  value: number,
+  total: number,
+  missing: number,
+  calls: number,
+): string {
+  if (total === 0 && missing === calls && missing > 0) return 'desconocido';
+  return `${integer(Math.round(value))}${unreported(missing)}`;
+}
+
+export function costText(value: number | null, missing: number): string {
+  if (value === null) return 'desconocido';
+  return `${cost(value)}${unreported(missing)}`;
+}
 
 /** El refuerzo que de verdad puede actuar: distinto del que implementa. */
 export function effectiveEscalation(models: Models): ModelChoice | null {

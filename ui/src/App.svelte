@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import icon from './assets/icon.png';
   import AgentPanel from './lib/AgentPanel.svelte';
+  import ProjectDrift from './lib/ProjectDrift.svelte';
   import ProjectSettings from './lib/ProjectSettings.svelte';
   import ProjectUsage from './lib/ProjectUsage.svelte';
   import ProjectView from './lib/ProjectView.svelte';
@@ -23,6 +24,7 @@
     | { kind: 'settings'; projectId: string; detectOnOpen: boolean }
     | { kind: 'run'; projectId: string; runId: string }
     | { kind: 'usage'; projectId: string }
+    | { kind: 'drift'; projectId: string }
     | { kind: 'agents' };
 
   function readNarrow(): boolean {
@@ -59,6 +61,7 @@
       view.kind === 'project' ||
       view.kind === 'settings' ||
       view.kind === 'usage' ||
+      view.kind === 'drift' ||
       view.kind === 'run'
     ) {
       const id = view.projectId;
@@ -320,6 +323,7 @@
       (view.kind === 'project' ||
         view.kind === 'settings' ||
         view.kind === 'usage' ||
+        view.kind === 'drift' ||
         view.kind === 'run') &&
       view.projectId === id;
     if (referencesRemoved) {
@@ -335,6 +339,13 @@
   function handleBackToProject(projectId: string) {
     addError = null;
     view = { kind: 'project', projectId };
+  }
+
+  /** La petición ya está en los borradores: se abre el proyecto con el foco en ella. */
+  async function handlePreparedRequest(projectId: string) {
+    handleBackToProject(projectId);
+    await tick();
+    document.querySelector<HTMLTextAreaElement>('#request-text')?.focus();
   }
 
   function handleBackFromRun() {
@@ -377,7 +388,8 @@
     {runs}
     activeProjectId={view.kind === 'project' ||
     view.kind === 'settings' ||
-    view.kind === 'usage'
+    view.kind === 'usage' ||
+    view.kind === 'drift'
       ? view.projectId
       : null}
     activeRunId={view.kind === 'run' ? view.runId : null}
@@ -448,6 +460,12 @@
           project={currentProject}
           onBack={() => handleBackToProject(currentProject.id)}
         />
+      {:else if view.kind === 'drift' && currentProject}
+        <ProjectDrift
+          project={currentProject}
+          onBack={() => handleBackToProject(currentProject.id)}
+          onPrepared={() => void handlePreparedRequest(currentProject.id)}
+        />
       {:else if view.kind === 'run'}
         <RunView
           runId={view.runId}
@@ -474,6 +492,8 @@
             })}
           onOpenUsage={() =>
             (view = { kind: 'usage', projectId: currentProject.id })}
+          onOpenDrift={() =>
+            (view = { kind: 'drift', projectId: currentProject.id })}
         />
       {:else if projects.length === 0}
         <section class="screen welcome" aria-labelledby="welcome-title">
@@ -530,6 +550,7 @@
   .screen-host > :global(.project-view),
   .screen-host > :global(.project-settings),
   .screen-host > :global(.project-usage),
+  .screen-host > :global(.project-drift),
   .screen-host > :global(.run-view) {
     flex: 1 1 auto;
     min-height: 0;

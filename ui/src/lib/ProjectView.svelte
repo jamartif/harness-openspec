@@ -34,6 +34,7 @@
     onRunStarted?: (runId: string) => void;
     onOpenSettings: () => void;
     onOpenUsage?: () => void;
+    onOpenDrift?: () => void;
   };
 
   let {
@@ -46,6 +47,7 @@
     onRunStarted,
     onOpenSettings,
     onOpenUsage,
+    onOpenDrift,
   }: Props = $props();
 
   const initialProject = untrack(() => project);
@@ -194,6 +196,9 @@
       </p>
     </div>
     <div class="head-actions">
+      <button type="button" onclick={() => onOpenDrift?.()}>
+        Especificaciones
+      </button>
       <button type="button" onclick={() => onOpenUsage?.()}>Uso</button>
       <button type="button" onclick={onOpenSettings}>Configuración</button>
     </div>
@@ -387,6 +392,7 @@
 
   .project-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: 12px;
     min-width: 0;
@@ -394,7 +400,7 @@
   }
 
   .project-heading {
-    flex: 1;
+    flex: 1 1 220px;
     min-width: 0;
   }
 
@@ -430,8 +436,10 @@
 
   .head-actions {
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     justify-content: flex-end;
     gap: 8px;
   }
@@ -683,8 +691,12 @@
       padding: 16px 14px 20px;
     }
 
-    .project-head {
-      flex-wrap: wrap;
+    .project-heading {
+      flex-basis: 100%;
+    }
+
+    .head-actions {
+      justify-content: flex-start;
     }
 
     .cmd-hint {

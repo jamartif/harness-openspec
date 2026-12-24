@@ -360,6 +360,48 @@ export type ProjectUsage = {
   warnings: string[];
 };
 
+export type DifferenceKind = 'missing' | 'deviation';
+
+export type DriftPriority = 'high' | 'medium' | 'low';
+
+export type DriftAction = 'code' | 'spec';
+
+export type DriftEvidence = { path: string; quote: string };
+
+export type Difference = {
+  requirement: string;
+  kind: DifferenceKind;
+  priority: DriftPriority;
+  summary: string;
+  evidence: DriftEvidence[];
+  action: DriftAction;
+};
+
+export type CapabilityDrift = {
+  name: string;
+  requirements: number;
+  error: string | null;
+  differences: Difference[];
+};
+
+export type DriftReport = {
+  createdAt: string;
+  branch: string;
+  commit: string;
+  choice: ModelChoice;
+  capabilities: CapabilityDrift[];
+  calls: CallRecord[];
+};
+
+export type DriftState = {
+  working: boolean;
+  done: number;
+  total: number;
+  report: DriftReport | null;
+  stale: boolean;
+  lastError: string | null;
+};
+
 export type EventKind = 'info' | 'warning' | 'error';
 
 export type RunEvent = {
@@ -547,6 +589,18 @@ export async function removeProject(id: string): Promise<void> {
 
 export async function projectUsage(id: string): Promise<ProjectUsage> {
   return call<ProjectUsage>('project_usage', { id });
+}
+
+export async function startDrift(id: string): Promise<void> {
+  return call<void>('start_drift', { id });
+}
+
+export async function cancelDrift(id: string): Promise<void> {
+  return call<void>('cancel_drift', { id });
+}
+
+export async function driftState(id: string): Promise<DriftState> {
+  return call<DriftState>('drift_state', { id });
 }
 
 export async function listRuns(): Promise<RunList> {

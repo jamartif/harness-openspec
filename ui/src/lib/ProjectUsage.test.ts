@@ -131,6 +131,21 @@ describe('ProjectUsage', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
+  it('con llamadas pero sin ejecuciones muestra los modelos sin contar ejecuciones', async () => {
+    projectUsageMock.mockResolvedValue(
+      usage({ runs: 0, models: [model({ role: 'reviewer' })] }),
+    );
+    render(ProjectUsage, { project });
+
+    expect(
+      await screen.findByRole('table', { name: 'Todos los modelos' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Todavía no hay ejecuciones que medir.'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/^\d+ ejecuci/)).not.toBeInTheDocument();
+  });
+
   it('muestra el error y permite reintentar', async () => {
     const user = userEvent.setup();
     projectUsageMock.mockRejectedValueOnce({
