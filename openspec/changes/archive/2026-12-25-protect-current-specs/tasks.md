@@ -7,4 +7,4 @@ Dependencias: 1.1 y 1.2 pueden ir a la vez; 2.1, al final.
 
 ## 2. Cierre
 
-- [ ] 2.1 (Orquestador) Repetir en la ventana la corrección que perdió reglas; actualizar `docs/PLAN.md`
+- [x] 2.1 (Orquestador) Repetir en la ventana la corrección que perdió reglas; actualizar `docs/PLAN.md`

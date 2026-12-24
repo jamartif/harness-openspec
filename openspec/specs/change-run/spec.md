@@ -151,11 +151,15 @@ The system SHALL usar para cada función la CLI y el modelo configurados. SHALL 
 - **AND** no recurre al modelo de refuerzo
 
 ### Requirement: Registro de uso
-The system SHALL guardar, para cada llamada a un agente, la función, la CLI, el modelo, la duración y los tokens o el coste que informe la CLI.
+The system SHALL guardar, para cada llamada a un agente, la función, la CLI, el modelo, la duración y los tokens o el coste que informe la CLI con una respuesta válida.
 
 #### Scenario: Coste no informado
 - **WHEN** la CLI no informa de un coste
 - **THEN** el coste queda como desconocido, no como cero
+
+#### Scenario: Llamada fallida
+- **WHEN** una llamada termina en error o con una respuesta que no se puede usar
+- **THEN** se guarda como no terminada, con sus tokens y su coste desconocidos
 
 ### Requirement: Limpieza tras la entrega
 The system SHALL borrar la copia de trabajo y las carpetas de revisión de una ejecución entregada, y conservar su registro. Un fallo al borrarlas SHALL NOT convertir la entrega en fallida.
@@ -206,7 +210,7 @@ The system SHALL añadir primero un test que reproduzca el bug y SHALL NOT empez
 - **AND** el motivo queda en la propuesta
 
 ### Requirement: Test de reproducción protegido
-The system SHALL rechazar un arreglo que cambie los archivos de test de la reproducción, salvo que el usuario haya pedido cambios después de ver el resultado.
+The system SHALL rechazar un arreglo que cambie los archivos de test de la reproducción, salvo que el usuario haya pedido cambios en el resultado o aprobado una propuesta corregida después de la reproducción.
 
 #### Scenario: El arreglo cambia el test
 - **WHEN** el agente que arregla el bug edita o borra un archivo de test de la reproducción
@@ -252,11 +256,11 @@ The system SHALL pedir al redactor, junto a cada propuesta, un resumen en lengua
 - **THEN** se lee sin error
 
 ### Requirement: Modelo que respondió
-The system SHALL registrar qué modelo respondió cuando lo elige la CLI, y mostrarlo junto al uso.
+The system SHALL registrar qué modelo respondió cuando lo elige la CLI, y mostrarlo junto al uso en el resumen de la entrega.
 
 #### Scenario: Copilot elige el modelo
 - **WHEN** una función usa Copilot con el modelo `auto`
-- **THEN** en el uso se ve `auto` y el modelo que respondió
+- **THEN** en ese resumen se ve `auto` y el modelo que respondió
 
 ### Requirement: Propuesta apoyada en documentos
 The system SHALL buscar en los documentos del proyecto antes de redactar y mostrar con la propuesta qué fragmentos la sostienen, y MUST rechazar una cita que no corresponda a un fragmento entregado.
@@ -278,7 +282,7 @@ The system SHALL buscar en los documentos del proyecto antes de redactar y mostr
 - **THEN** se avisa, se busca con el texto de la petición y la ejecución continúa
 
 ### Requirement: Contradicciones a la vista
-The system SHALL mostrar antes de aprobar las contradicciones que el redactor encuentre entre los documentos, las especificaciones y el código.
+The system SHALL mostrar antes de aprobar, si el proyecto tiene documentos, las contradicciones que el redactor encuentre entre los documentos, las especificaciones y el código.
 
 #### Scenario: Documento y código no coinciden
 - **WHEN** un documento fija un valor distinto del que usa el código
@@ -343,3 +347,14 @@ The system SHALL admitir un cambio que solo corrige especificaciones, sin tareas
 #### Scenario: Propuesta sin tareas ni especificaciones
 - **WHEN** la propuesta no tiene tareas y no cambia ninguna especificación
 - **THEN** no es válida y se pide una corrección
+
+### Requirement: Reglas vigentes a salvo
+The system SHALL entregar la especificación vigente de cada capacidad que toca el cambio a los revisores que contrastan la propuesta con el código, y SHALL pedirles que señalen como bloqueante cualquier regla que desaparezca sin que la propuesta lo diga.
+
+#### Scenario: El redactor resume un requisito
+- **WHEN** la propuesta modifica un requisito y omite una regla vigente sin decirlo
+- **THEN** el revisor de diseño dispone del texto vigente para comprobarlo
+
+#### Scenario: Capacidad nueva
+- **WHEN** el cambio crea una capacidad que no existía
+- **THEN** se revisa como hasta ahora

@@ -15,7 +15,7 @@ The system SHALL mostrar, para cada proyecto, las llamadas, los tokens, el coste
 
 #### Scenario: Datos sin informar
 - **WHEN** alguna llamada no informó de su coste o de sus tokens
-- **THEN** se dice cuántas son
+- **THEN** se dice cuántas son, o «desconocido» si no informó ninguna
 - **AND** no se cuentan como cero
 
 #### Scenario: Sin ejecuciones
@@ -42,5 +42,5 @@ The system SHALL mostrar, por cada modelo que implementa, las tareas hechas, las
 - **THEN** no entra en esta comparación
 
 #### Scenario: Cambio de modelo a medias
-- **WHEN** en una ejecución cambió el modelo que implementa
+- **WHEN** en una ejecución cambió el modelo que implementa, aunque el primero no llegara a responder
 - **THEN** no entra en esta comparación y se dice cuántas hay así

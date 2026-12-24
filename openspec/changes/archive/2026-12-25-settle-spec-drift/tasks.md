@@ -5,4 +5,4 @@
 
 ## 2. Cierre
 
-- [ ] 2.1 (Orquestador) Evaluación de búsqueda con los documentos de Ariadna y contraste de los textos con el código
+- [x] 2.1 (Orquestador) Evaluación de búsqueda con los documentos de Ariadna y contraste de los textos con el código

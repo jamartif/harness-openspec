@@ -7,7 +7,7 @@ Apoyar las propuestas en los documentos del proyecto con citas que se pueden com
 ## Requirements
 
 ### Requirement: Leer sin modificar
-The system SHALL leer los documentos Markdown, de texto, PDF y DOCX de las carpetas del proyecto sin modificarlos, y MUST omitir las rutas excluidas.
+The system SHALL leer los documentos Markdown, de texto, PDF y DOCX de las carpetas del proyecto sin modificarlos, y MUST omitir las rutas excluidas. También omite los archivos y carpetas ocultos, los enlaces simbólicos y las carpetas `node_modules` y `target`.
 
 #### Scenario: Carpeta con varios formatos
 - **WHEN** la carpeta contiene un Markdown, un PDF con texto y un DOCX
@@ -22,7 +22,7 @@ The system SHALL leer los documentos Markdown, de texto, PDF y DOCX de las carpe
 - **THEN** se avisa al usuario
 
 ### Requirement: Señalar lo que no se lee
-The system SHALL indicar cada documento admitido que no ha podido leer y el motivo.
+The system SHALL indicar cada documento admitido que no ha podido leer y el motivo. Al llegar a 2000 documentos SHALL dejar de leer y avisar de la carpeta en la que se detuvo.
 
 #### Scenario: PDF escaneado
 - **WHEN** un PDF no contiene texto
