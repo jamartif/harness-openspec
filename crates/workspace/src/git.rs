@@ -267,7 +267,16 @@ fn copy_env() -> Vec<(OsString, OsString)> {
 fn source_env() -> Vec<(OsString, OsString)> {
     let mut env: Vec<(OsString, OsString)> = base_env()
         .into_iter()
-        .filter(|(key, _)| key.as_bytes() != b"GIT_TERMINAL_PROMPT")
+        .filter(|(key, _)| {
+            let bytes = key.as_bytes();
+            if !bytes.starts_with(b"GIT_") {
+                return true;
+            }
+            matches!(
+                bytes,
+                b"GIT_CONFIG_GLOBAL" | b"GIT_CONFIG_SYSTEM" | b"GIT_CONFIG_NOSYSTEM"
+            )
+        })
         .collect();
     env.push((OsString::from("PATH"), search_path()));
     env.push((OsString::from("GIT_TERMINAL_PROMPT"), OsString::from("0")));

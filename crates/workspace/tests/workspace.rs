@@ -713,7 +713,10 @@ async fn sanitize_edits_deshace_rutas_protegidas_y_enlaces() {
     );
     assert!(!work.join("openspec/nuevo.md").exists());
     assert!(!work.join("openspec/carpeta/nuevo.md").exists());
-    assert!(!work.join("openspec/ignorado.md").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("openspec/ignorado.md")).unwrap(),
+        "ignorado\n"
+    );
     assert_eq!(
         fs::read_to_string(work.join("opencode.json")).unwrap(),
         "config\n"
@@ -773,7 +776,6 @@ async fn sanitize_edits_deshace_rutas_protegidas_y_enlaces() {
         "openspec/tasks.md",
         "openspec/nuevo.md",
         "openspec/carpeta/nuevo.md",
-        "openspec/ignorado.md",
         "opencode.json",
         ".opencode/plugin.js",
         ".opencode/nuevo.js",
@@ -1135,4 +1137,425 @@ async fn default_identity_child() {
         log.trim(),
         "Harness OpenSpec <harness@localhost>|Harness OpenSpec <harness@localhost>"
     );
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[tokio::test]
+async fn create_no_borra_raiz_con_archivo_ajeno() {
+    let tmp = tempdir().unwrap();
+    let repo = base_repo(tmp.path());
+    let before = snapshot_repo(&repo);
+    let root = tmp.path().join("raiz-ajena");
+    write_file(&root, "git/resto.txt", "viejo\n");
+    write_file(&root, "work/tambien.txt", "tambien\n");
+    write_file(&root, "ajeno.txt", "no tocar\n");
+
+    let err = Workspace::create(&root, &repo, "main", "harness/1")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::Io(_)));
+    assert_eq!(
+        fs::read_to_string(root.join("ajeno.txt")).unwrap(),
+        "no tocar\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("git/resto.txt")).unwrap(),
+        "viejo\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("work/tambien.txt")).unwrap(),
+        "tambien\n"
+    );
+    assert_eq!(snapshot_repo(&repo), before);
+}
+
+#[tokio::test]
+async fn sanitize_conserva_ignorados_y_resuelve_enlaces_y_anidados() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, ".gitignore", "ui/node_modules/\nignorado/\n");
+    write_file(&repo, "dir/archivo.txt", "original\n");
+    write_file(&repo, "src/app.txt", "app\n");
+    commit_all(&repo, "inicial");
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+    let outside = tmp.path().join("outside");
+    write_file(&outside, "archivo.txt", "afuera\n");
+    write_file(&outside, "app.txt", "afuera-app\n");
+
+    fs::create_dir_all(work.join("ui/node_modules/.bin")).unwrap();
+    write_file(&work, "ui/node_modules/vitest/v.mjs", "export {};\n");
+    symlink("../vitest/v.mjs", work.join("ui/node_modules/.bin/vitest")).unwrap();
+    write_file(&work, "ignorado/opencode.json", "config ignorada\n");
+    symlink(outside.join("app.txt"), work.join("src/enlace-nuevo")).unwrap();
+
+    fs::remove_dir_all(work.join("dir")).unwrap();
+    symlink(&outside, work.join("dir")).unwrap();
+
+    let nested_protected = work.join("openspec/anidado");
+    init_repo(&nested_protected, "main");
+    write_file(&nested_protected, "dentro.txt", "dentro\n");
+    let nested_free = work.join("libre/anidado");
+    init_repo(&nested_free, "main");
+    write_file(&nested_free, "dentro.txt", "libre\n");
+
+    let warnings = ws.sanitize_edits().await.unwrap();
+
+    assert_eq!(
+        fs::read_link(work.join("ui/node_modules/.bin/vitest")).unwrap(),
+        PathBuf::from("../vitest/v.mjs")
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("ignorado/opencode.json")).unwrap(),
+        "config ignorada\n"
+    );
+    assert!(fs::symlink_metadata(work.join("src/enlace-nuevo")).is_err());
+
+    let dir_meta = fs::symlink_metadata(work.join("dir")).unwrap();
+    assert!(dir_meta.file_type().is_dir());
+    assert_eq!(
+        fs::read_to_string(work.join("dir/archivo.txt")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("archivo.txt")).unwrap(),
+        "afuera\n"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("app.txt")).unwrap(),
+        "afuera-app\n"
+    );
+
+    assert!(!work.join("openspec/anidado").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("libre/anidado/dentro.txt")).unwrap(),
+        "libre\n"
+    );
+
+    let warning_paths: Vec<&str> = warnings
+        .iter()
+        .map(|warning| {
+            warning
+                .split_once(": ")
+                .map_or(warning.as_str(), |(_, path)| path)
+        })
+        .collect();
+    assert!(warning_paths.contains(&"src/enlace-nuevo"));
+    assert!(warning_paths.contains(&"openspec/anidado"));
+    assert!(warning_paths.contains(&"dir"));
+}
+
+#[tokio::test]
+async fn nombres_protegidos_sin_distinguir_mayusculas() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "OpenSpec/cambio.md", "original\n");
+    write_file(&repo, ".ENV", "SECRETO=1\n");
+    write_file(&repo, "OpenCode.json", "config\n");
+    write_file(&repo, ".OpenCode/plugin.js", "plugin\n");
+    write_file(&repo, "sub/.Mcp.json", "mcp\n");
+    commit_all(&repo, "inicial");
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+    write_file(&work, "NODE_MODULES/OpenCode.json", "exento\n");
+    write_file(&work, "NODE_MODULES/.ENV", "nm\n");
+
+    ws.shield().unwrap();
+    for gone in [
+        ".ENV",
+        "OpenCode.json",
+        ".OpenCode",
+        "sub/.Mcp.json",
+        "NODE_MODULES/.ENV",
+    ] {
+        assert!(
+            fs::symlink_metadata(work.join(gone)).is_err(),
+            "{gone} debería estar apartado"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(work.join("NODE_MODULES/OpenCode.json")).unwrap(),
+        "exento\n"
+    );
+    ws.unshield().unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join(".ENV")).unwrap(),
+        "SECRETO=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("OpenCode.json")).unwrap(),
+        "config\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".OpenCode/plugin.js")).unwrap(),
+        "plugin\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("sub/.Mcp.json")).unwrap(),
+        "mcp\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("NODE_MODULES/.ENV")).unwrap(),
+        "nm\n"
+    );
+
+    write_file(&work, "OpenSpec/cambio.md", "cambiada\n");
+    write_file(&work, "OpenSpec/nuevo.md", "nuevo\n");
+    write_file(&work, "OpenCode.json", "hostil\n");
+    write_file(&work, "sub/.OpenCode/x.js", "hostil\n");
+    let warnings = ws.sanitize_edits().await.unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join("OpenSpec/cambio.md")).unwrap(),
+        "original\n"
+    );
+    assert!(!work.join("OpenSpec/nuevo.md").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("OpenCode.json")).unwrap(),
+        "config\n"
+    );
+    assert!(!work.join("sub/.OpenCode/x.js").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("NODE_MODULES/OpenCode.json")).unwrap(),
+        "exento\n"
+    );
+    let warning_paths: Vec<&str> = warnings
+        .iter()
+        .map(|warning| {
+            warning
+                .split_once(": ")
+                .map_or(warning.as_str(), |(_, path)| path)
+        })
+        .collect();
+    for expected in [
+        "OpenSpec/cambio.md",
+        "OpenSpec/nuevo.md",
+        "OpenCode.json",
+        "sub/.OpenCode/x.js",
+    ] {
+        assert!(
+            warning_paths.contains(&expected),
+            "falta aviso para {expected}: {warnings:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn origen_no_hereda_git_env_hostil() {
+    let tmp = tempdir().unwrap();
+    let hostile = tmp.path().join("hostil");
+    init_repo(&hostile, "main");
+    write_file(&hostile, "a.txt", "hostil\n");
+    commit_all(&hostile, "hostil");
+    write_file(&hostile, "sucio-hostil.txt", "sucio\n");
+
+    let exe = std::env::current_exe().unwrap();
+    let output = Command::new(exe)
+        .arg("git_env_hostil_child")
+        .arg("--exact")
+        .arg("--nocapture")
+        .env("HARNESS_WORKSPACE_CHILD", "git-env")
+        .env("HOME", tmp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_DIR", hostile.join(".git"))
+        .env("GIT_WORK_TREE", &hostile)
+        .env("GIT_INDEX_FILE", hostile.join(".git/index"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "el hijo falló:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn git_env_hostil_child() {
+    if std::env::var("HARNESS_WORKSPACE_CHILD").ok().as_deref() != Some("git-env") {
+        return;
+    }
+    let hostile_path =
+        PathBuf::from(std::env::var_os("GIT_WORK_TREE").expect("GIT_WORK_TREE hostil"));
+    let hostile_before = snapshot_repo(&hostile_path);
+
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "a.txt", "origen\n");
+    commit_all(&repo, "origen");
+    let before = snapshot_repo(&repo);
+
+    let (ws, info) = Workspace::create(tmp.path().join("workspace"), &repo, "main", "harness/1")
+        .await
+        .expect("crear copia");
+    let create_ok = info.base_commit == before.head && !info.dirty;
+
+    write_file(&ws.work(), "a.txt", "cambio\n");
+    let committed = ws.commit("cambio").await.unwrap();
+    let deliver_result = ws.deliver(&repo, "harness/1").await;
+
+    let branch = run_git(&repo, &["rev-parse", "--verify", "refs/heads/harness/1"]);
+    let source_branch_ok =
+        branch.status.success() && String::from_utf8_lossy(&branch.stdout).trim() == committed;
+    let after = snapshot_repo(&repo);
+    let source_ok = after.head == before.head
+        && after.branch == before.branch
+        && after.config == before.config
+        && after.index == before.index
+        && after.status == before.status
+        && after.files == before.files;
+    let hostile_after = snapshot_repo(&hostile_path);
+
+    assert!(create_ok, "create leyó el repositorio hostil: {info:?}");
+    assert!(deliver_result.is_ok(), "deliver falló: {deliver_result:?}");
+    assert!(
+        source_branch_ok,
+        "la rama no se creó en el origen: {}",
+        String::from_utf8_lossy(&branch.stderr)
+    );
+    assert!(source_ok, "el origen cambió más de lo esperado");
+    assert_eq!(
+        hostile_after, hostile_before,
+        "deliver tocó el repositorio hostil"
+    );
+}
+
+#[tokio::test]
+async fn entrega_fetch_respeta_configuracion_del_origen() {
+    let tmp = tempdir().unwrap();
+    let real_git = git_bin();
+    let log = tmp.path().join("git-args.log");
+    let wrapper_dir = tmp.path().join("bin");
+    fs::create_dir_all(&wrapper_dir).unwrap();
+    let wrapper = wrapper_dir.join("git");
+    let script = format!(
+        "#!/bin/sh\n{{\n  printf '@@@\\n'\n  for arg in \"$@\"; do\n    printf '%s\\n' \"$arg\"\n  done\n}} >> {}\nexec {} \"$@\"\n",
+        shell_quote(&log.to_string_lossy()),
+        shell_quote(&real_git.to_string_lossy())
+    );
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path_dirs = vec![wrapper_dir];
+    if let Some(existing) = std::env::var_os("PATH") {
+        path_dirs.extend(std::env::split_paths(&existing));
+    }
+    let path = std::env::join_paths(path_dirs).unwrap();
+
+    let exe = std::env::current_exe().unwrap();
+    let output = Command::new(exe)
+        .arg("fetch_config_child")
+        .arg("--exact")
+        .arg("--nocapture")
+        .env("HARNESS_WORKSPACE_CHILD", "fetch-config")
+        .env("HARNESS_GIT_LOG", &log)
+        .env("HOME", tmp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "el hijo falló:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn fetch_config_child() {
+    if std::env::var("HARNESS_WORKSPACE_CHILD").ok().as_deref() != Some("fetch-config") {
+        return;
+    }
+    let log_path = PathBuf::from(std::env::var_os("HARNESS_GIT_LOG").expect("HARNESS_GIT_LOG"));
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "a.txt", "uno\n");
+    commit_all(&repo, "inicial");
+    let initial = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    git_ok(&repo, &["branch", "otra", initial.as_str()]);
+    git_ok(
+        &repo,
+        &[
+            "update-ref",
+            "refs/remotes/origin/antigua",
+            initial.as_str(),
+        ],
+    );
+    git_ok(&repo, &["config", "fetch.prune", "true"]);
+    git_ok(&repo, &["config", "fetch.recurseSubmodules", "true"]);
+    let before_refs = git_ok(
+        &repo,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    );
+    let before = snapshot_repo(&repo);
+
+    let (ws, _) = Workspace::create(tmp.path().join("workspace"), &repo, "main", "harness/1")
+        .await
+        .unwrap();
+    write_file(&ws.work(), "a.txt", "cambio\n");
+    let committed = ws.commit("cambio").await.unwrap();
+    ws.deliver(&repo, "harness/1").await.unwrap();
+
+    let after_refs = git_ok(
+        &repo,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    );
+    let expected_new = format!("refs/heads/harness/1 {committed}");
+    let mut after_lines: Vec<&str> = after_refs.lines().collect();
+    assert!(
+        after_lines.contains(&expected_new.as_str()),
+        "falta la rama nueva: {after_refs}"
+    );
+    after_lines.retain(|line| *line != expected_new);
+    let mut before_lines: Vec<&str> = before_refs.lines().collect();
+    before_lines.sort();
+    after_lines.sort();
+    assert_eq!(
+        after_lines, before_lines,
+        "las demás ramas deben seguir intactas"
+    );
+    let after = snapshot_repo(&repo);
+    assert_eq!(after.head, before.head);
+    assert_eq!(after.branch, before.branch);
+    assert_eq!(after.config, before.config);
+    assert_eq!(after.index, before.index);
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.files, before.files);
+
+    let log = fs::read_to_string(&log_path).unwrap();
+    let invocations: Vec<Vec<&str>> = log
+        .split("@@@\n")
+        .filter(|block| !block.trim().is_empty())
+        .map(|block| block.lines().collect())
+        .collect();
+    let fetch = invocations
+        .iter()
+        .find(|args| args.contains(&"fetch"))
+        .unwrap_or_else(|| panic!("no se registró git fetch: {log}"));
+    for required in [
+        "--no-prune",
+        "--no-recurse-submodules",
+        "--no-auto-maintenance",
+    ] {
+        assert!(
+            fetch.contains(&required),
+            "falta {required} en fetch: {fetch:?}"
+        );
+    }
+    for config in ["gc.auto=0", "maintenance.auto=false"] {
+        assert!(
+            fetch.windows(2).any(|pair| pair == ["-c", config]),
+            "falta -c {config} en fetch: {fetch:?}"
+        );
+    }
 }

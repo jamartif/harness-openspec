@@ -30,18 +30,24 @@ enum Pending {
     Moved { path: PathBuf },
 }
 
+fn starts_with_ignore_ascii_case(bytes: &[u8], prefix: &[u8]) -> bool {
+    bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
 pub(crate) fn is_env_name(name: &OsStr) -> bool {
     let bytes = name.as_bytes();
-    bytes == b".env" || bytes.starts_with(b".env.")
+    bytes.eq_ignore_ascii_case(b".env") || starts_with_ignore_ascii_case(bytes, b".env.")
 }
 
 pub(crate) fn is_config_name(name: &OsStr) -> bool {
     let bytes = name.as_bytes();
-    matches!(bytes, b"opencode.json" | b"opencode.jsonc" | b".mcp.json")
+    bytes.eq_ignore_ascii_case(b"opencode.json")
+        || bytes.eq_ignore_ascii_case(b"opencode.jsonc")
+        || bytes.eq_ignore_ascii_case(b".mcp.json")
 }
 
 pub(crate) fn is_config_entry_name(name: &OsStr) -> bool {
-    is_config_name(name) || name.as_bytes() == b".opencode"
+    is_config_name(name) || name.as_bytes().eq_ignore_ascii_case(b".opencode")
 }
 
 fn split_components(bytes: &[u8]) -> Vec<&[u8]> {
@@ -54,29 +60,42 @@ fn split_components(bytes: &[u8]) -> Vec<&[u8]> {
 fn is_env_path_bytes(bytes: &[u8]) -> bool {
     let parts = split_components(bytes);
     match parts.last() {
-        Some(last) => *last == b".env" || last.starts_with(b".env."),
+        Some(last) => {
+            last.eq_ignore_ascii_case(b".env") || starts_with_ignore_ascii_case(last, b".env.")
+        }
         None => false,
     }
 }
 
 fn is_config_path_bytes(bytes: &[u8]) -> bool {
     let parts = split_components(bytes);
-    if parts.iter().any(|part| *part == b"node_modules") {
+    if parts
+        .iter()
+        .any(|part| part.eq_ignore_ascii_case(b"node_modules"))
+    {
         return false;
     }
-    if parts.iter().any(|part| *part == b".opencode") {
+    if parts
+        .iter()
+        .any(|part| part.eq_ignore_ascii_case(b".opencode"))
+    {
         return true;
     }
     matches!(
         parts.last(),
         Some(last)
-            if *last == b"opencode.json" || *last == b"opencode.jsonc" || *last == b".mcp.json"
+            if last.eq_ignore_ascii_case(b"opencode.json")
+                || last.eq_ignore_ascii_case(b"opencode.jsonc")
+                || last.eq_ignore_ascii_case(b".mcp.json")
     )
 }
 
 pub(crate) fn is_sanitize_protected_path(bytes: &[u8]) -> bool {
     let parts = split_components(bytes);
-    if parts.first() == Some(&b"openspec".as_slice()) {
+    if parts
+        .first()
+        .is_some_and(|first| first.eq_ignore_ascii_case(b"openspec"))
+    {
         return true;
     }
     is_config_path_bytes(bytes)
@@ -207,7 +226,7 @@ fn walk_collect(
         } else {
             rel.join(&name)
         };
-        if rel.as_os_str().is_empty() && name.as_bytes() == b".git" {
+        if rel.as_os_str().is_empty() && name.as_bytes().eq_ignore_ascii_case(b".git") {
             continue;
         }
         let file_type = entry.file_type()?;
@@ -225,11 +244,12 @@ fn walk_collect(
             continue;
         }
         if file_type.is_dir() {
-            if !in_node_modules && name.as_bytes() == b".opencode" {
+            if !in_node_modules && name.as_bytes().eq_ignore_ascii_case(b".opencode") {
                 out.push(Pending::Moved { path: rel_path });
                 continue;
             }
-            let child_in_node_modules = in_node_modules || name.as_bytes() == b"node_modules";
+            let child_in_node_modules =
+                in_node_modules || name.as_bytes().eq_ignore_ascii_case(b"node_modules");
             walk_collect(work, &entry.path(), &rel_path, child_in_node_modules, out)?;
             continue;
         }

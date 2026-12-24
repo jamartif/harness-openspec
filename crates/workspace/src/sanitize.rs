@@ -4,14 +4,12 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::git::{
     bytes_to_path, bytes_to_string_trim_slash, parse_nul_paths, GitContext, TreeEntry,
 };
-use crate::shield::{
-    ensure_parent_dirs, is_config_entry_name, is_sanitize_protected_path, remove_path_no_follow,
-};
+use crate::shield::{ensure_parent_dirs, is_sanitize_protected_path, remove_path_no_follow};
 use crate::workspace::WorkspaceError;
 
 fn add_warning(warnings: &mut BTreeMap<String, String>, path: &[u8], kind: &str) {
@@ -21,33 +19,12 @@ fn add_warning(warnings: &mut BTreeMap<String, String>, path: &[u8], kind: &str)
         .or_insert_with(|| format!("{kind}: {name}"));
 }
 
-fn collect_symlinks(dir: &Path, rel: &Path, out: &mut Vec<Vec<u8>>) -> io::Result<()> {
-    let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by(|left, right| {
-        left.file_name()
-            .as_bytes()
-            .cmp(right.file_name().as_bytes())
-    });
-    for entry in entries {
-        let name = entry.file_name();
-        let rel_path = if rel.as_os_str().is_empty() {
-            PathBuf::from(&name)
-        } else {
-            rel.join(&name)
-        };
-        if rel.as_os_str().is_empty() && name.as_bytes() == b".git" {
-            continue;
-        }
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            out.push(rel_path.as_os_str().as_bytes().to_vec());
-            continue;
-        }
-        if file_type.is_dir() {
-            collect_symlinks(&entry.path(), &rel_path, out)?;
-        }
+fn trim_trailing_slashes(bytes: &[u8]) -> &[u8] {
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == b'/' {
+        end -= 1;
     }
-    Ok(())
+    &bytes[..end]
 }
 
 async fn blob(
@@ -91,94 +68,46 @@ async fn restore_entry(
     Ok(())
 }
 
-fn head_has_prefix(head: &BTreeMap<Vec<u8>, TreeEntry>, rel_bytes: &[u8]) -> bool {
-    let mut prefix = rel_bytes.to_vec();
-    prefix.push(b'/');
-    head.keys().any(|key| key.starts_with(&prefix))
-}
-
-fn clean_untracked_tree(
-    dir: &Path,
-    rel: &Path,
-    head: &BTreeMap<Vec<u8>, TreeEntry>,
-    warnings: &mut BTreeMap<String, String>,
-) -> io::Result<()> {
-    let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by(|left, right| {
-        left.file_name()
-            .as_bytes()
-            .cmp(right.file_name().as_bytes())
-    });
-    for entry in entries {
-        let name = entry.file_name();
-        let rel_path = rel.join(&name);
-        let rel_bytes = rel_path.as_os_str().as_bytes().to_vec();
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            if !head.contains_key(&rel_bytes) {
-                remove_path_no_follow(&entry.path())?;
-                add_warning(warnings, &rel_bytes, "Ruta protegida eliminada");
-            }
+fn path_has_symlink_ancestor(work: &Path, rel: &Path) -> bool {
+    let mut current = work.to_path_buf();
+    let Some(parent) = rel.parent() else {
+        return false;
+    };
+    for component in parent.components() {
+        let Component::Normal(name) = component else {
             continue;
-        }
-        if file_type.is_dir() {
-            clean_untracked_tree(&entry.path(), &rel_path, head, warnings)?;
-            if !head_has_prefix(head, &rel_bytes) {
-                let _ = fs::remove_dir(entry.path());
-            }
-            continue;
-        }
-        if !head.contains_key(&rel_bytes) {
-            remove_path_no_follow(&entry.path())?;
-            add_warning(warnings, &rel_bytes, "Ruta protegida eliminada");
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
         }
     }
-    Ok(())
+    false
 }
 
-fn clean_config_dir(
-    dir: &Path,
-    rel: &Path,
-    head: &BTreeMap<Vec<u8>, TreeEntry>,
-    warnings: &mut BTreeMap<String, String>,
-) -> io::Result<()> {
-    let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by(|left, right| {
-        left.file_name()
-            .as_bytes()
-            .cmp(right.file_name().as_bytes())
-    });
-    for entry in entries {
-        let name = entry.file_name();
-        let rel_path = rel.join(&name);
-        let rel_bytes = rel_path.as_os_str().as_bytes().to_vec();
-        if rel.as_os_str().is_empty() && name.as_bytes() == b".git" {
-            continue;
+fn prune_empty_parents(work: &Path, rel: &Path) {
+    let mut current = rel.parent();
+    while let Some(parent) = current {
+        if parent.as_os_str().is_empty() {
+            break;
         }
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            continue;
+        if fs::remove_dir(work.join(parent)).is_err() {
+            break;
         }
-        if file_type.is_dir() {
-            if name.as_bytes() == b"node_modules" {
-                continue;
-            }
-            if name.as_bytes() == b".opencode" {
-                clean_untracked_tree(&entry.path(), &rel_path, head, warnings)?;
-                if !head_has_prefix(head, &rel_bytes) {
-                    let _ = fs::remove_dir(entry.path());
-                }
-                continue;
-            }
-            clean_config_dir(&entry.path(), &rel_path, head, warnings)?;
-            continue;
-        }
-        if is_config_entry_name(&name) && !head.contains_key(&rel_bytes) {
-            remove_path_no_follow(&entry.path())?;
-            add_warning(warnings, &rel_bytes, "Ruta protegida eliminada");
-        }
+        current = parent.parent();
     }
-    Ok(())
+}
+
+fn symlink_metadata_or_none(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == ErrorKind::NotFound || err.kind() == ErrorKind::NotADirectory => {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(crate) async fn sanitize(work: &Path, git: &GitContext) -> Result<Vec<String>, WorkspaceError> {
@@ -188,50 +117,6 @@ pub(crate) async fn sanitize(work: &Path, git: &GitContext) -> Result<Vec<String
     }
     let mut warnings = BTreeMap::new();
     let mut blobs = HashMap::new();
-
-    let mut current_symlinks = Vec::new();
-    collect_symlinks(work, Path::new(""), &mut current_symlinks)?;
-    let current_set: BTreeSet<Vec<u8>> = current_symlinks.iter().cloned().collect();
-
-    for rel_bytes in &current_symlinks {
-        let rel = bytes_to_path(rel_bytes);
-        let destination = work.join(&rel);
-        match head.get(rel_bytes) {
-            Some(entry) if entry.mode == "120000" => {
-                let expected = blob(git, &entry.oid, &mut blobs).await?;
-                let current = fs::read_link(&destination)?;
-                if current.as_os_str().as_bytes() != expected.as_slice() {
-                    restore_entry(work, &rel, entry, git, &mut blobs).await?;
-                    add_warning(&mut warnings, rel_bytes, "Enlace simbólico descartado");
-                }
-            }
-            Some(entry) => {
-                restore_entry(work, &rel, entry, git, &mut blobs).await?;
-                add_warning(&mut warnings, rel_bytes, "Enlace simbólico descartado");
-            }
-            None => {
-                remove_path_no_follow(&destination)?;
-                add_warning(&mut warnings, rel_bytes, "Enlace simbólico descartado");
-            }
-        }
-    }
-
-    for (rel_bytes, entry) in &head {
-        if entry.mode != "120000" || current_set.contains(rel_bytes) {
-            continue;
-        }
-        let rel = bytes_to_path(rel_bytes);
-        let destination = work.join(&rel);
-        match fs::symlink_metadata(&destination) {
-            Ok(meta) if meta.file_type().is_symlink() => {}
-            Ok(_) => {
-                restore_entry(work, &rel, entry, git, &mut blobs).await?;
-                add_warning(&mut warnings, rel_bytes, "Enlace simbólico descartado");
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
-        }
-    }
 
     let diff = git
         .copy(&[
@@ -243,33 +128,138 @@ pub(crate) async fn sanitize(work: &Path, git: &GitContext) -> Result<Vec<String
             OsString::from("--"),
         ])
         .await?;
-    for rel_bytes in parse_nul_paths(&diff) {
-        if !is_sanitize_protected_path(&rel_bytes) {
+    let untracked = git
+        .copy(&[
+            OsString::from("ls-files"),
+            OsString::from("--others"),
+            OsString::from("--exclude-standard"),
+            OsString::from("-z"),
+        ])
+        .await?;
+
+    let mut changed = BTreeSet::new();
+    for raw in parse_nul_paths(&diff)
+        .into_iter()
+        .chain(parse_nul_paths(&untracked))
+    {
+        let clean = trim_trailing_slashes(&raw);
+        if !clean.is_empty() {
+            changed.insert(clean.to_vec());
+        }
+    }
+
+    let mut handled = BTreeSet::new();
+    let mut removed_prefixes = Vec::new();
+
+    for rel_bytes in &changed {
+        let rel = bytes_to_path(rel_bytes);
+        if path_has_symlink_ancestor(work, &rel) {
             continue;
         }
-        let rel = bytes_to_path(&rel_bytes);
-        match head.get(&rel_bytes) {
+        let destination = work.join(&rel);
+        let Some(meta) = symlink_metadata_or_none(&destination)? else {
+            continue;
+        };
+        if !meta.file_type().is_symlink() {
+            continue;
+        }
+        match head.get(rel_bytes) {
+            Some(entry) if entry.mode == "120000" => {
+                let expected = blob(git, &entry.oid, &mut blobs).await?;
+                let current = fs::read_link(&destination)?;
+                if current.as_os_str().as_bytes() != expected.as_slice() {
+                    restore_entry(work, &rel, entry, git, &mut blobs).await?;
+                    add_warning(&mut warnings, rel_bytes, "Enlace simbólico descartado");
+                }
+                handled.insert(rel_bytes.clone());
+            }
             Some(entry) => {
                 restore_entry(work, &rel, entry, git, &mut blobs).await?;
-                add_warning(&mut warnings, &rel_bytes, "Ruta protegida restaurada");
+                add_warning(&mut warnings, rel_bytes, "Enlace simbólico descartado");
+                handled.insert(rel_bytes.clone());
             }
             None => {
-                remove_path_no_follow(&work.join(&rel))?;
-                add_warning(&mut warnings, &rel_bytes, "Ruta protegida eliminada");
+                remove_path_no_follow(&destination)?;
+                add_warning(&mut warnings, rel_bytes, "Enlace simbólico descartado");
+                let mut prefix = rel_bytes.clone();
+                prefix.push(b'/');
+                removed_prefixes.push(prefix);
+                handled.insert(rel_bytes.clone());
+                prune_empty_parents(work, &rel);
             }
         }
     }
 
-    let openspec = work.join("openspec");
-    if let Ok(meta) = fs::symlink_metadata(&openspec) {
-        if meta.file_type().is_dir() {
-            clean_untracked_tree(&openspec, Path::new("openspec"), &head, &mut warnings)?;
-            if !head_has_prefix(&head, b"openspec") {
-                let _ = fs::remove_dir(&openspec);
+    for rel_bytes in &changed {
+        if handled.contains(rel_bytes) {
+            continue;
+        }
+        let rel = bytes_to_path(rel_bytes);
+        if path_has_symlink_ancestor(work, &rel) {
+            continue;
+        }
+        let protected = is_sanitize_protected_path(rel_bytes);
+        let under_removed_symlink = removed_prefixes
+            .iter()
+            .any(|prefix| rel_bytes.starts_with(prefix));
+        let destination = work.join(&rel);
+        let current = symlink_metadata_or_none(&destination)?;
+
+        match head.get(rel_bytes) {
+            Some(entry) => {
+                let current_is_symlink = current
+                    .as_ref()
+                    .is_some_and(|meta| meta.file_type().is_symlink());
+                let current_is_dir = current
+                    .as_ref()
+                    .is_some_and(|meta| meta.file_type().is_dir());
+                let entry_is_symlink = entry.mode == "120000";
+                let symlink_differs = if entry_is_symlink && current_is_symlink {
+                    let expected = blob(git, &entry.oid, &mut blobs).await?;
+                    fs::read_link(&destination)
+                        .map(|target| target.as_os_str().as_bytes() != expected.as_slice())
+                        .unwrap_or(true)
+                } else {
+                    false
+                };
+                let needs_symlink_restore = entry_is_symlink
+                    && match &current {
+                        Some(meta) if meta.file_type().is_symlink() => symlink_differs,
+                        Some(_) => true,
+                        None => false,
+                    };
+                let replace_regular_with_symlink = !entry_is_symlink && current_is_symlink;
+                if protected
+                    || under_removed_symlink
+                    || needs_symlink_restore
+                    || replace_regular_with_symlink
+                    || (current.is_some() && current_is_dir && entry_is_symlink)
+                {
+                    restore_entry(work, &rel, entry, git, &mut blobs).await?;
+                    let kind = if needs_symlink_restore
+                        || replace_regular_with_symlink
+                        || current_is_symlink
+                    {
+                        "Enlace simbólico descartado"
+                    } else if protected {
+                        "Ruta protegida restaurada"
+                    } else {
+                        "Enlace simbólico descartado"
+                    };
+                    add_warning(&mut warnings, rel_bytes, kind);
+                }
+            }
+            None => {
+                if protected {
+                    if current.is_some() {
+                        remove_path_no_follow(&destination)?;
+                        prune_empty_parents(work, &rel);
+                    }
+                    add_warning(&mut warnings, rel_bytes, "Ruta protegida eliminada");
+                }
             }
         }
     }
-    clean_config_dir(work, Path::new(""), &head, &mut warnings)?;
 
     Ok(warnings.into_values().collect())
 }

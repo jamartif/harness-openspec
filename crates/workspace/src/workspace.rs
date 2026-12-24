@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -165,11 +166,33 @@ impl Workspace {
 
         let root_path = root.as_ref().to_path_buf();
         if let Ok(meta) = fs::symlink_metadata(&root_path) {
-            if meta.file_type().is_dir() {
-                fs::remove_dir_all(&root_path)?;
-            } else {
-                fs::remove_file(&root_path)?;
+            if !meta.file_type().is_dir() {
+                return Err(WorkspaceError::Io(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} ya existe y no es una carpeta de copia",
+                        root_path.display()
+                    ),
+                )));
             }
+            for entry in fs::read_dir(&root_path)? {
+                let name = entry?.file_name();
+                let allowed = matches!(
+                    name.as_bytes(),
+                    b"git" | b"work" | b"hidden" | b"shield.json" | b"shield.json.tmp"
+                );
+                if !allowed {
+                    return Err(WorkspaceError::Io(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!(
+                            "{} contiene algo ajeno a una copia: {}",
+                            root_path.display(),
+                            name.to_string_lossy()
+                        ),
+                    )));
+                }
+            }
+            fs::remove_dir_all(&root_path)?;
         }
         fs::create_dir_all(&root_path)?;
         let root = fs::canonicalize(&root_path)?;
@@ -524,9 +547,16 @@ impl Workspace {
             &[
                 OsString::from("-c"),
                 OsString::from("core.hooksPath=/dev/null"),
+                OsString::from("-c"),
+                OsString::from("gc.auto=0"),
+                OsString::from("-c"),
+                OsString::from("maintenance.auto=false"),
                 OsString::from("fetch"),
                 OsString::from("--no-tags"),
                 OsString::from("--no-write-fetch-head"),
+                OsString::from("--no-prune"),
+                OsString::from("--no-recurse-submodules"),
+                OsString::from("--no-auto-maintenance"),
                 git.git_dir().into_os_string(),
                 OsString::from(format!("{branch_ref}:{branch_ref}")),
             ],
