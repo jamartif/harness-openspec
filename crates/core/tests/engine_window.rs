@@ -290,6 +290,56 @@ async fn vista_de_resultado_trae_patch_y_tests_ampliados() {
 }
 
 #[tokio::test]
+async fn vista_de_aprobacion_trae_cambios_de_especificaciones_en_las_dos_fases() {
+    const CURRENT: &str = "## Requirements\n\n### Requirement: Mejora\n\nEl sistema SHALL aplicar una mejora.\n\n#### Scenario: Uso\n\n- **WHEN** se usa\n- **THEN** funciona\n";
+    const DELTA: &str = "## MODIFIED Requirements\n\n### Requirement: Mejora\n\nEl sistema SHALL aplicar una mejora.\n\n#### Scenario: Uso\n\n- **WHEN** se usa\n- **THEN** funciona distinto\n";
+    let fixture = Fixture::new(&[
+        ("openspec/config.yaml", "schema: spec-driven\n"),
+        ("openspec/specs/mejora/spec.md", CURRENT),
+    ]);
+    let mut draft = draft_json_with_proposal(
+        "cambio",
+        "Cambio",
+        "## Why\n\nPropuesta.\n",
+        vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+    );
+    draft["specs"][0]["content"] = json!(DELTA);
+    fixture.runner.reply_json("drafter", draft);
+    fixture.push_happy_reviews();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+
+    let expected = harness_core::SpecChange {
+        capability: "mejora".to_owned(),
+        requirement: "Mejora".to_owned(),
+        kind: harness_core::SpecChangeKind::Modified,
+        before: "### Requirement: Mejora\n\nEl sistema SHALL aplicar una mejora.\n\n#### Scenario: Uso\n\n- **WHEN** se usa\n- **THEN** funciona".to_owned(),
+        after: "### Requirement: Mejora\n\nEl sistema SHALL aplicar una mejora.\n\n#### Scenario: Uso\n\n- **WHEN** se usa\n- **THEN** funciona distinto".to_owned(),
+    };
+    let spec_view = fixture.engine.approval_view(&id).await.unwrap();
+    assert_eq!(spec_view.spec_changes, vec![expected.clone()]);
+
+    approve_spec(&fixture, &id).await;
+    fixture.runner.push(
+        "implementer",
+        edit_step(vec![("src/app.js", "export const total = 20;\n")]),
+    );
+    fixture.push_happy_diff();
+    let result_run = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(
+        result_run.phase,
+        Phase::AwaitingResult,
+        "help: {:?}",
+        result_run.help
+    );
+    let result_view = fixture.engine.approval_view(&id).await.unwrap();
+    assert_eq!(result_view.spec_changes, vec![expected]);
+    assert!(result_view.patch.is_some());
+}
+
+#[tokio::test]
 async fn tests_con_permisos_o_renombrados_fuera_se_destacan() {
     let fixture = Fixture::new(&[
         ("openspec/config.yaml", "schema: spec-driven\n"),

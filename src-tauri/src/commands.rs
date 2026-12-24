@@ -781,8 +781,12 @@ mod tests {
         env.manager.wait_idle_for_test(&id2).await;
         let view = commands::approval_view(&env.manager, &id2).await.unwrap();
         let view_json = serde_json::to_value(&view).unwrap();
-        assert_keys(&view_json, &["documents", "patch", "run", "tree"]);
+        assert_keys(
+            &view_json,
+            &["documents", "patch", "run", "specChanges", "tree"],
+        );
         assert_eq!(view_json["patch"], Value::Null);
+        assert_eq!(view_json["specChanges"], json!([]));
         assert_keys(&view_json["documents"][0], &["content", "path"]);
 
         let result_summary = json!({

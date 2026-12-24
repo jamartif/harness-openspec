@@ -7,6 +7,7 @@ pub mod findings;
 pub mod model;
 pub mod openspec;
 pub mod prompts;
+pub mod spec_changes;
 pub mod store;
 pub mod suggest;
 pub mod usage;
@@ -42,6 +43,7 @@ pub use prompts::{
     review, review_design_full, review_reproduction, scope, scope_feedback_from_comment,
     search_documents,
 };
+pub use spec_changes::{spec_changes, SpecChange, SpecChangeKind};
 pub use store::{RunLock, Store};
 pub use suggest::{suggest, suggest_wants, Suggestion};
 pub use usage::{usage_report, ImplementerUsage, ModelUsage, UsageReport};

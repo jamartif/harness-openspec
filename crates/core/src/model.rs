@@ -9,6 +9,8 @@ use harness_workspace::{ChangedFile, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::spec_changes::SpecChange;
+
 /// Tiempo límite por omisión de cada comprobación o comando de preparación.
 pub const DEFAULT_CHECK_TIMEOUT_SECS: u64 = 1800;
 
@@ -468,6 +470,7 @@ pub struct ApprovalView {
     pub tree: String,
     pub documents: Vec<Document>,
     pub patch: Option<String>,
+    pub spec_changes: Vec<SpecChange>,
 }
 
 /// Documento del cambio que se muestra en una aprobación.

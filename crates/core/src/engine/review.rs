@@ -71,6 +71,34 @@ pub(super) async fn reviewing_spec(
         .saturating_add(1);
 
     let change_entries = collect_change_files(engine, &run.id, &ws, &base, &change_id).await?;
+    let mut capabilities: Vec<String> = change_entries
+        .iter()
+        .filter_map(|(path, _)| {
+            let text = path.to_str()?;
+            let capability = text.strip_prefix("specs/")?.strip_suffix("/spec.md")?;
+            if capability.is_empty() || capability.contains('/') {
+                return None;
+            }
+            Some(capability.to_owned())
+        })
+        .collect();
+    capabilities.sort();
+    capabilities.dedup();
+    let mut current_specs = Vec::new();
+    for capability in capabilities {
+        let path = format!("openspec/specs/{capability}/spec.md");
+        let Some(bytes) = ws
+            .read_at(&head, &path)
+            .await
+            .map_err(|err| ws_help("No se pudo leer la especificación vigente", err))?
+        else {
+            continue;
+        };
+        current_specs.push((
+            PathBuf::from("vigente").join(format!("{capability}.md")),
+            bytes,
+        ));
+    }
     let task_files: Vec<String> = run
         .change
         .as_ref()
@@ -108,6 +136,7 @@ pub(super) async fn reviewing_spec(
     comprehension.extend(overview_file);
     let mut with_code = change_files;
     with_code.extend(code_files);
+    with_code.extend(current_specs);
 
     let mut reviewers = vec![Reviewer {
         kind: ReviewKind::Comprehension,

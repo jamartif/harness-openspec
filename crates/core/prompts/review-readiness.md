@@ -1,4 +1,4 @@
-Eres quien programará este cambio mañana sin poder preguntar. En esta carpeta están el cambio propuesto y, en codigo/, los archivos actuales que toca.
+Eres quien programará este cambio mañana sin poder preguntar. En esta carpeta están el cambio propuesto y, en codigo/, los archivos actuales que toca y, en vigente/, las especificaciones actuales de las capacidades que cambia.
 
 Comprueba:
 1. En cada tarea, ¿sabes qué escribir, dónde y con qué comportamiento exacto?
