@@ -259,6 +259,17 @@ fn accent_base(ch: char) -> Option<char> {
 }
 
 fn stem(word: &str) -> String {
+    // «redes» y «red», pero también «bases» y «base»: con un resto de tres letras
+    // no se sabe si el singular lleva la «e», así que se quita en las dos formas.
+    if let Some(remaining) = word.strip_suffix("es").or_else(|| word.strip_suffix('e')) {
+        let bytes = remaining.as_bytes();
+        if bytes.len() == 3
+            && bytes.iter().all(u8::is_ascii_alphabetic)
+            && !b"aeiou".contains(&bytes[2])
+        {
+            return remaining.to_owned();
+        }
+    }
     if word.len() <= 4 || word.bytes().all(|byte| byte.is_ascii_digit()) {
         return word.to_owned();
     }
@@ -285,9 +296,30 @@ mod tests {
             vec!["camion", "nino"]
         );
         assert_eq!(tokenize("ramas rama"), vec!["rama", "rama"]);
-        assert_eq!(tokenize("camelCase"), vec!["camel", "case"]);
+        assert_eq!(tokenize("camelCase"), vec!["camel", "cas"]);
         assert_eq!(tokenize("de la y a"), Vec::<String>::new());
         assert_eq!(tokenize("12345"), vec!["12345"]);
+    }
+
+    #[test]
+    fn es_final_de_resto_de_tres_letras_con_consonante_o_y() {
+        assert_eq!(tokenize("red"), tokenize("redes"));
+        assert_eq!(tokenize("mes"), tokenize("meses"));
+        assert_eq!(tokenize("ley"), tokenize("leyes"));
+        assert_eq!(tokenize("base"), tokenize("bases"));
+        assert_eq!(tokenize("fase"), tokenize("fases"));
+        assert_eq!(tokenize("redes"), vec!["red"]);
+        assert_eq!(tokenize("meses"), vec!["mes"]);
+        assert_eq!(tokenize("leyes"), vec!["ley"]);
+    }
+
+    #[test]
+    fn la_regla_de_es_no_cambia_otras_palabras() {
+        assert_eq!(tokenize("clases"), vec!["clas"]);
+        assert_eq!(tokenize("tres"), vec!["tres"]);
+        assert_eq!(tokenize("mesas"), vec!["mesa"]);
+        assert_eq!(tokenize("crees"), vec!["cree"]);
+        assert_eq!(tokenize("papeles"), vec!["papel"]);
     }
 
     #[test]

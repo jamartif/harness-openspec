@@ -6,7 +6,7 @@ Un error del agente antes de cambiar de modelo no guarda intento: la llamada fal
 
 ## Búsqueda (`stem`)
 
-Regla nueva, antes de las terminaciones: una palabra acabada en «es» cuyo resto tiene exactamente tres letras y acaba en consonante o «y» se reduce a ese resto. Así «redes», «meses» y «leyes» quedan en «red», «mes» y «ley». «clases» y las demás no cambian. La evaluación con los documentos de Ariadna debe seguir en 28 de 30 o más.
+Regla nueva, antes de las terminaciones: una palabra acabada en «es» o en «e» cuyo resto tiene exactamente tres letras y acaba en consonante o «y» se reduce a ese resto. Así coinciden «red» y «redes», «ley» y «leyes», y también «base» y «bases». «clases» y las palabras más largas no cambian. La evaluación con los documentos de Ariadna debe seguir en 28 de 30 o más.
 
 ## Lo que se corrige solo en el texto
 

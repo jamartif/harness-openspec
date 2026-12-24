@@ -3,7 +3,7 @@
 use harness_agents::ModelChoice;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{CallRecord, Phase, Role, Run};
+use crate::model::{AttemptRecord, CallRecord, Phase, Role, Run};
 
 /// Uso de los modelos en las ejecuciones de un proyecto.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -141,6 +141,26 @@ fn role_order(role: Role) -> u8 {
     }
 }
 
+fn is_mixed_run(run: &Run, first: &AttemptRecord) -> bool {
+    if run
+        .attempts
+        .iter()
+        .any(|attempt| attempt.implementer != first.implementer)
+    {
+        return true;
+    }
+    run.calls.iter().any(|call| {
+        call.role == Role::Implementer
+            && !call.ok
+            && call.choice != first.implementer
+            && !run
+                .attempts
+                .iter()
+                .any(|attempt| attempt.escalated && attempt.choice == call.choice)
+            && run.models.escalation.as_ref() != Some(&call.choice)
+    })
+}
+
 /// Resume las ejecuciones guardadas; las descartadas también gastaron.
 /// `extra` son llamadas fuera de una ejecución, que solo cuentan por modelo.
 pub fn usage_report(runs: &[Run], extra: &[CallRecord]) -> UsageReport {
@@ -157,11 +177,7 @@ pub fn usage_report(runs: &[Run], extra: &[CallRecord]) -> UsageReport {
         let Some(first) = run.attempts.first().filter(|_| run.attempts_complete) else {
             continue;
         };
-        if run
-            .attempts
-            .iter()
-            .any(|attempt| attempt.implementer != first.implementer)
-        {
+        if is_mixed_run(run, first) {
             report.mixed_runs += 1;
             continue;
         }
@@ -202,4 +218,135 @@ pub fn usage_report(runs: &[Run], extra: &[CallRecord]) -> UsageReport {
             .then_with(|| choice_key(&a.choice).cmp(&choice_key(&b.choice)))
     });
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AttemptRecord, Models};
+    use harness_agents::{ExecCli, ModelChoice, Usage};
+
+    fn weak() -> ModelChoice {
+        ModelChoice {
+            cli: ExecCli::OpenCode,
+            model: "opencode-go/flash".to_owned(),
+        }
+    }
+
+    fn strong() -> ModelChoice {
+        ModelChoice {
+            cli: ExecCli::Claude,
+            model: "claude-fuerte".to_owned(),
+        }
+    }
+
+    fn call(choice: &ModelChoice, ok: bool) -> CallRecord {
+        CallRecord {
+            role: Role::Implementer,
+            choice: choice.clone(),
+            usage: Usage {
+                cost_usd: Some(0.01),
+                input_tokens: Some(10),
+                output_tokens: Some(5),
+                model: None,
+            },
+            duration_ms: 100,
+            ok,
+        }
+    }
+
+    fn attempt(
+        choice: &ModelChoice,
+        implementer: &ModelChoice,
+        attempt: u8,
+        escalated: bool,
+        passed: bool,
+    ) -> AttemptRecord {
+        AttemptRecord {
+            choice: choice.clone(),
+            implementer: implementer.clone(),
+            attempt,
+            escalated,
+            passed,
+        }
+    }
+
+    fn run(models: Models, attempts: Vec<AttemptRecord>, calls: Vec<CallRecord>) -> Run {
+        serde_json::from_value(serde_json::json!({
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": models,
+            "phase": {"name": "delivered"},
+            "attemptsComplete": true,
+            "attempts": attempts,
+            "calls": calls
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn cambio_de_modelo_tras_un_error_del_agente_hace_mixta_la_ejecucion() {
+        let models = Models {
+            implementer: strong(),
+            ..Models::default()
+        };
+        let run = run(
+            models,
+            vec![attempt(&strong(), &strong(), 1, false, true)],
+            vec![call(&weak(), false), call(&strong(), true)],
+        );
+
+        let report = usage_report(&[run], &[]);
+
+        assert_eq!(report.mixed_runs, 1);
+        assert!(report.implementers.is_empty());
+    }
+
+    #[test]
+    fn mismo_modelo_tras_un_error_del_agente_no_hace_mixta_la_ejecucion() {
+        let models = Models {
+            implementer: strong(),
+            ..Models::default()
+        };
+        let run = run(
+            models,
+            vec![attempt(&strong(), &strong(), 1, false, true)],
+            vec![call(&strong(), false), call(&strong(), true)],
+        );
+
+        let report = usage_report(&[run], &[]);
+
+        assert_eq!(report.mixed_runs, 0);
+        assert_eq!(report.implementers.len(), 1);
+        assert_eq!(report.implementers[0].choice, strong());
+    }
+
+    #[test]
+    fn refuerzo_que_falla_con_error_no_hace_mixta_la_ejecucion() {
+        let models = Models {
+            implementer: weak(),
+            escalation: Some(strong()),
+            ..Models::default()
+        };
+        let run = run(
+            models,
+            vec![
+                attempt(&weak(), &weak(), 1, false, false),
+                attempt(&weak(), &weak(), 2, false, false),
+            ],
+            vec![
+                call(&weak(), true),
+                call(&weak(), true),
+                call(&strong(), false),
+            ],
+        );
+
+        let report = usage_report(&[run], &[]);
+
+        assert_eq!(report.mixed_runs, 0);
+        assert_eq!(report.implementers.len(), 1);
+        assert_eq!(report.implementers[0].choice, weak());
+    }
 }
