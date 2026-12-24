@@ -1,10 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/svelte';
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import ModelFields from './ModelFields.svelte';
 import { resetModels } from './models.svelte';
 import { defaultModelLists } from '../test/fixtures';
-import type { CliModels, ModelChoice, ModelsProblem } from './api';
+import type { CliModels, ExecCli, ModelChoice, ModelsProblem } from './api';
 
 const { listModelsMock } = vi.hoisted(() => ({ listModelsMock: vi.fn() }));
 
@@ -55,7 +62,7 @@ function renderField(
 }
 
 function listWith(
-  cli: 'claude' | 'opencode',
+  cli: ExecCli,
   problem: ModelsProblem,
 ): CliModels[] {
   return defaultModelLists().map((entry) =>
@@ -97,6 +104,68 @@ describe('ModelFields', () => {
     expect((select as HTMLSelectElement).selectedOptions[0].textContent).toBe(
       'Sonnet 5.6',
     );
+  });
+
+  it('ofrece las cuatro CLI en el orden Claude, Codex, GitHub Copilot y OpenCode', async () => {
+    renderField();
+    const cli = screen.getByLabelText('CLI para redactar');
+    const options = within(cli).getAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual([
+      'Claude',
+      'Codex',
+      'GitHub Copilot',
+      'OpenCode',
+    ]);
+    expect(options.map((option) => option.getAttribute('value'))).toEqual([
+      'claude',
+      'codex',
+      'copilot',
+      'opencode',
+    ]);
+    await waitFor(() =>
+      expect(
+        within(screen.getByLabelText('Modelo para redactar')).getByRole(
+          'option',
+          { name: 'Opus 5.6' },
+        ),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  it('con la lista de Codex muestra los nombres sin agrupar', async () => {
+    renderField({ choice: { cli: 'codex', model: 'gpt-5.2-codex' } });
+    await waitFor(() =>
+      expect(
+        within(screen.getByLabelText('Modelo para redactar')).getByRole(
+          'option',
+          { name: 'GPT-5.2-Codex' },
+        ),
+      ).toBeInTheDocument(),
+    );
+    const select = screen.getByLabelText('Modelo para redactar');
+    expect(
+      [...select.querySelectorAll('option')].map((option) => option.textContent),
+    ).toEqual(['GPT-5.2-Codex', 'GPT-5.1-Codex-Mini']);
+    expect(select.querySelectorAll('optgroup')).toHaveLength(0);
+    expect(select).toHaveValue('gpt-5.2-codex');
+  });
+
+  it('con la lista de GitHub Copilot muestra los nombres sin agrupar', async () => {
+    renderField({ choice: { cli: 'copilot', model: 'auto' } });
+    await waitFor(() =>
+      expect(
+        within(screen.getByLabelText('Modelo para redactar')).getByRole(
+          'option',
+          { name: 'Auto' },
+        ),
+      ).toBeInTheDocument(),
+    );
+    const select = screen.getByLabelText('Modelo para redactar');
+    expect(
+      [...select.querySelectorAll('option')].map((option) => option.textContent),
+    ).toEqual(['Auto']);
+    expect(select.querySelectorAll('optgroup')).toHaveLength(0);
+    expect(select).toHaveValue('auto');
   });
 
   it('con la lista de Claude muestra cada modelo por su nombre', async () => {
@@ -182,18 +251,22 @@ describe('ModelFields', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it.each<[ModelsProblem, string]>([
-    ['notInstalled', 'Claude no está instalado.'],
-    ['timeout', 'Claude ha tardado demasiado en responder.'],
-    ['failed', 'No se han podido detectar los modelos de Claude.'],
-  ])('con problem %s muestra campo de texto, motivo y Volver a buscar', async (problem, reason) => {
-    listModelsMock.mockResolvedValueOnce(listWith('claude', problem));
-    renderField({ choice: { cli: 'claude', model: 'claude-opus-5-6' } });
+  it.each<[ExecCli, ModelsProblem, string]>([
+    ['claude', 'notInstalled', 'Claude no está instalado.'],
+    ['claude', 'timeout', 'Claude ha tardado demasiado en responder.'],
+    ['claude', 'failed', 'No se han podido detectar los modelos de Claude.'],
+    ['codex', 'notInstalled', 'Codex no está instalado.'],
+    ['copilot', 'timeout', 'GitHub Copilot ha tardado demasiado en responder.'],
+    ['opencode', 'failed', 'No se han podido detectar los modelos de OpenCode.'],
+  ])('con problem %s de %s muestra campo de texto, motivo y Volver a buscar', async (cli, problem, reason) => {
+    const model = `${cli}-model`;
+    listModelsMock.mockResolvedValueOnce(listWith(cli, problem));
+    renderField({ choice: { cli, model } });
 
     const input = await screen.findByRole('textbox', {
       name: 'Modelo para redactar',
     });
-    expect(input).toHaveValue('claude-opus-5-6');
+    expect(input).toHaveValue(model);
     expect(screen.getByText(reason)).toBeInTheDocument();
     const retry = screen.getByRole('button', { name: 'Volver a buscar' });
     expect(retry).toHaveAttribute('type', 'button');
@@ -230,6 +303,28 @@ describe('ModelFields', () => {
       ).toHaveValue('claude-opus-5-6'),
     );
     expect(screen.queryByRole('button', { name: 'Volver a buscar' })).not.toBeInTheDocument();
+  });
+
+  it('una CLI sin instalar no repite la consulta al montar otra vez y Volver a buscar sí', async () => {
+    const user = userEvent.setup();
+    listModelsMock.mockResolvedValue(listWith('copilot', 'notInstalled'));
+    renderField({ choice: { cli: 'copilot', model: 'auto' } });
+
+    expect(
+      await screen.findByText('GitHub Copilot no está instalado.'),
+    ).toBeInTheDocument();
+    expect(listModelsMock).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    renderField({ choice: { cli: 'copilot', model: 'auto' } });
+
+    expect(
+      await screen.findByText('GitHub Copilot no está instalado.'),
+    ).toBeInTheDocument();
+    expect(listModelsMock).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Volver a buscar' }));
+    await waitFor(() => expect(listModelsMock).toHaveBeenCalledTimes(2));
   });
 
   it('si falla el comando entero muestra campo de texto con el motivo y permite reintentar', async () => {

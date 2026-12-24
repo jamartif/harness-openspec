@@ -1,3 +1,4 @@
+import { CLI_NAMES } from './api';
 import type { Check, ExecCli, ModelChoice, Models, Project } from './api';
 import { clearProjectDraft, getProjectDraft } from './drafts';
 
@@ -54,11 +55,18 @@ export function formFromProject(source: Project): ConfigFormState {
   };
 }
 
+function isExecCli(value: unknown): value is ExecCli {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(CLI_NAMES, value)
+  );
+}
+
 function parseChoice(value: unknown): ModelChoice | null {
   if (!isRecord(value)) return null;
-  if (value.cli !== 'claude' && value.cli !== 'opencode') return null;
+  if (!isExecCli(value.cli)) return null;
   if (typeof value.model !== 'string') return null;
-  return { cli: value.cli as ExecCli, model: value.model };
+  return { cli: value.cli, model: value.model };
 }
 
 export function parseForm(value: unknown): ConfigFormState | null {

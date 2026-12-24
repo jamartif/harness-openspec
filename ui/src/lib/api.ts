@@ -16,7 +16,14 @@ export type AgentReport = {
   problem: AgentProblem | null;
 };
 
-export type ExecCli = 'claude' | 'opencode';
+export type ExecCli = 'claude' | 'codex' | 'copilot' | 'opencode';
+
+export const CLI_NAMES: Record<ExecCli, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  copilot: 'GitHub Copilot',
+  opencode: 'OpenCode',
+};
 
 export type Role = 'drafter' | 'reviewer' | 'implementer';
 
@@ -165,6 +172,7 @@ export type Usage = {
   costUsd: number | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  model?: string | null;
 };
 
 export type CallRecord = {

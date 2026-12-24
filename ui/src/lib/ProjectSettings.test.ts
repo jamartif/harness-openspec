@@ -160,10 +160,21 @@ describe('ProjectSettings', () => {
     ).toBeInTheDocument();
 
     await user.selectOptions(model, 'opencode-go/glm-5');
-    await user.selectOptions(cli, 'claude');
-    expect(model).toHaveValue('claude-opus-5-6');
+    await user.selectOptions(cli, 'codex');
+    expect(model).toHaveValue('');
+    await user.selectOptions(model, 'gpt-5.2-codex');
+    await user.selectOptions(cli, 'copilot');
+    expect(model).toHaveValue('');
+    await user.selectOptions(model, 'auto');
+
+    await user.selectOptions(cli, 'codex');
+    expect(model).toHaveValue('gpt-5.2-codex');
+    await user.selectOptions(cli, 'copilot');
+    expect(model).toHaveValue('auto');
     await user.selectOptions(cli, 'opencode');
     expect(model).toHaveValue('opencode-go/glm-5');
+    await user.selectOptions(cli, 'claude');
+    expect(model).toHaveValue('claude-opus-5-6');
 
     const implementerCli = screen.getByLabelText('CLI para implementar');
     const implementerModel = screen.getByLabelText('Modelo para implementar');
@@ -378,6 +389,38 @@ describe('ProjectSettings', () => {
 
     await view.rerender({ project: makeProject({ name: 'Remoto' }) });
     expect(screen.getByLabelText('Nombre')).toHaveValue('Remoto');
+  });
+
+  it('recupera un borrador guardado con Codex y GitHub Copilot', async () => {
+    const project = makeProject({ id: 'p1', name: 'Proyecto' });
+    const draft = {
+      name: 'Borrador con Codex y Copilot',
+      baseBranch: 'main',
+      setup: [],
+      checks: [],
+      timeoutMinutes: '30',
+      models: {
+        drafter: { cli: 'codex', model: 'gpt-5.2-codex' },
+        reviewer: { cli: 'copilot', model: 'auto' },
+        implementer: { cli: 'claude', model: 'claude-opus-5-6' },
+      },
+    };
+    setProjectDraft(project.id, 'config', JSON.stringify(draft));
+
+    await renderSettings(project);
+
+    expect(screen.getByLabelText('Nombre')).toHaveValue(
+      'Borrador con Codex y Copilot',
+    );
+    expect(screen.getByLabelText('CLI para redactar')).toHaveValue('codex');
+    expect(screen.getByLabelText('Modelo para redactar')).toHaveValue(
+      'gpt-5.2-codex',
+    );
+    expect(screen.getByLabelText('CLI para revisar')).toHaveValue('copilot');
+    expect(screen.getByLabelText('Modelo para revisar')).toHaveValue('auto');
+    expect(
+      screen.getByText('Hay cambios sin guardar'),
+    ).toBeInTheDocument();
   });
 
   it('ignora un borrador de configuración dañado', async () => {

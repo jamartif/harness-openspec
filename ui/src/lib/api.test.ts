@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: invokeMock,
 }));
 
-import { detectAgents, listModels } from './api';
+import { CLI_NAMES, detectAgents, listModels } from './api';
 
 const reports: AgentReport[] = [
   {
@@ -91,5 +91,16 @@ describe('listModels', () => {
     invokeMock.mockRejectedValueOnce(new Error('fallo'));
 
     await expect(listModels()).rejects.toThrow('fallo');
+  });
+});
+
+describe('CLI_NAMES', () => {
+  it('nombra las cuatro CLI en orden', () => {
+    expect(Object.entries(CLI_NAMES)).toEqual([
+      ['claude', 'Claude'],
+      ['codex', 'Codex'],
+      ['copilot', 'GitHub Copilot'],
+      ['opencode', 'OpenCode'],
+    ]);
   });
 });
