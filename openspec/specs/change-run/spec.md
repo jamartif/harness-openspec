@@ -84,8 +84,12 @@ The system SHALL implementar las tareas de una en una, ejecutar las comprobacion
 - **THEN** cuenta como intento fallido
 
 #### Scenario: Tests existentes modificados
-- **WHEN** el resultado modifica o elimina archivos de test que ya existían
-- **THEN** el resultado los enumera de forma destacada
+- **WHEN** el resultado cambia o quita líneas de un archivo de test que ya existía, o lo elimina o renombra
+- **THEN** el resultado lo enumera de forma destacada
+
+#### Scenario: Tests añadidos a un archivo existente
+- **WHEN** el resultado solo añade líneas a un archivo de test que ya existía
+- **THEN** el resultado lo enumera aparte, sin destacarlo como modificación
 
 ### Requirement: Revisión del diff
 The system SHALL someter el diff completo a un revisor sin acceso a la conversación anterior. Los bloqueantes con cita válida SHALL provocar una sola ronda de corrección.
@@ -141,3 +145,11 @@ The system SHALL guardar, para cada llamada a un agente, la función, la CLI, el
 #### Scenario: Coste no informado
 - **WHEN** la CLI no informa de un coste
 - **THEN** el coste queda como desconocido, no como cero
+
+### Requirement: Limpieza tras la entrega
+The system SHALL borrar la copia de trabajo y las carpetas de revisión de una ejecución entregada, y conservar su registro. Un fallo al borrarlas SHALL NOT convertir la entrega en fallida.
+
+#### Scenario: Entrega terminada
+- **WHEN** la rama se ha entregado
+- **THEN** la copia de trabajo deja de ocupar disco
+- **AND** la petición, las revisiones, el resumen del resultado y el uso siguen disponibles
