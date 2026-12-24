@@ -9,6 +9,9 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 use crate::model::{is_valid_id, now_rfc3339, CoreError, Event, EventKind, Run};
 
+/// Identificador de una carpeta de ejecución y resultado de leer su `run.json`.
+pub(crate) type ScannedRun = (String, Result<Run, CoreError>);
+
 /// Almacén con una carpeta raíz de datos; las ejecuciones viven en `<root>/runs/<id>/`.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -161,6 +164,35 @@ impl Store {
                 .then_with(|| b.id.cmp(&a.id))
         });
         Ok((runs, warnings))
+    }
+
+    /// Lista las carpetas de ejecución con el resultado de leer cada una.
+    ///
+    /// A diferencia de [`Store::list`], incluye las dañadas para que quien llame
+    /// pueda anotar el problema y seguir con las demás.
+    pub(crate) fn scan_runs(&self) -> Result<Vec<ScannedRun>, CoreError> {
+        let entries = match fs::read_dir(self.runs_dir()) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+        let mut scanned = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            if !metadata.is_dir() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            scanned.push((name.to_owned(), self.load(name)));
+        }
+        Ok(scanned)
     }
 
     /// Añade un evento completo a `events.jsonl`.

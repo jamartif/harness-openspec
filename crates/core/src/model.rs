@@ -207,7 +207,27 @@ pub struct ResultSummary {
     #[serde(default)]
     pub modified_tests: Vec<String>,
     #[serde(default)]
+    pub extended_tests: Vec<String>,
+    #[serde(default)]
     pub checks: Vec<CheckResult>,
+}
+
+/// Vista completa para una aprobación, leída del commit de la ejecución.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalView {
+    pub run: Run,
+    pub tree: String,
+    pub documents: Vec<Document>,
+    pub patch: Option<String>,
+}
+
+/// Documento del cambio que se muestra en una aprobación.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Document {
+    pub path: String,
+    pub content: String,
 }
 
 /// Registro de una llamada a un agente.
@@ -413,6 +433,7 @@ mod tests {
                     binary: false,
                 }],
                 modified_tests: vec!["test/carrito.test.js".to_owned()],
+                extended_tests: vec!["test/nuevo.test.js".to_owned()],
                 checks: vec![CheckResult {
                     name: "tests".to_owned(),
                     passed: true,
@@ -475,6 +496,7 @@ mod tests {
             r#""result":{"files":[{"path":"src/carrito.js","status":"modified","#,
             r#""oldPath":null,"onlyAdditions":false,"binary":false}],"#,
             r#""modifiedTests":["test/carrito.test.js"],"#,
+            r#""extendedTests":["test/nuevo.test.js"],"#,
             r#""checks":[{"name":"tests","passed":true,"failedBefore":false,"#,
             r#""outputTail":"ok","durationMs":100}]},"#,
             r#""calls":[{"role":"implementer","choice":{"cli":"opencode","#,
@@ -657,6 +679,7 @@ mod tests {
         assert_eq!(result.files[0].old_path, None);
         assert!(!result.files[0].only_additions);
         assert!(!result.files[0].binary);
+        assert!(result.extended_tests.is_empty());
     }
 
     #[test]

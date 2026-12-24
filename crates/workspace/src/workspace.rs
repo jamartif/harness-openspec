@@ -582,6 +582,23 @@ impl Workspace {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
+    pub async fn head_commit(&self) -> Result<String, WorkspaceError> {
+        self.git().rev_parse_head().await
+    }
+
+    pub async fn tree_at(&self, commit: &str) -> Result<String, WorkspaceError> {
+        let git = self.git();
+        let resolved = git.resolve_commit(commit).await?;
+        let out = git
+            .copy(&[
+                OsString::from("rev-parse"),
+                OsString::from("--verify"),
+                OsString::from(format!("{resolved}^{{tree}}")),
+            ])
+            .await?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
     pub async fn diff(&self, base: &str) -> Result<DiffSummary, WorkspaceError> {
         let git = self.git();
         let head = git.rev_parse_head().await?;

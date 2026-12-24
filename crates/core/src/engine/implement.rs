@@ -7,7 +7,7 @@ use harness_workspace::Workspace;
 use tokio_util::sync::CancellationToken;
 
 use crate::checks::{failure_text, regressions, run_checks, tail_chars, OUTPUT_TAIL_CHARS};
-use crate::findings::modified_tests;
+use crate::findings::{extended_tests, modified_tests};
 use crate::model::{CheckResult, CoreError, EventKind, Phase, ResultSummary, Run};
 use crate::openspec::OpenSpec;
 use crate::prompts::implement;
@@ -25,9 +25,11 @@ pub(super) async fn build_result(
         .await
         .map_err(|err| ws_help("No se pudo leer el resultado desde git", err))?;
     let tests = modified_tests(&diff.files);
+    let extended = extended_tests(&diff.files);
     Ok(ResultSummary {
         files: diff.files,
         modified_tests: tests,
+        extended_tests: extended,
         checks,
     })
 }

@@ -10,11 +10,13 @@ pub mod store;
 
 pub use checks::{failure_text, regressions, run_checks, run_command, CommandResult};
 pub use engine::{Decision, Engine, NewRun, Scope};
-pub use findings::{is_env_file, modified_tests, review_schema, validate_findings, ReviewOutput};
+pub use findings::{
+    extended_tests, is_env_file, modified_tests, review_schema, validate_findings, ReviewOutput,
+};
 pub use model::{
-    is_valid_id, new_id, now_rfc3339, CallRecord, Change, Check, CheckResult, CoreError, Event,
-    EventKind, Feedback, Finding, Help, Models, Phase, ProjectConfig, ResultSummary, Review,
-    ReviewKind, Role, Run, Task, DEFAULT_CHECK_TIMEOUT_SECS,
+    is_valid_id, new_id, now_rfc3339, ApprovalView, CallRecord, Change, Check, CheckResult,
+    CoreError, Document, Event, EventKind, Feedback, Finding, Help, Models, Phase, ProjectConfig,
+    ResultSummary, Review, ReviewKind, Role, Run, Task, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,

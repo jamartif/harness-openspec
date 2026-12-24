@@ -93,18 +93,49 @@ fn collapse_whitespace(text: &str) -> String {
 }
 
 /// Archivos de test existentes modificados, borrados o renombrados.
+///
+/// Los que solo añaden líneas no cuentan aquí (van a `extended_tests`). Un test
+/// renombrado que sale de las carpetas de test se muestra como `antiguo → nuevo`.
 pub fn modified_tests(files: &[ChangedFile]) -> Vec<String> {
     let mut tests = Vec::new();
     for file in files {
         if !matches!(
             file.status,
             ChangeStatus::Modified | ChangeStatus::Deleted | ChangeStatus::Renamed
-        ) {
+        ) || file.only_additions
+        {
             continue;
         }
-        if is_test_path(&file.path) && !tests.contains(&file.path) {
-            tests.push(file.path.clone());
+        let old_test = file
+            .old_path
+            .as_deref()
+            .filter(|old_path| is_test_path(old_path));
+        let entry = if is_test_path(&file.path) {
+            file.path.clone()
+        } else if let Some(old_path) = old_test {
+            format!("{old_path} → {}", file.path)
+        } else {
+            continue;
+        };
+        if !tests.contains(&entry) {
+            tests.push(entry);
         }
+    }
+    tests
+}
+
+/// Archivos de test existentes a los que solo se añaden líneas.
+pub fn extended_tests(files: &[ChangedFile]) -> Vec<String> {
+    let mut tests = Vec::new();
+    for file in files {
+        if file.status != ChangeStatus::Modified
+            || !file.only_additions
+            || !is_test_path(&file.path)
+            || tests.contains(&file.path)
+        {
+            continue;
+        }
+        tests.push(file.path.clone());
     }
     tests
 }
@@ -419,6 +450,58 @@ mod tests {
                 "specs/a.md",
             ]
         );
+    }
+
+    fn changed(
+        path: &str,
+        status: ChangeStatus,
+        old_path: Option<&str>,
+        only_additions: bool,
+    ) -> ChangedFile {
+        ChangedFile {
+            path: path.to_owned(),
+            status,
+            old_path: old_path.map(str::to_owned),
+            only_additions,
+            binary: false,
+        }
+    }
+
+    #[test]
+    fn tests_ampliados_renombrados_y_cambios_de_permisos() {
+        let files = vec![
+            changed("tests/app.test.js", ChangeStatus::Modified, None, true),
+            changed(
+                "tests/permisos.test.js",
+                ChangeStatus::Modified,
+                None,
+                false,
+            ),
+            changed(
+                "viejo/pago.js",
+                ChangeStatus::Renamed,
+                Some("test/pago.test.js"),
+                false,
+            ),
+            changed(
+                "tests/nuevo-nombre.test.js",
+                ChangeStatus::Renamed,
+                Some("tests/viejo-nombre.test.js"),
+                false,
+            ),
+            changed("src/app.js", ChangeStatus::Modified, None, true),
+            changed("tests/nuevo.test.js", ChangeStatus::Added, None, false),
+        ];
+
+        assert_eq!(
+            modified_tests(&files),
+            vec![
+                "tests/permisos.test.js".to_owned(),
+                "test/pago.test.js → viejo/pago.js".to_owned(),
+                "tests/nuevo-nombre.test.js".to_owned(),
+            ]
+        );
+        assert_eq!(extended_tests(&files), vec!["tests/app.test.js".to_owned()]);
     }
 
     #[test]

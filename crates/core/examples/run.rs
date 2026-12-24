@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use harness_agents::{CliAgentRunner, ModelChoice, SearchDirs};
 use harness_core::{
-    Check, CoreError, Decision, Engine, EventKind, Finding, Models, NewRun, Phase, ProjectConfig,
-    Review, ReviewKind, Role, Run, Scope, Store,
+    ApprovalView, Check, CoreError, Decision, Engine, EventKind, Finding, Models, NewRun, Phase,
+    ProjectConfig, Review, ReviewKind, Role, Run, Scope, Store,
 };
-use harness_workspace::{ChangeStatus, ChangedFile, Workspace};
+use harness_workspace::{ChangeStatus, ChangedFile};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
@@ -584,14 +584,14 @@ async fn session_loop(
                 }
             }
             Phase::AwaitingSpec => {
-                let tree = engine
-                    .approval_tree(id)
+                let view = engine
+                    .approval_view(id)
                     .await
                     .map_err(|err| SessionError::Runtime(err.to_string()))?;
                 if cancel.is_cancelled() {
                     return Err(SessionError::Signal);
                 }
-                show_spec(store, &run).map_err(|err| SessionError::Runtime(err.to_string()))?;
+                show_spec(&view);
 
                 let answer = prompt(
                     input,
@@ -607,7 +607,10 @@ async fn session_loop(
                 if line == "q" {
                     return Ok(0);
                 } else if line == "a" {
-                    match engine.decide(id, Decision::Approve { tree }).await {
+                    match engine
+                        .decide(id, Decision::Approve { tree: view.tree })
+                        .await
+                    {
                         Ok(updated) => {
                             run = updated;
                             print_new_events(store, id, cursor);
@@ -628,7 +631,7 @@ async fn session_loop(
                         .decide(
                             id,
                             Decision::RequestChanges {
-                                tree,
+                                tree: view.tree,
                                 comment,
                                 scope: Scope::Spec,
                             },
@@ -651,16 +654,14 @@ async fn session_loop(
                 }
             }
             Phase::AwaitingResult => {
-                let tree = engine
-                    .approval_tree(id)
+                let view = engine
+                    .approval_view(id)
                     .await
                     .map_err(|err| SessionError::Runtime(err.to_string()))?;
                 if cancel.is_cancelled() {
                     return Err(SessionError::Signal);
                 }
-                show_result(store, &run)
-                    .await
-                    .map_err(|err| SessionError::Runtime(err.to_string()))?;
+                show_result(&view);
 
                 let answer = prompt(
                     input,
@@ -676,7 +677,10 @@ async fn session_loop(
                 if line == "q" {
                     return Ok(0);
                 } else if line == "a" {
-                    match engine.decide(id, Decision::Approve { tree }).await {
+                    match engine
+                        .decide(id, Decision::Approve { tree: view.tree })
+                        .await
+                    {
                         Ok(updated) => {
                             run = updated;
                             print_new_events(store, id, cursor);
@@ -700,7 +704,7 @@ async fn session_loop(
                         .decide(
                             id,
                             Decision::RequestChanges {
-                                tree,
+                                tree: view.tree,
                                 comment,
                                 scope,
                             },
@@ -748,7 +752,7 @@ async fn session_loop(
                     return Ok(0);
                 } else if line == "r" {
                     let models = pending_models.take();
-                    match engine.retry(id, models).await {
+                    match engine.retry(id, models, None).await {
                         Ok(updated) => {
                             run = updated;
                             print_new_events(store, id, cursor);
@@ -885,11 +889,12 @@ fn print_new_events(store: &Store, id: &str, cursor: &mut usize) {
     }
 }
 
-fn show_spec(store: &Store, run: &Run) -> Result<(), CoreError> {
+fn show_spec(view: &ApprovalView) {
+    let run = &view.run;
     let Some(change) = &run.change else {
         println!("\n===== PROPUESTA PARA APROBAR =====");
         println!("La ejecución no tiene propuesta guardada.");
-        return Ok(());
+        return;
     };
     println!("\n===== PROPUESTA PARA APROBAR =====");
     println!("Título: {}", clean(&change.title));
@@ -919,65 +924,26 @@ fn show_spec(store: &Store, run: &Run) -> Result<(), CoreError> {
     show_reviews("Revisión de la propuesta", &run.spec_reviews);
 
     println!("Archivos de la propuesta en la copia:");
-    let work = Workspace::open(store.workspace_dir(&run.id)?).work();
-    let change_dir = work.join("openspec/changes").join(&change.id);
-    let mut files = Vec::new();
-    collect_files(&change_dir, "", &mut files);
-    if files.is_empty() {
+    if view.documents.is_empty() {
         println!("  (no se encontraron archivos de la propuesta)");
     }
-    for (relative, path) in files {
+    for document in &view.documents {
         println!(
             "--- openspec/changes/{}/{} ---",
             clean(&change.id),
-            clean(&relative)
+            clean(&document.path)
         );
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                print!("{}", clean(&text));
-                if !text.ends_with('\n') {
-                    println!();
-                }
-            }
-            Err(err) => {
-                println!("(no se pudo leer: {})", clean(&err.to_string()));
-            }
+        print!("{}", clean(&document.content));
+        if !document.content.ends_with('\n') {
+            println!();
         }
     }
     println!("===== FIN DE LA PROPUESTA =====\n");
     io::stdout().flush().ok();
-    Ok(())
 }
 
-fn collect_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let relative = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if meta.is_dir() {
-            collect_files(&entry.path(), &relative, out);
-        } else if meta.is_file() {
-            out.push((relative, entry.path()));
-        }
-    }
-}
-
-async fn show_result(store: &Store, run: &Run) -> Result<(), CoreError> {
+fn show_result(view: &ApprovalView) {
+    let run = &view.run;
     println!("\n===== RESULTADO PARA APROBAR =====");
     if let Some(result) = &run.result {
         println!("Archivos cambiados:");
@@ -989,7 +955,7 @@ async fn show_result(store: &Store, run: &Run) -> Result<(), CoreError> {
         }
 
         if result.modified_tests.is_empty() {
-            println!("Tests existentes modificados: ninguno");
+            println!("TESTS EXISTENTES MODIFICADOS: ninguno");
         } else {
             println!();
             println!("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
@@ -999,6 +965,15 @@ async fn show_result(store: &Store, run: &Run) -> Result<(), CoreError> {
             }
             println!("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
             println!();
+        }
+
+        if result.extended_tests.is_empty() {
+            println!("Tests existentes ampliados con líneas añadidas: ninguno");
+        } else {
+            println!("Tests existentes ampliados con líneas añadidas (no son modificaciones):");
+            for path in &result.extended_tests {
+                println!("  - {}", clean(path));
+            }
         }
 
         println!("Comprobaciones:");
@@ -1029,23 +1004,23 @@ async fn show_result(store: &Store, run: &Run) -> Result<(), CoreError> {
 
     show_reviews("Revisión del diff", &run.diff_reviews);
 
-    let base = run.base_commit.clone().ok_or_else(|| {
-        CoreError::NotFound("falta el commit de partida de la ejecución".to_owned())
-    })?;
-    let ws = Workspace::open(store.workspace_dir(&run.id)?);
-    let diff = ws.diff(&base).await?;
-    println!("Diff completo respecto a {}:", clean(&base));
-    if diff.patch.is_empty() {
-        println!("(sin cambios)");
-    } else {
-        print!("{}", clean(&diff.patch));
-        if !diff.patch.ends_with('\n') {
-            println!();
+    match &view.patch {
+        Some(patch) => {
+            let base = run.base_commit.as_deref().unwrap_or("la rama de partida");
+            println!("Diff completo respecto a {}:", clean(base));
+            if patch.is_empty() {
+                println!("(sin cambios)");
+            } else {
+                print!("{}", clean(patch));
+                if !patch.ends_with('\n') {
+                    println!();
+                }
+            }
         }
+        None => println!("Sin diff disponible para este resultado."),
     }
     println!("===== FIN DEL RESULTADO =====\n");
     io::stdout().flush().ok();
-    Ok(())
 }
 
 fn print_changed_file(prefix: &str, file: &ChangedFile) {
