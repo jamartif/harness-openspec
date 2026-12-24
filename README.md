@@ -94,12 +94,59 @@ npm run tauri build -- --debug --no-bundle
 
 Los tests de Rust usan CLI falsas en una carpeta temporal y los de la interfaz sustituyen la llamada a Tauri, así que no necesitan cuentas ni CLI reales.
 
+## Probar el motor desde la terminal
+
+El ejemplo `crates/core/examples/run.rs` ejecuta el motor completo sin interfaz. La ventana de la app sigue sin ejecutar trabajos; esto es solo un programa de terminal para probar el motor y gasta cuota real de tus cuentas de Claude y OpenCode.
+
+Necesita `git`, `openspec` 2.4.x y las CLI de los agentes instaladas y con sesión iniciada. Para probar la mejora de la demo desde la raíz del repositorio:
+
+```sh
+tmp=$(mktemp -d)
+cp -R fixtures/demo "$tmp/demo"
+(
+  cd "$tmp/demo"
+  git init -q -b main
+  git add -A
+  git -c user.name=Harness -c user.email=harness@localhost commit -q -m inicial
+)
+cargo run --locked -p harness-core --example run -- \
+  "$tmp/demo" main \
+  "Añade envío gratis cuando el importe del carrito tras aplicar el descuento sea de 50 € o más. Mantén el envío de 4,95 € por debajo de ese importe y añade tests que cubran el límite." \
+  --check "tests=node --test"
+```
+
+Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer` y `--implementer` (`cli:modelo`, con `claude` u `opencode`) y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
+
+Durante la ejecución se ven los eventos con su hora y tipo. Cuando el motor espera aprobación muestra la propuesta o el resultado y admite estas órdenes por la entrada estándar:
+
+- `a`: aprobar lo mostrado.
+- `c <comentario>`: pedir cambios en la propuesta o en el código (según la fase).
+- `e <comentario>`: pedir cambios en lo especificado, solo al ver el resultado.
+- `r`: reintentar cuando el motor necesita ayuda.
+- `d`: descartar cuando necesita ayuda (pide confirmación escribiendo el id).
+- `q`: salir sin aprobar ni descartar; el fin de la entrada equivale a `q`.
+
+Al empezar, el programa imprime el id, la carpeta de datos y la orden exacta para reanudar, por ejemplo:
+
+```sh
+cargo run --locked -p harness-core --example run -- --resume <id> --data <carpeta>
+```
+
+El ejemplo imprime esa orden con la ruta del ejecutable compilado. Al reanudar se pueden indicar modelos; se aplican al reintentar y los no indicados conservan el valor guardado. `Ctrl-C` o `SIGTERM` cancelan los procesos en marcha y dejan la ejecución lista para reanudar.
+
+**Riesgo:** las comprobaciones ejecutan código escrito por el agente con los permisos del usuario, sin sandbox. El entorno no lleva secretos y se ejecutan los comandos que elijas, pero es el mismo riesgo que ejecutar los tests de otra rama. Los agentes tampoco son reales en los tests automáticos: las pruebas usan CLI falsas.
+
 ## Estructura
 
 ```text
-crates/agents/     detección de agentes, sin dependencia de Tauri
+crates/agents/     detección de agentes y adaptadores de ejecución
+crates/runner/     ejecución de procesos con límite, cancelación y limpieza
+crates/workspace/  copia privada, protección, commits, diff y entrega
+crates/core/       estado, almacén, OpenSpec, comprobaciones, motor y ejemplo run
 src-tauri/         ventana de la app y comando detect_agents
 ui/                Svelte 5, TypeScript y Vite
+fixtures/demo/     proyecto de demostración sin .git
+fixtures/README.md tareas conocidas de la demo
 openspec/          cambios y especificaciones
 docs/PLAN.md       plan de la aplicación
 scripts/           script de preparación para OpenSpec y EGM
