@@ -27,4 +27,4 @@
 ## 4. Demostración
 
 - [x] 4.1 Crear `crates/core/examples/run.rs` y documentar su uso en `README.md`; verificar que compila, muestra su ayuda y rechaza argumentos incorrectos
-- [ ] 4.2 (Orquestador) Recorrer la mejora de la demostración con agentes reales, cerrar y reanudar a mitad, y anotar en `docs/PLAN.md` el resultado, el uso y los fallos encontrados
+- [x] 4.2 (Orquestador) Recorrer la mejora de la demostración con agentes reales, cerrar y reanudar a mitad, y anotar en `docs/PLAN.md` el resultado, el uso y los fallos encontrados

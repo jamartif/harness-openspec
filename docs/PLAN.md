@@ -191,6 +191,15 @@ Cambios: `add-lite-change-run` (motor, sin interfaz) y `add-change-run-ui` (vent
 
 **Salida:** la app resuelve la mejora del repositorio de prueba sin tocar la copia original, y se puede cerrar y reanudar a mitad.
 
+**Recorrido del motor con agentes reales** (24-12-2026, demo, desde terminal):
+
+- Mejora del envío gratis entregada en una rama, con los 12 tests originales y 8 nuevos en verde. Claude Opus 5.6 redactó y revisó; DeepSeek v4.1 Flash implementó a la primera. Unos 70 segundos de agentes; Claude informó de 0,52 USD y OpenCode no informa del coste.
+- La rama activa, los archivos, el índice y la configuración del repositorio de origen no cambiaron.
+- Con cada agente trabajando, la copia no contenía el `.env`, un enlace hacia fuera, `.git` ni un `opencode.json` que abría permisos.
+- Interrumpido con Ctrl-C durante la redacción y con `kill -9` durante la implementación: al reanudar no quedó ningún agente vivo y solo se repitió la fase cortada.
+- Fallos que solo aparecieron aquí, ya corregidos: Claude rechaza un esquema JSON con `$schema`; el programa no salía con Ctrl-C mientras esperaba una orden; un archivo seguido por git e ignorado parecía borrado; la especificación archivada quedaba con el propósito de relleno de OpenSpec.
+- Pendiente para la ventana: añadir tests a un archivo existente se avisa igual que modificar los que ya había; conviene distinguirlo.
+
 ### Fase 2 — Proyectos reales y bugs
 
 Cambios: `add-project-onboarding`, `add-bug-workflow`
