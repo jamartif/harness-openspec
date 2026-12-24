@@ -6,10 +6,11 @@ edition = "2021"
 [dependencies]
 ariadna-process = { git = "https://github.com/jamartif/Ariadna", rev = "f08b4eb77a9a0bbcead4b472d368ad9fc132c543" }
 futures = "0.3"
+harness-runner = { path = "../runner" }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
-
-[dev-dependencies]
 tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio-util = "0.7"

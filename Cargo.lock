@@ -1189,11 +1189,14 @@ version = "0.1.0"
 dependencies = [
  "ariadna-process",
  "futures",
+ "harness-runner",
  "regex",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.24",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1215,6 +1218,20 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "harness-workspace"
+version = "0.1.0"
+dependencies = [
+ "harness-runner",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-util",
+ "walkdir",
 ]
 
 [[package]]

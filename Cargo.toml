@@ -1,3 +1,3 @@
 [workspace]
-members = ["crates/agents", "crates/runner", "src-tauri"]
+members = ["crates/agents", "crates/runner", "crates/workspace", "src-tauri"]
 resolver = "2"
