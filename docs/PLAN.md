@@ -316,7 +316,7 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 
 **Comprobación de especificaciones** (`add-drift-report`, 24-12-2026, en la ventana con Claude Sonnet 5.6):
 
-- Sobre este repositorio dio 22 diferencias en 7 capacidades, contrastadas a mano: todas son ciertas. Cinco venían de cambios sin archivar; ahora se pide al agente que no informe de lo que ya recoge un cambio en curso. Las otras 17 se resuelven en `settle-spec-drift`.
+- Sobre este repositorio dio 22 diferencias en 7 capacidades, contrastadas a mano: todas son ciertas. Cuatro venían de cambios sin archivar; ahora se pide al agente que no informe de lo que ya recoge un cambio en curso. Las otras 18 se resuelven en `settle-spec-drift`.
 - En un proyecto pequeño con dos desviaciones preparadas, encontró la que nadie recogía, no informó de la que ya estaba en un cambio en curso y vio un test mal corregido.
 - Una petición preparada desde el informe corrigió solo la especificación y se entregó sin tocar el código. **Fallo encontrado:** el redactor resumió el requisito y perdió reglas vigentes. Los revisores no reciben la especificación actual y la ventana no enseña qué se quita. Se corrige en `protect-current-specs`.
 - Es cara en proyectos medianos: aquí, 4,7 millones de tokens de entrada (con caché) y 5,14 $ equivalentes en 3 minutos. La pantalla avisa antes de empezar.
