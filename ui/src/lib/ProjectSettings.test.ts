@@ -64,6 +64,7 @@ async function renderSettings(
   extra: {
     onSaved?: (p: Project) => void;
     onRemoved?: (id: string) => void;
+    onBack?: () => void;
     detectOnOpen?: boolean;
     onDetectOnOpenConsumed?: () => void;
     onConfigDirtyChange?: (dirty: boolean) => void;
@@ -225,7 +226,7 @@ describe('ProjectSettings', () => {
     await renderSettings(project, { onSaved });
 
     expect(
-      screen.queryByText('Tienes cambios sin guardar.'),
+      screen.queryByText('Hay cambios sin guardar'),
     ).not.toBeInTheDocument();
 
     const name = screen.getByLabelText('Nombre');
@@ -259,10 +260,10 @@ describe('ProjectSettings', () => {
     await user.type(drafterModel, 'nuevo-modelo');
 
     expect(
-      screen.getByText('Tienes cambios sin guardar.'),
+      screen.getByText('Hay cambios sin guardar'),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
 
     await waitFor(() => expect(updateProjectMock).toHaveBeenCalledTimes(1));
     expect(updateProjectMock).toHaveBeenCalledWith({
@@ -287,7 +288,7 @@ describe('ProjectSettings', () => {
     expect(onSaved).toHaveBeenCalledWith(updateProjectMock.mock.calls[0][0]);
     expect(await screen.findByText('Cambios guardados.')).toBeInTheDocument();
     expect(
-      screen.queryByText('Tienes cambios sin guardar.'),
+      screen.queryByText('Hay cambios sin guardar'),
     ).not.toBeInTheDocument();
     expect(getProjectDraft(project.id, 'config')).toBe('');
   });
@@ -302,7 +303,7 @@ describe('ProjectSettings', () => {
     await user.type(name, 'Borrador local');
 
     expect(
-      screen.getByText('Tienes cambios sin guardar.'),
+      screen.getByText('Hay cambios sin guardar'),
     ).toBeInTheDocument();
 
     const remote = makeProject({ name: 'Actualizado en segundo plano' });
@@ -310,7 +311,7 @@ describe('ProjectSettings', () => {
 
     expect(screen.getByLabelText('Nombre')).toHaveValue('Borrador local');
     expect(
-      screen.getByText('Tienes cambios sin guardar.'),
+      screen.getByText('Hay cambios sin guardar'),
     ).toBeInTheDocument();
     expect(getProjectDraft(project.id, 'config')).toContain('Borrador local');
 
@@ -321,7 +322,7 @@ describe('ProjectSettings', () => {
     );
     expect(screen.getByLabelText('Nombre')).toHaveValue('Borrador local');
     expect(
-      screen.getByText('Tienes cambios sin guardar.'),
+      screen.getByText('Hay cambios sin guardar'),
     ).toBeInTheDocument();
   });
 
@@ -369,7 +370,8 @@ describe('ProjectSettings', () => {
     });
 
     await renderSettings(project);
-    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await user.type(screen.getByLabelText('Nombre'), 'x');
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
 
     expect(await screen.findByText('Revisa los campos marcados.')).toBeInTheDocument();
 
@@ -423,7 +425,8 @@ describe('ProjectSettings', () => {
     });
 
     await renderSettings(project);
-    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await user.type(screen.getByLabelText('Nombre'), 'x');
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
 
     const command = screen.getByLabelText('Comando de la comprobación 1');
     await waitFor(() => expect(command).toHaveFocus());
@@ -610,7 +613,7 @@ describe('ProjectSettings', () => {
     expect(updateProjectMock).not.toHaveBeenCalled();
     expect(getProjectDraft(project.id, 'config')).toContain('npm install');
     expect(
-      screen.getByText('Tienes cambios sin guardar.'),
+      screen.getByText('Hay cambios sin guardar'),
     ).toBeInTheDocument();
   });
 
@@ -634,7 +637,7 @@ describe('ProjectSettings', () => {
     expect(screen.getAllByLabelText(/Comando de preparación/)).toHaveLength(1);
     expect(screen.getAllByLabelText(/Nombre de la comprobación/)).toHaveLength(1);
     expect(
-      screen.queryByText('Tienes cambios sin guardar.'),
+      screen.queryByText('Hay cambios sin guardar'),
     ).not.toBeInTheDocument();
   });
 
@@ -811,9 +814,113 @@ describe('ProjectSettings', () => {
     await user.type(name, 'Nuevo');
     expect(onConfigDirtyChange).toHaveBeenLastCalledWith(true);
 
-    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
     await waitFor(() =>
       expect(onConfigDirtyChange).toHaveBeenLastCalledWith(false),
     );
+  });
+  it('muestra las secciones con sus avisos de riesgo y el botón de volver', async () => {
+    const user = userEvent.setup();
+    const onBack = vi.fn();
+    const project = makeProject({ name: 'Tienda' });
+    await renderSettings(project, { onBack });
+
+    for (const name of [
+      'Proyecto',
+      'Preparación',
+      'Comprobaciones',
+      'Modelos',
+      'Quitar proyecto',
+    ]) {
+      expect(
+        screen.getByRole('heading', { name, level: 2 }),
+      ).toBeInTheDocument();
+    }
+    expect(
+      screen.getByText(/Las comprobaciones ejecutan código escrito por agentes/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /El código del proyecto se envía a los proveedores de los modelos elegidos/,
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Volver a Tienda' }),
+    );
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('solo muestra la barra de guardar con cambios y Descartar cambios restaura el borrador', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Original' });
+    await renderSettings(project);
+
+    expect(
+      screen.queryByText('Hay cambios sin guardar'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Descartar cambios' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument();
+
+    const name = screen.getByLabelText('Nombre');
+    await user.clear(name);
+    await user.type(name, 'Nuevo');
+
+    expect(screen.getByText('Hay cambios sin guardar')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Descartar cambios' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Guardar' })).toBeInTheDocument();
+    expect(getProjectDraft(project.id, 'config')).toContain('Nuevo');
+
+    await user.click(
+      screen.getByRole('button', { name: 'Descartar cambios' }),
+    );
+
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Original');
+    expect(
+      screen.queryByText('Hay cambios sin guardar'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument();
+    expect(getProjectDraft(project.id, 'config')).toBe('');
+  });
+
+  it('conserva el borrador al salir con Volver sin guardar', async () => {
+    const user = userEvent.setup();
+    const onBack = vi.fn();
+    const project = makeProject({ id: 'p1', name: 'Original' });
+    const view = await renderSettings(project, { onBack });
+
+    const setupButton = screen.getByRole('button', {
+      name: 'Añadir comando de preparación',
+    });
+    await user.click(setupButton);
+    await user.type(
+      screen.getByLabelText('Comando de preparación 1'),
+      'npm ci',
+    );
+
+    await user.click(
+      screen.getByRole('button', { name: 'Volver a Original' }),
+    );
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(getProjectDraft(project.id, 'config')).toContain('npm ci');
+
+    view.unmount();
+    await renderSettings(project);
+    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
+      'npm ci',
+    );
+    expect(screen.getByText('Hay cambios sin guardar')).toBeInTheDocument();
+  });
+  it('con detectOnOpen apagado no lanza la detección automática', async () => {
+    await renderSettings(makeProject());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(suggestCommandsMock).not.toHaveBeenCalled();
   });
 });

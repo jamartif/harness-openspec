@@ -79,16 +79,29 @@ describe('sistema visual en app.css', () => {
     expect(css).toContain('outline: 2px solid var(--tinta);');
   });
 
-  it('monta el marco de la ventana con una fila real de 28px', () => {
+  it('monta el marco de la ventana con una fila real de 28px y sin pantallas antiguas', () => {
     expect(css).toContain('grid-template-rows: 28px minmax(0, 1fr);');
     expect(css).toContain('.titlebar');
     expect(css).toContain('height: 28px;');
-    expect(css).toContain('.screen-legacy');
+    expect(css).not.toContain('.screen-legacy');
     expect(css).toContain('overflow-y: auto;');
     const contentRule = css.match(/\.content\s*\{([^}]*)\}/)?.[1] ?? '';
     expect(contentRule).toContain('min-height: 0');
     expect(contentRule).toContain('overflow: hidden');
     expect(contentRule).not.toContain('padding');
     expect(contentRule).not.toContain('max-width');
+  });
+
+  it('conserva las clases globales que usan las demás pantallas', () => {
+    for (const selector of [
+      '.notice',
+      '.hint',
+      '.muted',
+      '.field',
+      '.field-error',
+      '.visually-hidden',
+    ]) {
+      expect(css).toContain(selector);
+    }
   });
 });

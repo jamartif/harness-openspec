@@ -1,12 +1,6 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
-  import {
-    listRuns,
-    startRun,
-    toAppError,
-    type Project,
-    type RunSummary,
-  } from './api';
+  import { onDestroy, untrack } from 'svelte';
+  import { startRun, toAppError, type Project, type RunSummary } from './api';
   import {
     clearRequestDraft,
     clearRequestKindDraft,
@@ -16,40 +10,45 @@
     setRequestKindDraft,
     type RequestKind,
   } from './drafts';
-  import { runStatusText } from './phases';
   import { hasDirtyConfigDraft } from './config';
-  import ProjectSettings from './ProjectSettings.svelte';
+  import { isWaiting, runGroup, runLine, type RunGroup } from './phases';
+  import { relativeTime } from './format';
+  import RunDot from './RunDot.svelte';
 
   type Props = {
     project: Project;
-    openSettingsInitially?: boolean;
-    detectOnOpen?: boolean;
-    onDetectOnOpenConsumed?: () => void;
+    runs?: RunSummary[];
+    runsLoading?: boolean;
+    runsError?: string | null;
+    warnings?: string[];
     onOpenRun: (runId: string) => void;
-    onProjectUpdated: (project: Project) => void;
-    onProjectRemoved: (id: string) => void;
+    onRunStarted?: (runId: string) => void;
+    onOpenSettings: () => void;
   };
 
   let {
     project,
-    openSettingsInitially = false,
-    detectOnOpen = false,
-    onDetectOnOpenConsumed,
+    runs = [],
+    runsLoading = false,
+    runsError = null,
+    warnings = [],
     onOpenRun,
-    onProjectUpdated,
-    onProjectRemoved,
+    onRunStarted,
+    onOpenSettings,
   }: Props = $props();
 
   const initialProject = untrack(() => project);
-  const initiallyOpen = untrack(() => openSettingsInitially);
-  let settingsOpen = $state(initiallyOpen);
-  let settingsSection = $state<HTMLElement>();
-  let configDirty = $state(hasDirtyConfigDraft(initialProject));
-  let pendingDetect = $state(untrack(() => detectOnOpen));
   let requestText = $state(getRequestDraft(initialProject.id));
   let requestKind = $state<RequestKind>(getRequestKindDraft(initialProject.id));
   let requestError = $state<string | null>(null);
   let submitting = $state(false);
+  let visibleFinished = $state(10);
+  let currentProjectId = initialProject.id;
+  let destroyed = false;
+
+  onDestroy(() => {
+    destroyed = true;
+  });
 
   const isBug = $derived(requestKind === 'bug');
   const requestLabel = $derived(
@@ -57,102 +56,45 @@
   );
   const requestHelp = $derived(
     isBug
-      ? 'Di qué esperabas, qué ocurre y cómo provocarlo. Pulsa Cmd+Intro para empezar.'
-      : 'Describe el cambio que quieres. Pulsa Cmd+Intro para empezar.',
+      ? 'Cuenta qué falla: qué esperabas, qué ocurre y cómo provocarlo.'
+      : 'Describe el cambio que quieres.',
   );
+  const configDirty = $derived(hasDirtyConfigDraft(project));
 
-  let runs = $state<RunSummary[]>([]);
-  let warnings = $state<string[]>([]);
-  let runsLoading = $state(true);
-  let runsError = $state<string | null>(null);
+  const GROUPS: RunGroup[] = [
+    'Te esperan',
+    'En marcha',
+    'En pausa',
+    'Terminadas',
+  ];
 
-  let currentProjectId = initialProject.id;
-  let generation = 0;
-  let inFlightGeneration: number | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let destroyed = false;
-
-  function clearTimer() {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
+  const grouped = $derived.by(() => {
+    const buckets = new Map<RunGroup, RunSummary[]>();
+    for (const name of GROUPS) buckets.set(name, []);
+    for (const run of runs) {
+      buckets.get(runGroup(run))?.push(run);
     }
-  }
-
-  function scheduleRefresh(projectGeneration: number, projectId: string) {
-    clearTimer();
-    if (destroyed || projectGeneration !== generation) return;
-    if (!runs.some((run) => run.working)) return;
-    timer = setTimeout(() => {
-      timer = null;
-      void refreshRuns(projectGeneration, projectId);
-    }, 3000);
-  }
-
-  async function refreshRuns(projectGeneration: number, projectId: string) {
-    if (
-      destroyed ||
-      projectGeneration !== generation ||
-      inFlightGeneration === projectGeneration
-    ) {
-      return;
-    }
-    inFlightGeneration = projectGeneration;
-    try {
-      const result = await listRuns(projectId);
-      if (destroyed || projectGeneration !== generation) return;
-      runs = result.items;
-      warnings = result.warnings;
-      runsError = null;
-      runsLoading = false;
-    } catch (error) {
-      if (destroyed || projectGeneration !== generation) return;
-      runsLoading = false;
-      runsError = toAppError(error).message;
-    } finally {
-      if (inFlightGeneration === projectGeneration) {
-        inFlightGeneration = null;
-      }
-      if (!destroyed && projectGeneration === generation) {
-        scheduleRefresh(projectGeneration, projectId);
-      }
-    }
-  }
-
-  function startForProject(projectId: string) {
-    currentProjectId = projectId;
-    generation += 1;
-    inFlightGeneration = null;
-    clearTimer();
-    runs = [];
-    warnings = [];
-    runsError = null;
-    runsLoading = true;
-    requestText = getRequestDraft(projectId);
-    requestKind = getRequestKindDraft(projectId);
-    requestError = null;
-    void showProject(generation, projectId, openSettingsInitially);
-  }
-
-  onMount(() => {
-    destroyed = false;
-    startForProject(project.id);
-    return () => {
-      destroyed = true;
-      generation += 1;
-      clearTimer();
-    };
+    return GROUPS.map((name) => ({
+      name,
+      runs: buckets.get(name) ?? [],
+    })).filter((group) => group.runs.length > 0);
   });
+
+  const finishedCount = $derived(
+    grouped.find((group) => group.name === 'Terminadas')?.runs.length ?? 0,
+  );
+  const hasMoreFinished = $derived(finishedCount > visibleFinished);
 
   $effect(() => {
     const incoming = project;
-    const initiallyOpen = openSettingsInitially;
     untrack(() => {
       if (incoming.id !== currentProjectId) {
-        settingsOpen = initiallyOpen;
-        startForProject(incoming.id);
+        currentProjectId = incoming.id;
+        requestText = getRequestDraft(incoming.id);
+        requestKind = getRequestKindDraft(incoming.id);
+        requestError = null;
+        visibleFinished = 10;
       }
-      configDirty = hasDirtyConfigDraft(incoming);
     });
   });
 
@@ -181,42 +123,14 @@
       if (destroyed || projectId !== project.id) return;
       requestText = '';
       requestKind = 'change';
-      onOpenRun(runId);
+      if (onRunStarted) onRunStarted(runId);
+      else onOpenRun(runId);
     } catch (error) {
       if (projectId === project.id) requestError = toAppError(error).message;
     } finally {
       submitting = false;
     }
   }
-
-  /** Al abrir ya desplegada (alta, enlace desde una ejecución), queda a la vista. */
-  async function showProject(
-    projectGeneration: number,
-    projectId: string,
-    revealSettings: boolean,
-  ) {
-    // Después de cargar la lista, que está encima y desplazaría la configuración.
-    await refreshRuns(projectGeneration, projectId);
-    if (!revealSettings) return;
-    await tick();
-    if (destroyed || projectGeneration !== generation) return;
-    settingsSection?.scrollIntoView?.({ block: 'start' });
-  }
-
-  function handleDetectConsumed() {
-    pendingDetect = false;
-    onDetectOnOpenConsumed?.();
-  }
-
-  let lastDetectOnOpen = untrack(() => detectOnOpen);
-  $effect(() => {
-    const shouldDetect = detectOnOpen;
-    untrack(() => {
-      if (shouldDetect && !lastDetectOnOpen) pendingDetect = true;
-      if (!shouldDetect) pendingDetect = false;
-      lastDetectOnOpen = shouldDetect;
-    });
-  });
 
   function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
@@ -229,53 +143,86 @@
       void submitRequest();
     }
   }
+
+  function kindLabel(run: RunSummary): string {
+    return run.kind === 'bug' ? 'Bug' : 'Cambio';
+  }
+
+  function displayedRuns(group: { name: RunGroup; runs: RunSummary[] }) {
+    if (group.name !== 'Terminadas') return group.runs;
+    return group.runs.slice(0, visibleFinished);
+  }
 </script>
 
 <section class="project-view" aria-labelledby="project-title">
-  <header class="project-header">
-    <h1 id="project-title">{project.name}</h1>
-    <p class="muted repo-path">{project.config.repo}</p>
+  <header class="project-head">
+    <div class="project-heading">
+      <h1 id="project-title" tabindex="-1">{project.name}</h1>
+      <p class="repo-path">{project.config.repo}</p>
+      <p class="project-summary">
+        Parte de la rama {project.config.baseBranch}, con {project.config.checks
+          .length}
+        {project.config.checks.length === 1
+          ? 'comprobación'
+          : 'comprobaciones'}
+      </p>
+    </div>
+    <button type="button" class="settings-button" onclick={onOpenSettings}>
+      Configuración
+    </button>
   </header>
 
-  <form class="request-form" onsubmit={handleSubmit}>
-    <fieldset class="request-kind">
-      <legend>Tipo de petición</legend>
-      <label class="kind-option">
-        <input
-          type="radio"
-          name="request-kind"
-          value="change"
-          checked={requestKind === 'change'}
-          onchange={() => updateKind('change')}
-        />
-        Cambio
-      </label>
-      <label class="kind-option">
-        <input
-          type="radio"
-          name="request-kind"
-          value="bug"
-          checked={requestKind === 'bug'}
-          onchange={() => updateKind('bug')}
-        />
-        Bug
-      </label>
-    </fieldset>
-    <div class="field">
-      <label for="request-text">{requestLabel}</label>
-      <textarea
-        id="request-text"
-        bind:value={requestText}
-        oninput={(event) => updateRequest(event.currentTarget.value)}
-        onkeydown={handleRequestKeydown}
-        aria-describedby="request-help"
-      ></textarea>
-      <p id="request-help" class="hint">{requestHelp}</p>
-    </div>
+  <form class="request-card" onsubmit={handleSubmit}>
+    <label class="visually-hidden" for="request-text">{requestLabel}</label>
+    <textarea
+      id="request-text"
+      class="request-input"
+      bind:value={requestText}
+      placeholder={requestHelp}
+      oninput={(event) => updateRequest(event.currentTarget.value)}
+      onkeydown={handleRequestKeydown}
+      aria-describedby="request-cmd-hint"
+    ></textarea>
     {#if requestError}
-      <p class="notice error" role="alert">{requestError}</p>
+      <p class="notice error request-error" role="alert">{requestError}</p>
     {/if}
-    <div class="request-actions">
+    <div class="request-footer">
+      <fieldset class="request-kind">
+        <legend class="visually-hidden">Tipo de petición</legend>
+        <label class="kind-option" class:selected={requestKind === 'change'}>
+          <input
+            type="radio"
+            name="request-kind"
+            value="change"
+            checked={requestKind === 'change'}
+            onchange={() => updateKind('change')}
+          />
+          <span>Cambio</span>
+        </label>
+        <label class="kind-option" class:selected={requestKind === 'bug'}>
+          <input
+            type="radio"
+            name="request-kind"
+            value="bug"
+            checked={requestKind === 'bug'}
+            onchange={() => updateKind('bug')}
+          />
+          <span>Bug</span>
+        </label>
+      </fieldset>
+      <span id="request-cmd-hint" class="cmd-hint">Cmd+Intro</span>
+      <button
+        type="submit"
+        class="primary start-button"
+        disabled={submitting || requestText.trim() === ''}
+      >
+        Empezar
+      </button>
+    </div>
+  </form>
+
+  {#if configDirty || project.config.checks.length === 0}
+    <div class="project-notices">
       {#if configDirty}
         <p class="notice warning" role="status">
           Hay cambios de configuración sin guardar: no se usarán.
@@ -286,18 +233,14 @@
           Este proyecto no tiene comprobaciones: el cambio no se verificará.
         </p>
       {/if}
-      <button
-        type="submit"
-        class="primary"
-        disabled={submitting || requestText.trim() === ''}
-      >
-        Empezar
+      <button type="button" class="open-settings" onclick={onOpenSettings}>
+        Abrir configuración
       </button>
     </div>
-  </form>
+  {/if}
 
-  <section aria-labelledby="runs-title">
-    <h2 id="runs-title">Ejecuciones</h2>
+  <section class="runs-section" aria-labelledby="runs-title">
+    <h2 id="runs-title" class="visually-hidden">Ejecuciones</h2>
     {#if runsLoading && runs.length === 0}
       <p class="notice" role="status">Cargando ejecuciones…</p>
     {/if}
@@ -315,132 +258,190 @@
       </div>
     {/if}
     {#if !runsLoading && runs.length === 0}
-      <p class="muted">Todavía no hay ejecuciones en este proyecto.</p>
+      <p class="empty-runs muted">Aquí verás lo que pidas.</p>
     {/if}
-    {#if runs.length > 0}
-      <ul class="run-list">
-        {#each runs as run (run.id)}
-          <li>
-            <button
-              type="button"
-              class="run-item"
-              onclick={() => onOpenRun(run.id)}
-            >
-              <span class="run-title">{run.title || run.request}</span>
-              <span class="run-status">
-                {run.kind === 'bug'
-                  ? `Bug · ${runStatusText(run.phase, run.working)}`
-                  : runStatusText(run.phase, run.working)}
-              </span>
-            </button>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </section>
-
-  <section
-    class="settings-section"
-    aria-label="Configuración"
-    bind:this={settingsSection}
-  >
-    <button
-      type="button"
-      class="disclosure"
-      aria-expanded={settingsOpen}
-      aria-controls="project-settings-panel"
-      onclick={() => {
-        settingsOpen = !settingsOpen;
-      }}
-    >
-      Configuración
-    </button>
-    {#if settingsOpen}
-      <div id="project-settings-panel" class="settings-panel">
-        <ProjectSettings
-          {project}
-          detectOnOpen={pendingDetect}
-          onDetectOnOpenConsumed={handleDetectConsumed}
-          onConfigDirtyChange={(dirty) => {
-            configDirty = dirty;
-          }}
-          onSaved={onProjectUpdated}
-          onRemoved={onProjectRemoved}
-        />
+    {#each grouped as group (group.name)}
+      <div class="run-group" class:waiting={group.name === 'Te esperan'}>
+        <h3 class="group-title">{group.name}</h3>
+        <ul class="run-list">
+          {#each displayedRuns(group) as run (run.id)}
+            <li class="run-row">
+              <button
+                type="button"
+                class="run-open"
+                onclick={() => onOpenRun(run.id)}
+              >
+                <RunDot
+                  phase={run.phase}
+                  working={run.working}
+                  taskCount={run.taskCount}
+                  stopped={run.stopped}
+                />
+                <span class="run-text">
+                  <span class="run-title">{run.title || run.request}</span>
+                  <span class="run-line">{runLine(run)}</span>
+                  <span class="run-meta">
+                    {kindLabel(run)}, pedido {relativeTime(run.createdAt)}
+                  </span>
+                </span>
+              </button>
+              {#if isWaiting(run)}
+                <button
+                  type="button"
+                  class="review-button"
+                  onclick={() => onOpenRun(run.id)}
+                >
+                  Revisar
+                </button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+        {#if group.name === 'Terminadas' && hasMoreFinished}
+          <button
+            type="button"
+            class="more-button"
+            onclick={() => {
+              visibleFinished += 10;
+            }}
+          >
+            Ver más
+          </button>
+        {/if}
       </div>
-    {/if}
+    {/each}
   </section>
 </section>
 
 <style>
   .project-view {
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 22px 24px 24px;
+  }
+
+  .project-head {
     display: flex;
-    flex-direction: column;
-    gap: 1.5rem;
+    align-items: flex-start;
+    gap: 12px;
+    min-width: 0;
+    margin-bottom: 14px;
+  }
+
+  .project-heading {
+    flex: 1;
     min-width: 0;
   }
 
-  .project-header {
-    min-width: 0;
+  .project-heading h1 {
+    margin: 0 0 3px;
+    overflow-wrap: anywhere;
   }
 
-  .project-header h1 {
-    margin-bottom: 0.25rem;
+  .project-heading h1:focus-visible {
+    outline: 2px solid var(--tinta);
+    outline-offset: 2px;
+  }
+
+  .repo-path,
+  .project-summary {
+    margin: 0;
+    color: var(--tenue);
+    font-size: 13px;
     overflow-wrap: anywhere;
   }
 
   .repo-path {
-    margin: 0;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.9rem;
-    overflow-wrap: anywhere;
   }
 
-  .request-form {
+  .project-summary {
+    margin-top: 1px;
+  }
+
+  .settings-button {
+    flex: none;
+  }
+
+  .request-card {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 10px;
     min-width: 0;
-    padding: 1rem;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
+    margin: 0 0 18px;
+    padding: 14px 16px 12px;
+    border: 1px solid var(--linea);
+    border-radius: 14px;
+    background: var(--hoja);
   }
 
-  .request-actions .notice {
+  .request-input {
+    width: 100%;
+    min-width: 0;
+    min-height: 72px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--tinta);
+    font: inherit;
+    font-size: 15px;
+    line-height: 1.5;
+    resize: vertical;
+  }
+
+  .request-input:focus-visible {
+    outline: 2px solid var(--tinta);
+    outline-offset: 4px;
+  }
+
+  .request-input::placeholder {
+    color: var(--tenue);
+  }
+
+  .request-error {
     margin: 0;
   }
 
-  .request-actions {
+  .request-footer {
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.75rem;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
     min-width: 0;
   }
 
   .request-kind {
-    display: flex;
-    flex-wrap: wrap;
+    display: inline-flex;
+    flex: none;
     align-items: center;
-    gap: 0.5rem 1rem;
-    min-width: 0;
+    gap: 2px;
     margin: 0;
-    padding: 0;
+    padding: 2px;
     border: 0;
-  }
-
-  .request-kind > legend {
-    margin-bottom: 0.35rem;
-    padding: 0;
-    font-weight: 600;
+    border-radius: 8px;
+    background: var(--lienzo);
   }
 
   .kind-option {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: var(--tenue);
+    font-size: 13px;
     cursor: pointer;
+  }
+
+  .kind-option.selected {
+    border-color: var(--linea);
+    background: var(--hoja);
+    color: var(--tinta);
+    font-weight: 600;
   }
 
   .kind-option input {
@@ -448,50 +449,155 @@
     min-width: 0;
     margin: 0;
     padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    accent-color: var(--tinta);
+  }
+
+  .kind-option:has(input:focus-visible) {
+    outline: 2px solid var(--tinta);
+    outline-offset: 2px;
+  }
+
+  .cmd-hint {
+    flex: 1;
+    min-width: 0;
+    color: var(--tenue);
+    font-size: 12.5px;
+    text-align: right;
+  }
+
+  .start-button {
+    flex: none;
+  }
+
+  .project-notices {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    margin: 0 0 18px;
+  }
+
+  .project-notices .notice {
+    width: 100%;
+    margin: 0;
+  }
+
+  .runs-section {
+    min-width: 0;
+  }
+
+  .empty-runs {
+    margin: 0;
+  }
+
+  .run-group {
+    min-width: 0;
+  }
+
+  .run-group + .run-group {
+    margin-top: 18px;
+  }
+
+  .group-title {
+    margin: 0 0 4px;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--tinta);
+  }
+
+  .run-group.waiting .group-title {
+    color: var(--turno);
   }
 
   .run-list {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
     margin: 0;
     padding: 0;
     list-style: none;
+    min-width: 0;
   }
 
-  .run-item {
+  .run-row {
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 9px 2px;
+    border-top: 1px solid var(--linea);
+  }
+
+  .run-open {
+    display: flex;
+    flex: 1;
     align-items: flex-start;
-    gap: 0.15rem;
-    width: 100%;
-    padding: 0.75rem 0.9rem;
+    gap: 12px;
+    min-width: 0;
+    padding: 2px 0;
+    border: 1px solid transparent;
+    background: transparent;
     text-align: left;
+    font-weight: 400;
+  }
+
+  .run-open:hover:not(:disabled) {
+    background: transparent;
+  }
+
+  .run-open:hover .run-title {
+    text-decoration: underline;
+  }
+
+  .run-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
   }
 
   .run-title {
-    font-weight: 600;
+    display: block;
+    min-width: 0;
+    color: var(--tinta);
+    font-weight: 550;
     overflow-wrap: anywhere;
   }
 
-  .run-status {
-    color: var(--muted);
-    font-weight: 400;
-    font-size: 0.9rem;
-  }
-
-  .settings-section {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
+  .run-line,
+  .run-meta {
+    display: block;
     min-width: 0;
+    color: var(--tenue);
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
   }
 
-  .disclosure {
-    align-self: flex-start;
+  .review-button,
+  .more-button {
+    flex: none;
   }
 
-  .settings-panel {
-    min-width: 0;
+  .more-button {
+    margin-top: 8px;
+  }
+
+  @media (max-width: 560px) {
+    .project-view {
+      padding: 16px 14px 20px;
+    }
+
+    .project-head {
+      flex-wrap: wrap;
+    }
+
+    .cmd-hint {
+      display: none;
+    }
   }
 </style>

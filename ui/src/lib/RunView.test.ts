@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   act,
   fireEvent,
@@ -17,10 +19,12 @@ import {
 import type {
   ApprovalView,
   Change,
+  ResultSummary,
   Run,
   RunDetails,
   RunEvent,
 } from './api';
+import { getRunDraft } from './drafts';
 
 const {
   getRunMock,
@@ -79,7 +83,10 @@ async function flushMicrotasks() {
   });
 }
 
-function makeChange(tasks = 3): Change {
+function makeChange(
+  tasks = 3,
+  overrides: Partial<Change> = {},
+): Change {
   return {
     id: 'cambio-1',
     title: 'Añadir envío gratis',
@@ -92,10 +99,13 @@ function makeChange(tasks = 3): Change {
       commit: null,
       lastFailure: null,
     })),
+    ...overrides,
   };
 }
 
-function makeSpecView(overrides: Omit<Partial<ApprovalView>, 'run'> & { run?: Partial<Run> } = {}): ApprovalView {
+function makeSpecView(
+  overrides: Omit<Partial<ApprovalView>, 'run'> & { run?: Partial<Run> } = {},
+): ApprovalView {
   const run = makeRun({
     id: 'r1',
     phase: { name: 'awaitingSpec' },
@@ -115,6 +125,34 @@ function makeSpecView(overrides: Omit<Partial<ApprovalView>, 'run'> & { run?: Pa
   };
 }
 
+function makeResultSummary(
+  overrides: Partial<ResultSummary> = {},
+): ResultSummary {
+  return {
+    files: [
+      {
+        path: 'src/envio.ts',
+        status: 'modified',
+        oldPath: null,
+        onlyAdditions: false,
+        binary: false,
+      },
+    ],
+    modifiedTests: [],
+    extendedTests: [],
+    checks: [
+      {
+        name: 'tests',
+        passed: true,
+        failedBefore: false,
+        outputTail: '',
+        durationMs: 10,
+      },
+    ],
+    ...overrides,
+  };
+}
+
 function makeResultView(
   overrides: Omit<Partial<ApprovalView>, 'run'> & { run?: Partial<Run> } = {},
 ): ApprovalView {
@@ -122,28 +160,7 @@ function makeResultView(
     id: 'r1',
     phase: { name: 'awaitingResult' },
     change: makeChange(1),
-    result: {
-      files: [
-        {
-          path: 'src/envio.ts',
-          status: 'modified',
-          oldPath: null,
-          onlyAdditions: false,
-          binary: false,
-        },
-      ],
-      modifiedTests: [],
-      extendedTests: [],
-      checks: [
-        {
-          name: 'tests',
-          passed: true,
-          failedBefore: false,
-          outputTail: '',
-          durationMs: 10,
-        },
-      ],
-    },
+    result: makeResultSummary(),
     diffReviews: [],
     ...overrides.run,
   });
@@ -171,15 +188,27 @@ function makeResultView(
 function renderRun(
   options: {
     runId?: string;
+    projectName?: string;
+    onRunChanged?: () => void;
     onBack?: () => void;
     onOpenProjectSettings?: () => void;
   } = {},
 ) {
   return render(RunView, {
     runId: options.runId ?? 'r1',
+    projectName: options.projectName,
+    onRunChanged: options.onRunChanged,
     onBack: options.onBack,
     onOpenProjectSettings: options.onOpenProjectSettings,
   });
+}
+
+function notice(container: HTMLElement, key: string): HTMLElement {
+  const element = container.querySelector<HTMLElement>(
+    `[data-notice="${key}"]`,
+  );
+  expect(element, `notice ${key}`).not.toBeNull();
+  return element!;
 }
 
 beforeEach(() => {
@@ -209,13 +238,16 @@ afterEach(() => {
 });
 
 describe('RunView: situaciones de la ejecución', () => {
-  it('trabajando: pasos con aria-current, tarea, intento, función, modelo, tiempo y nota de pausa', async () => {
+  it('trabajando: cabecera, vía, tareas, modelo, tiempo y descripción de Pausar', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-24T10:00:05Z'));
+    const change = makeChange(3);
+    change.tasks[0].commit = 'abc';
     const run = makeRun({
       id: 'r1',
+      createdAt: '2026-12-24T10:00:00Z',
       phase: { name: 'implementing', task: 1, attempt: 2 },
-      change: makeChange(3),
+      change,
     });
     getRunMock.mockResolvedValue(
       makeRunDetails({
@@ -225,43 +257,59 @@ describe('RunView: situaciones de la ejecución', () => {
       }),
     );
 
-    const view = renderRun();
+    const view = renderRun({ projectName: 'Ariadna' });
     await flushMicrotasks();
-    expect(screen.getByText('Trabajando')).toBeInTheDocument();
 
-    const steps = screen.getAllByRole('listitem').filter((item) =>
-      item.hasAttribute('aria-current'),
-    );
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Añadir envío gratis' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Cambio en Ariadna, pedido hace un momento'),
+    ).toBeInTheDocument();
+
+    const steps = screen
+      .getAllByRole('listitem')
+      .filter((item) => item.getAttribute('aria-current') === 'step');
     expect(steps).toHaveLength(1);
     expect(steps[0]).toHaveTextContent('Implementar');
     expect(steps[0]).toHaveAttribute('aria-current', 'step');
-    expect(screen.getByText(/Tarea 2 de 3/)).toBeInTheDocument();
-    expect(screen.getByText(/Intento 2/)).toBeInTheDocument();
-    expect(
-      screen.getByText('opencode-go/deepseek-v4.1-flash'),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Función: Implementar/)).toBeInTheDocument();
 
-    const elapsed = screen.getByText(/Tiempo trabajando:/);
-    expect(elapsed).toHaveAttribute('aria-live', 'off');
-    expect(elapsed).toHaveTextContent('5 s');
+    const taskItems = [...document.querySelectorAll('li.task')];
+    expect(taskItems[0]).toHaveTextContent('Hecha');
+    expect(taskItems[1]).toHaveTextContent('En curso');
+    expect(taskItems[2]).toHaveTextContent('Pendiente');
+
+    const title = screen.getByText('Implementa la tarea 2 de 3. Segundo intento');
+    expect(title).toHaveAttribute('role', 'status');
+    expect(title).not.toHaveTextContent('5 s');
+    const note = screen.getByText(
+      'opencode-go/deepseek-v4.1-flash con OpenCode, 5 s',
+    );
+    expect(note).not.toHaveAttribute('aria-live');
+    expect(note.closest('[role="status"]')).toBeNull();
+    expect(title.textContent).not.toContain('deepseek-v4.1-flash');
+
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
-    expect(elapsed).toHaveTextContent('6 s');
-
     expect(
-      screen.getByText(
-        'Se conservan las tareas terminadas; el paso actual empezará de nuevo',
-      ),
+      screen.getByText('opencode-go/deepseek-v4.1-flash con OpenCode, 6 s'),
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Pausar' })).toBeInTheDocument();
+
+    const pause = screen.getByRole('button', { name: 'Pausar' });
+    const pauseNote = screen.getByText(
+      'Se conservan las tareas terminadas; el paso actual empezará de nuevo',
+    );
+    expect(pause).toHaveAttribute('aria-describedby', pauseNote.id);
+    expect(pauseNote).toBeVisible();
     expect(
       screen.queryByRole('button', { name: 'Descartar' }),
     ).not.toBeInTheDocument();
     view.unmount();
   });
 
-  it('no muestra «Tarea n de m» ni intento cuando no corresponde', async () => {
+  it('en drafting no muestra tareas ni segundo intento y sí el modelo', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-24T10:00:05Z'));
     getRunMock.mockResolvedValueOnce(
       makeRunDetails({
         run: makeRun({ phase: { name: 'drafting' } }),
@@ -270,14 +318,19 @@ describe('RunView: situaciones de la ejecución', () => {
       }),
     );
     renderRun();
-    expect(await screen.findByText('Trabajando')).toBeInTheDocument();
-    expect(screen.getByText('claude-opus-5-6')).toBeInTheDocument();
-    expect(screen.getByText(/Función: Redactar/)).toBeInTheDocument();
+    await flushMicrotasks();
+    expect(
+      screen.getByText('Redacta la propuesta. Después podrás leer la propuesta y decidir.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Redacta la propuesta')).toBeInTheDocument();
+    expect(
+      screen.getByText('claude-opus-5-6 con Claude, 5 s'),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Tarea /)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Intento /)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Segundo intento/)).not.toBeInTheDocument();
   });
 
-  it('en la tarea de reproducción muestra Reproducir el bug y el intento', async () => {
+  it('en la tarea de reproducción muestra su título y el segundo intento', async () => {
     const change = makeChange(3);
     change.tasks[0] = {
       ...change.tasks[0],
@@ -296,15 +349,13 @@ describe('RunView: situaciones de la ejecución', () => {
       }),
     );
     renderRun();
+    expect(await screen.findByText('Reproducir el bug')).toBeInTheDocument();
     expect(
-      await screen.findByText(
-        /Paso: Implementar · Tarea 1 de 3: Reproducir el bug/,
-      ),
+      screen.getByText('Implementa la tarea 1 de 3. Segundo intento'),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Intento 2/)).toBeInTheDocument();
   });
 
-  it('Pausar pasa a Pausando… hasta que pauseRun termina y luego refresca a En pausa', async () => {
+  it('Pausar pasa a Pausando… y luego refresca a En pausa', async () => {
     const pending = deferred<void>();
     pauseRunMock.mockReturnValueOnce(pending.promise);
     const working = makeRunDetails({
@@ -328,18 +379,23 @@ describe('RunView: situaciones de la ejecución', () => {
     await flushMicrotasks();
 
     expect(pauseRunMock).toHaveBeenCalledWith('r1');
-    const pausing = screen.getByRole('button', { name: 'Pausando…' });
-    expect(pausing).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Pausando…' }),
+    ).toBeDisabled();
 
     pending.resolve(undefined);
     await flushMicrotasks();
     expect(await screen.findByText('En pausa')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Continuar' })).toBeInTheDocument();
+    expect(
+      screen.getByText('Se conserva el trabajo terminado.'),
+    ).toBeInTheDocument();
+    const resume = screen.getByRole('button', { name: 'Continuar' });
+    expect(resume).toHaveClass('primary');
     expect(screen.getByRole('button', { name: 'Descartar' })).toBeInTheDocument();
     expect(getRunMock.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('fase de trabajo en pausa: muestra En pausa, el último error y Continuar reintenta aunque la primera respuesta diga working false', async () => {
+  it('en pausa con error la barra avisa y Continuar reintenta aunque la primera respuesta diga working false', async () => {
     vi.useFakeTimers();
     const paused = makeRunDetails({
       run: makeRun({
@@ -365,12 +421,13 @@ describe('RunView: situaciones de la ejecución', () => {
 
     const view = renderRun();
     await flushMicrotasks();
-    expect(screen.getByText('En pausa')).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'La comprobación falló.',
-    );
+    expect(screen.getByText('Se detuvo por un error')).toBeInTheDocument();
+    expect(screen.getByText('La comprobación falló.')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('La comprobación falló.');
+    const resume = screen.getByRole('button', { name: 'Continuar' });
+    expect(resume).toHaveClass('turn');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Continuar' }));
+    fireEvent.click(resume);
     await flushMicrotasks();
     expect(resumeRunMock).toHaveBeenCalledWith('r1');
     expect(getRunMock).toHaveBeenCalledTimes(2);
@@ -379,7 +436,7 @@ describe('RunView: situaciones de la ejecución', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
     expect(getRunMock).toHaveBeenCalledTimes(3);
-    expect(screen.getByText('Trabajando')).toBeInTheDocument();
+    expect(screen.getByText('Revisa el código con otro agente')).toBeInTheDocument();
     view.unmount();
   });
 
@@ -397,6 +454,7 @@ describe('RunView: situaciones de la ejecución', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Ya está trabajando.',
     );
+    expect(screen.getByText('En pausa')).toBeInTheDocument();
   });
 
   it('Descartar pide confirmación, explica que se borra el trabajo no entregado y refresca a Descartada', async () => {
@@ -430,26 +488,41 @@ describe('RunView: situaciones de la ejecución', () => {
     );
     await waitFor(() => expect(discardRunMock).toHaveBeenCalledWith('r1'));
     expect(
-      await screen.findByText('La ejecución está descartada.'),
+      await screen.findByRole('heading', { name: 'Descartada' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Descartada')).toBeInTheDocument();
+    expect(
+      screen.getByText(/El trabajo no entregado se ha borrado/),
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Descartar' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Copiar' })).not.toBeInTheDocument();
   });
 
-  it('muestra en discarded el aviso y ninguna acción', async () => {
+  it('muestra en discarded la petición, que se borró el trabajo y ninguna acción', async () => {
     getRunMock.mockResolvedValueOnce(
       makeRunDetails({
-        run: makeRun({ id: 'r1', phase: { name: 'discarded' } }),
+        run: makeRun({
+          id: 'r1',
+          request: 'Petición descartada',
+          phase: { name: 'discarded' },
+        }),
         working: false,
       }),
     );
     renderRun();
     expect(
-      await screen.findByText('La ejecución está descartada.'),
+      await screen.findByRole('heading', { name: 'Descartada' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Descartada')).toBeInTheDocument();
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Petición descartada').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/El trabajo no entregado se ha borrado/)).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Progreso' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Descartar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Pausar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continuar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copiar órdenes' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Resumen',
+      'Registro',
+    ]);
   });
 });
 
@@ -459,13 +532,17 @@ describe('RunView: aprobaciones', () => {
       id: 'r1',
       request: 'Petición desde getRun',
       phase: { name: 'awaitingSpec' },
-      change: makeChange(1),
+      change: makeChange(1, { title: 'Propuesta getRun' }),
     });
     getRunMock.mockResolvedValueOnce(
       makeRunDetails({ run: getRunRun, working: false }),
     );
     const view = makeSpecView({
-      run: { request: 'Petición desde la vista', change: makeChange(1), id: 'r1' },
+      run: {
+        request: 'Petición desde la vista',
+        change: makeChange(1, { title: 'Propuesta vista' }),
+        id: 'r1',
+      },
       tree: 'arbol-vista',
     });
     approvalViewMock.mockResolvedValueOnce(view);
@@ -485,15 +562,15 @@ describe('RunView: aprobaciones', () => {
 
     renderRun();
     expect(
-      await screen.findByText('Petición desde la vista'),
+      await screen.findByRole('heading', { level: 1, name: 'Propuesta vista' }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText('Petición desde getRun'),
+      screen.queryByRole('heading', { name: 'Propuesta getRun' }),
     ).not.toBeInTheDocument();
     expect(await screen.findByText('Documento de la propuesta.')).toBeInTheDocument();
     expect(approvalViewMock).toHaveBeenCalledWith('r1');
 
-    const approve = screen.getByRole('button', { name: 'Aprobar' });
+    const approve = screen.getByRole('button', { name: 'Aprobar propuesta' });
     fireEvent.click(approve);
     await flushMicrotasks();
     expect(decideRunMock).toHaveBeenCalledWith('r1', {
@@ -505,7 +582,7 @@ describe('RunView: aprobaciones', () => {
 
     pending.resolve(undefined);
     await flushMicrotasks();
-    expect(await screen.findByText('Trabajando')).toBeInTheDocument();
+    expect(await screen.findByText('Redacta la propuesta')).toBeInTheDocument();
   });
 
   it('stale recarga la vista, avisa de que ha cambiado y no aprueba nada solo', async () => {
@@ -549,20 +626,29 @@ describe('RunView: aprobaciones', () => {
       }),
     );
 
-    renderRun();
-    expect(await screen.findByText('Propuesta vieja')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Aprobar' }));
+    const view = renderRun();
+    expect(
+      await screen.findByRole('heading', { name: 'Propuesta vieja' }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Aprobar propuesta' }));
     await flushMicrotasks();
     await waitFor(() => expect(approvalViewMock).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText('Propuesta nueva')).toBeInTheDocument();
-    expect(screen.getByText(/ha cambiado/)).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Propuesta nueva' }),
+    ).toBeInTheDocument();
+    const stale = notice(view.container, 'stale');
+    expect(stale).toHaveTextContent(
+      'El contenido ha cambiado desde que se mostró. Se ha cargado la versión actual; revísala y vuelve a decidir.',
+    );
     expect(decideRunMock).toHaveBeenCalledTimes(1);
     expect(decideRunMock).toHaveBeenCalledWith('r1', {
       kind: 'approve',
       tree: 'arbol-viejo',
     });
 
-    const newApprove = await screen.findByRole('button', { name: 'Aprobar' });
+    const newApprove = await screen.findByRole('button', {
+      name: 'Aprobar propuesta',
+    });
     expect(newApprove).not.toBeDisabled();
     fireEvent.click(newApprove);
     await flushMicrotasks();
@@ -573,7 +659,7 @@ describe('RunView: aprobaciones', () => {
     });
   });
 
-  it('stale que no se puede recargar quita el botón de aprobar y deja Reintentar', async () => {
+  it('stale que no se puede recargar deja el error con Reintentar y sin aprobar', async () => {
     getRunMock.mockResolvedValueOnce(
       makeRunDetails({
         run: makeRun({ id: 'r1', phase: { name: 'awaitingSpec' } }),
@@ -593,12 +679,48 @@ describe('RunView: aprobaciones', () => {
 
     renderRun();
     await screen.findByText('Documento de la propuesta.');
-    fireEvent.click(screen.getByRole('button', { name: 'Aprobar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Aprobar propuesta' }));
     expect(
       await screen.findByText('No se pudo recargar la propuesta.'),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Aprobar' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Aprobar propuesta' }),
+    ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Reintentar' })).toBeInTheDocument();
+  });
+
+  it('mientras carga la propuesta la barra lo dice, el resumen queda vacío y no ofrece aprobar', async () => {
+    const pending = deferred<ApprovalView>();
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({
+          id: 'r1',
+          phase: { name: 'awaitingSpec' },
+          change: makeChange(1),
+        }),
+        working: false,
+      }),
+    );
+    approvalViewMock.mockReturnValueOnce(pending.promise);
+
+    renderRun();
+    expect(
+      await screen.findByText('Cargando propuesta…'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel').textContent?.trim()).toBe('');
+    expect(
+      screen.queryByRole('button', { name: 'Aprobar propuesta' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Pedir cambios' }),
+    ).not.toBeInTheDocument();
+
+    pending.resolve(makeSpecView());
+    await flushMicrotasks();
+    expect(
+      await screen.findByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Documento de la propuesta.')).toBeInTheDocument();
   });
 
   it('si la vista de aprobación no se puede cargar no hay botón de aprobar y sí Reintentar', async () => {
@@ -619,13 +741,17 @@ describe('RunView: aprobaciones', () => {
     expect(
       await screen.findByText('No se pudo cargar la propuesta.'),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Aprobar' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Aprobar propuesta' }),
+    ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
-    expect(await screen.findByRole('button', { name: 'Aprobar' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeInTheDocument();
     expect(approvalViewMock).toHaveBeenCalledTimes(2);
   });
 
-  it('un error al aprobar se muestra y conserva la vista', async () => {
+  it('un error al aprobar se muestra en la barra y conserva la vista', async () => {
     getRunMock.mockResolvedValueOnce(
       makeRunDetails({
         run: makeRun({ id: 'r1', phase: { name: 'awaitingSpec' } }),
@@ -640,12 +766,14 @@ describe('RunView: aprobaciones', () => {
 
     renderRun();
     await screen.findByText('Documento de la propuesta.');
-    fireEvent.click(screen.getByRole('button', { name: 'Aprobar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Aprobar propuesta' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Otra acción está en marcha.',
     );
     expect(screen.getByText('Documento de la propuesta.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Aprobar' })).not.toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Aprobar propuesta' }),
+    ).not.toBeDisabled();
   });
 
   it('awaitingResult aprueba con su árbol y los comentarios se envían con su alcance', async () => {
@@ -659,13 +787,13 @@ describe('RunView: aprobaciones', () => {
     approvalViewMock.mockResolvedValue(makeResultView());
 
     const first = renderRun();
-    await screen.findByRole('button', { name: 'Aprobar y crear la rama' });
+    await screen.findByRole('button', { name: 'Crear la rama' });
     expect(
-      screen.getByText(/No se hace push ni merge ni cambia la rama activa/),
+      screen.getByText(
+        'Se crea la rama harness/r1 en tu repositorio. Sin push ni merge.',
+      ),
     ).toBeInTheDocument();
-    await user.click(
-      screen.getByRole('button', { name: 'Aprobar y crear la rama' }),
-    );
+    await user.click(screen.getByRole('button', { name: 'Crear la rama' }));
     await waitFor(() =>
       expect(decideRunMock).toHaveBeenCalledWith('r1', {
         kind: 'approve',
@@ -678,12 +806,13 @@ describe('RunView: aprobaciones', () => {
     approvalViewMock.mockReset();
     approvalViewMock.mockResolvedValue(makeResultView());
     const second = renderRun();
-    await screen.findByRole('button', { name: 'Ajustar el código' });
+    await screen.findByRole('button', { name: 'Pedir cambios' });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
     await user.type(
       screen.getByLabelText('Comentario para ajustar el código'),
       'Renombra la variable',
     );
-    await user.click(screen.getByRole('button', { name: 'Ajustar el código' }));
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
     await waitFor(() =>
       expect(decideRunMock).toHaveBeenCalledWith('r1', {
         kind: 'requestChanges',
@@ -698,14 +827,16 @@ describe('RunView: aprobaciones', () => {
     approvalViewMock.mockReset();
     approvalViewMock.mockResolvedValue(makeResultView());
     renderRun();
-    await screen.findByRole('button', { name: 'Cambiar lo especificado' });
+    await screen.findByRole('button', { name: 'Pedir cambios' });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.click(
+      screen.getByRole('radio', { name: /Cambiar lo especificado/ }),
+    );
     await user.type(
       screen.getByLabelText('Comentario para cambiar lo especificado'),
       'Cambia el alcance',
     );
-    await user.click(
-      screen.getByRole('button', { name: 'Cambiar lo especificado' }),
-    );
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
     await waitFor(() =>
       expect(decideRunMock).toHaveBeenCalledWith('r1', {
         kind: 'requestChanges',
@@ -716,13 +847,14 @@ describe('RunView: aprobaciones', () => {
     );
   });
 
-  it('awaitingResult actualiza la vista con el run de la ApprovalView y muestra su diff', async () => {
+  it('awaitingResult actualiza con el run de la ApprovalView y el diff está en Cambios', async () => {
     getRunMock.mockResolvedValueOnce(
       makeRunDetails({
         run: makeRun({
           id: 'r1',
           request: 'Petición getRun',
           phase: { name: 'awaitingResult' },
+          change: makeChange(1, { title: 'Título getRun' }),
         }),
         working: false,
       }),
@@ -733,21 +865,27 @@ describe('RunView: aprobaciones', () => {
           id: 'r1',
           request: 'Petición vista resultado',
           phase: { name: 'awaitingResult' },
+          change: makeChange(1, { title: 'Título vista resultado' }),
         },
       }),
     );
 
     renderRun();
     expect(
-      await screen.findByText('Petición vista resultado'),
+      await screen.findByRole('heading', { name: 'Título vista resultado' }),
     ).toBeInTheDocument();
-    expect(screen.queryByText('Petición getRun')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'Título getRun' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('-viejo')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Cambios (1)' }));
     expect(screen.getByText('-viejo')).toBeInTheDocument();
     expect(screen.getByText('+nuevo')).toBeInTheDocument();
   });
 
   it('tras una decisión vuelve a consultar aunque la primera respuesta diga working false', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-24T10:00:00Z'));
     getRunMock
       .mockResolvedValueOnce(
         makeRunDetails({
@@ -771,8 +909,10 @@ describe('RunView: aprobaciones', () => {
     approvalViewMock.mockResolvedValueOnce(makeSpecView());
     const view = renderRun();
     await flushMicrotasks();
-    expect(await screen.findByRole('button', { name: 'Aprobar' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Aprobar' }));
+    expect(
+      await screen.findByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Aprobar propuesta' }));
     await flushMicrotasks();
     expect(decideRunMock).toHaveBeenCalledTimes(1);
     expect(getRunMock).toHaveBeenCalledTimes(2);
@@ -780,11 +920,11 @@ describe('RunView: aprobaciones', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
     expect(getRunMock).toHaveBeenCalledTimes(3);
-    expect(screen.getByText('Trabajando')).toBeInTheDocument();
+    expect(screen.getByText('Redacta la propuesta')).toBeInTheDocument();
     view.unmount();
   });
 
-  it('el aviso de comprobaciones que ya fallaban abre la configuración del proyecto', async () => {
+  it('el aviso de comprobaciones que ya fallaban lleva a Comprobaciones y abre la configuración', async () => {
     const user = userEvent.setup();
     const baseline = [
       {
@@ -810,11 +950,27 @@ describe('RunView: aprobaciones', () => {
       makeSpecView({ run: { baseline } }),
     );
     const onOpenProjectSettings = vi.fn();
-    renderRun({ onOpenProjectSettings });
+    const view = renderRun({ onOpenProjectSettings });
 
+    const baselineNotice = await waitFor(() =>
+      notice(view.container, 'baseline'),
+    );
+    expect(baselineNotice).toHaveTextContent(
+      /Estas comprobaciones ya fallaban antes de empezar, así que no detectarán errores nuevos: lint/,
+    );
+    expect(baselineNotice).toHaveTextContent(
+      /Si el comando está mal, corrígelo en la configuración, descarta esta ejecución y pídelo de nuevo\./,
+    );
     expect(
-      await screen.findByText(/Estas comprobaciones ya fallaban antes de empezar/),
-    ).toBeInTheDocument();
+      screen.queryByText(/avisos antes de decidir/),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(baselineNotice).getByRole('button', { name: 'Ver' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute(
+      'id',
+      'panel-comprobaciones',
+    );
+    expect(screen.getByRole('heading', { name: 'Al empezar' })).toBeInTheDocument();
     expect(screen.getByText('lint')).toBeInTheDocument();
     expect(screen.getByText('sh: lint: command not found')).toBeInTheDocument();
     await user.click(
@@ -842,7 +998,10 @@ describe('RunView: aprobaciones', () => {
       screen.queryByRole('heading', { name: 'Diagnóstico' }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole('heading', { name: 'Reproducción' }),
+      screen.queryByRole('heading', { name: 'Qué ocurre' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'La prueba de que está arreglado' }),
     ).not.toBeInTheDocument();
   });
 
@@ -861,34 +1020,706 @@ describe('RunView: aprobaciones', () => {
     });
     renderRun();
     await screen.findByText('Documento de la propuesta.');
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
     const textarea = screen.getByLabelText('Comentario para pedir cambios');
     await user.type(textarea, 'Cambia la pregunta');
-    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'No se pudo enviar el comentario.',
     );
     expect(textarea).toHaveValue('Cambia la pregunta');
+    expect(getRunDraft('r1', 'comment:requestChanges')).toBe('Cambia la pregunta');
     expect(screen.getByText('Documento de la propuesta.')).toBeInTheDocument();
+  });
+});
+
+describe('RunView: pestañas', () => {
+  it('muestra solo las pestañas con contenido en orden, con panel ARIA y sin montar las inactivas', async () => {
+    const view = makeSpecView({
+      run: {
+        id: 'r1',
+        phase: { name: 'awaitingSpec' },
+        change: makeChange(2, {
+          openQuestions: [],
+          tasks: [
+            {
+              title: 'Tarea uno',
+              instructions: 'Haz **esto**',
+              files: ['src/a.ts'],
+              commit: null,
+              lastFailure: null,
+            },
+            {
+              title: 'Tarea dos',
+              instructions: 'Y esto',
+              files: ['src/b.ts'],
+              commit: null,
+              lastFailure: null,
+            },
+          ],
+        }),
+        baseline: [
+          {
+            name: 'tests',
+            passed: true,
+            failedBefore: false,
+            outputTail: '',
+            durationMs: 1,
+          },
+          {
+            name: 'lint',
+            passed: false,
+            failedBefore: false,
+            outputTail: 'error',
+            durationMs: 1,
+          },
+        ],
+        specReviews: [
+          {
+            kind: 'comprehension',
+            round: 1,
+            summary: 'Resumen',
+            findings: [
+              {
+                blocking: true,
+                quote: 'cita',
+                problem: 'problema',
+                suggestion: '',
+              },
+              {
+                blocking: false,
+                quote: 'cita 2',
+                problem: 'problema 2',
+                suggestion: '',
+              },
+            ],
+          },
+        ],
+      },
+      documents: [
+        { path: 'proposal.md', content: 'Primero' },
+        { path: 'design.md', content: 'Segundo' },
+      ],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: view.run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(view);
+
+    renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+
+    const tabLabels = screen.getAllByRole('tab').map((tab) => tab.textContent);
+    expect(tabLabels).toEqual([
+      'Resumen',
+      'Tareas (2)',
+      'Comprobaciones (2)',
+      'Documentos',
+      'Revisión (2)',
+      'Registro',
+    ]);
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-resumen');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute(
+      'aria-labelledby',
+      'tab-resumen',
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Tareas (2)' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-tareas');
+    expect(screen.getByText('Tarea uno')).toBeInTheDocument();
+    expect(screen.getByText('esto').tagName).toBe('STRONG');
+    expect(screen.queryByText('Primero')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Sucesos' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Documentos' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-documentos');
+    const docs = [...document.querySelectorAll('details.document-item')];
+    expect(docs).toHaveLength(2);
+    expect(docs[0]).toHaveAttribute('open');
+    expect(docs[1]).not.toHaveAttribute('open');
+    expect(screen.queryByText('Tarea uno')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-registro');
+    expect(screen.getByText('Petición')).toBeInTheDocument();
+    expect(screen.getByText('Sin sucesos.')).toBeInTheDocument();
+  });
+
+  it('sin tareas, documentos, comprobaciones ni revisiones solo quedan Resumen y Registro', async () => {
+    const view = makeSpecView({
+      run: {
+        id: 'r1',
+        phase: { name: 'awaitingSpec' },
+        change: makeChange(0, { openQuestions: [], tasks: [] }),
+        baseline: [],
+        specReviews: [],
+      },
+      documents: [],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: view.run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(view);
+    renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Resumen',
+      'Registro',
+    ]);
+  });
+
+  it('run.result no se borra al volver a la propuesta: Comprobaciones y Revisión eligen por fase', async () => {
+    const baseline = [
+      {
+        name: 'base',
+        passed: false,
+        failedBefore: false,
+        outputTail: 'fallo de base',
+        durationMs: 1,
+      },
+    ];
+    const result = makeResultSummary({
+      checks: [
+        {
+          name: 'con-el-cambio',
+          passed: true,
+          failedBefore: false,
+          outputTail: '',
+          durationMs: 2,
+        },
+      ],
+    });
+    const specReviews = [
+      {
+        kind: 'comprehension' as const,
+        round: 1,
+        summary: 'Resumen de la propuesta',
+        findings: [
+          {
+            blocking: false,
+            quote: 'cita',
+            problem: 'problema propuesta',
+            suggestion: '',
+          },
+        ],
+      },
+    ];
+    const diffReviews = [
+      {
+        kind: 'diff' as const,
+        round: 1,
+        summary: 'Revisión del código',
+        findings: [
+          {
+            blocking: true,
+            quote: 'cita',
+            problem: 'problema código',
+            suggestion: '',
+          },
+          {
+            blocking: false,
+            quote: 'cita',
+            problem: 'problema código dos',
+            suggestion: '',
+          },
+        ],
+      },
+    ];
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      baseline,
+      result,
+      specReviews,
+      diffReviews,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+
+    renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    expect(
+      screen.getByRole('tab', { name: 'Comprobaciones (1)' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Revisión (1)' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Comprobaciones (1)' }));
+    expect(screen.getByRole('heading', { name: 'Al empezar' })).toBeInTheDocument();
+    expect(screen.getByText('base')).toBeInTheDocument();
+    expect(screen.queryByText('con-el-cambio')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Revisión (1)' }));
+    expect(screen.getByText('Resumen de la propuesta')).toBeInTheDocument();
+    expect(screen.queryByText('Revisión del código')).not.toBeInTheDocument();
+  });
+
+  it('al cambiar de fase vuelve a Resumen salvo entre dos fases de trabajo seguidas', async () => {
+    vi.useFakeTimers();
+    const working = (phase: Run['phase']) =>
+      makeRunDetails({
+        run: makeRun({
+          id: 'r1',
+          phase,
+          change: makeChange(2),
+        }),
+        working: true,
+        workingSince: '2026-12-24T10:00:00Z',
+      });
+    const resultRun = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(2),
+      result: makeResultSummary(),
+    });
+    getRunMock
+      .mockResolvedValueOnce(working({ name: 'implementing', task: 0, attempt: 1 }))
+      .mockResolvedValueOnce(working({ name: 'reviewingDiff' }))
+      .mockResolvedValueOnce(
+        makeRunDetails({ run: resultRun, working: false }),
+      );
+    approvalViewMock.mockResolvedValue(makeResultView({ run: resultRun }));
+
+    const view = renderRun();
+    await flushMicrotasks();
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    expect(
+      screen.getByRole('tab', { name: 'Registro' }),
+    ).toHaveAttribute('aria-selected', 'true');
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await flushMicrotasks();
+    expect(
+      screen.getByRole('tab', { name: 'Registro' }),
+    ).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-registro');
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await flushMicrotasks();
+    await waitFor(() =>
+      expect(
+        screen.getByRole('tab', { name: 'Resumen' }),
+      ).toHaveAttribute('aria-selected', 'true'),
+    );
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-resumen');
+    view.unmount();
+  });
+
+  it('al cambiar de ejecución vuelve a Resumen', async () => {
+    const r1 = makeRun({
+      id: 'r1',
+      phase: { name: 'implementing', task: 0, attempt: 1 },
+      change: makeChange(2),
+    });
+    getRunMock.mockImplementation((id: string) => {
+      if (id === 'r1') {
+        return Promise.resolve(
+          makeRunDetails({ run: r1, working: false }),
+        );
+      }
+      return Promise.resolve(
+        makeRunDetails({
+          run: makeRun({
+            id: 'r2',
+            phase: { name: 'implementing', task: 0, attempt: 1 },
+            change: makeChange(2),
+          }),
+          working: false,
+        }),
+      );
+    });
+    const view = renderRun({ runId: 'r1' });
+    await screen.findByText('En pausa');
+    fireEvent.click(screen.getByRole('tab', { name: 'Tareas (2)' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-tareas');
+
+    await view.rerender({ runId: 'r2' });
+    await waitFor(() =>
+      expect(
+        screen.getByRole('tab', { name: 'Resumen' }),
+      ).toHaveAttribute('aria-selected', 'true'),
+    );
+  });
+});
+
+describe('RunView: avisos junto a la decisión', () => {
+  it('muestra los bloqueantes con el problema de cada uno y Ver abre Revisión', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specReviews: [
+        {
+          kind: 'design',
+          round: 1,
+          summary: 'Resumen de revisión',
+          findings: [
+            {
+              blocking: true,
+              quote: 'cita',
+              problem: 'problema grave',
+              suggestion: '',
+            },
+            {
+              blocking: true,
+              quote: 'cita 2',
+              problem: 'otro grave',
+              suggestion: '',
+            },
+            {
+              blocking: false,
+              quote: 'cita 3',
+              problem: 'menor',
+              suggestion: '',
+            },
+          ],
+        },
+      ],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+
+    const blocking = notice(view.container, 'blocking');
+    expect(blocking).toHaveTextContent(
+      'Hay 2 hallazgos bloqueantes sin resolver en la última revisión.',
+    );
+    expect(within(blocking).getByText('problema grave')).toBeInTheDocument();
+    expect(within(blocking).getByText('otro grave')).toBeInTheDocument();
+    expect(within(blocking).queryByText('menor')).not.toBeInTheDocument();
+
+    await user.click(within(blocking).getByRole('button', { name: 'Ver' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-revision');
+    expect(screen.getByText('Resumen de revisión')).toBeInTheDocument();
+    expect(screen.getAllByText('problema grave').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('avisa de que no hay test que demuestre el arreglo al aprobar la propuesta', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      kind: 'bug',
+      change: makeChange(1, {
+        noReproductionReason: 'Es un defecto visual sin comprobación automática.',
+        openQuestions: [],
+      }),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    const noRepro = notice(view.container, 'no-reproduction');
+    expect(noRepro).toHaveTextContent(
+      'No hay un test que demuestre el arreglo: Es un defecto visual sin comprobación automática.',
+    );
+    expect(within(noRepro).queryByRole('button', { name: 'Ver' })).not.toBeInTheDocument();
+  });
+
+  it('avisa de que no hay test que demuestre el arreglo al aprobar el resultado', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      kind: 'bug',
+      change: makeChange(1, {
+        noReproductionReason: 'No se puede automatizar.',
+        openQuestions: [],
+      }),
+      result: makeResultSummary(),
+      reproduction: null,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    expect(notice(view.container, 'no-reproduction')).toHaveTextContent(
+      'No hay un test que demuestre el arreglo: No se puede automatizar.',
+    );
+  });
+
+  it('avisa cuando el test de la reproducción cambió después', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      kind: 'bug',
+      change: makeChange(1, { openQuestions: [] }),
+      result: makeResultSummary({ reproductionChanged: true }),
+      reproduction: {
+        checks: [
+          {
+            name: 'tests',
+            passed: false,
+            failedBefore: false,
+            outputTail: 'fallo',
+            durationMs: 1,
+          },
+        ],
+        commit: 'abc',
+        testFiles: ['tests/a.test.ts'],
+        files: [],
+      },
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    expect(notice(view.container, 'reproduction-changed')).toHaveTextContent(
+      'El test cambió después de reproducir el bug: esta salida ya no demuestra el arreglo.',
+    );
+    expect(
+      screen.getAllByText(
+        'El test cambió después de reproducir el bug: esta salida ya no demuestra el arreglo.',
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('avisa de tests existentes modificados y Ver abre Cambios', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary({
+        modifiedTests: ['tests/envio.test.ts'],
+      }),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    const modified = notice(view.container, 'modified-tests');
+    expect(modified).toHaveTextContent(
+      'Tests existentes modificados: revísalos antes de aprobar.',
+    );
+    expect(within(modified).getByText('tests/envio.test.ts')).toBeInTheDocument();
+    await user.click(within(modified).getByRole('button', { name: 'Ver' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-cambios');
+  });
+
+  it('avisa de archivos binarios y Ver abre Cambios', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary({
+        files: [
+          {
+            path: 'logo.png',
+            status: 'added',
+            oldPath: null,
+            onlyAdditions: false,
+            binary: true,
+          },
+        ],
+      }),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    const binary = notice(view.container, 'binary');
+    expect(binary).toHaveTextContent(
+      'Hay 1 archivo binario: su contenido no se puede mostrar.',
+    );
+    expect(within(binary).getByText('logo.png')).toBeInTheDocument();
+    await user.click(within(binary).getByRole('button', { name: 'Ver' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-cambios');
+  });
+
+  it('avisa de que el resultado no se ha verificado', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary({ checks: [] }),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    const unverified = notice(view.container, 'unverified');
+    expect(unverified).toHaveTextContent('Este resultado no se ha verificado');
+    expect(
+      within(unverified).queryByRole('button', { name: 'Ver' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('muestra todos los avisos en orden y con su recuento', async () => {
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({
+          id: 'r1',
+          phase: { name: 'awaitingSpec' },
+          change: makeChange(1),
+          baseline: [
+            {
+              name: 'lint',
+              passed: false,
+              failedBefore: false,
+              outputTail: 'no existe',
+              durationMs: 1,
+            },
+          ],
+        }),
+        working: false,
+      }),
+    );
+    const first = makeSpecView();
+    const second = makeSpecView({
+      run: {
+        id: 'r1',
+        phase: { name: 'awaitingSpec' },
+        change: makeChange(1, {
+          noReproductionReason: 'Es visual.',
+          openQuestions: [],
+        }),
+        baseline: [
+          {
+            name: 'lint',
+            passed: false,
+            failedBefore: false,
+            outputTail: 'no existe',
+            durationMs: 1,
+          },
+        ],
+        specReviews: [
+          {
+            kind: 'design',
+            round: 1,
+            summary: 'Resumen',
+            findings: [
+              {
+                blocking: true,
+                quote: 'cita',
+                problem: 'problema grave',
+                suggestion: '',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    approvalViewMock
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second);
+    decideRunMock.mockRejectedValueOnce({ code: 'stale', message: 'Cambió.' });
+
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    fireEvent.click(screen.getByRole('button', { name: 'Aprobar propuesta' }));
+    await waitFor(() => notice(view.container, 'stale'));
+    const keys = [
+      ...view.container.querySelectorAll<HTMLElement>('[data-notice]'),
+    ].map((element) => element.dataset.notice);
+    expect(keys).toEqual([
+      'stale',
+      'blocking',
+      'baseline',
+      'no-reproduction',
+    ]);
+    expect(screen.getByText('4 avisos antes de decidir')).toBeInTheDocument();
+  });
+
+  it('actionError es el primero entre todos los avisos del resultado', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary({
+        checks: [],
+        modifiedTests: ['tests/a.test.ts'],
+        files: [
+          {
+            path: 'logo.png',
+            status: 'added',
+            oldPath: null,
+            onlyAdditions: false,
+            binary: true,
+          },
+        ],
+      }),
+      diffReviews: [
+        {
+          kind: 'diff',
+          round: 1,
+          summary: 'Revisión',
+          findings: [
+            {
+              blocking: true,
+              quote: 'cita',
+              problem: 'problema grave',
+              suggestion: '',
+            },
+          ],
+        },
+      ],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run }));
+    decideRunMock.mockRejectedValueOnce({
+      code: 'busy',
+      message: 'Otra acción está en marcha.',
+    });
+
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    await user.click(screen.getByRole('button', { name: 'Crear la rama' }));
+    await screen.findByText('Otra acción está en marcha.');
+    const keys = [
+      ...view.container.querySelectorAll<HTMLElement>('[data-notice]'),
+    ].map((element) => element.dataset.notice);
+    expect(keys).toEqual([
+      'action-error',
+      'blocking',
+      'modified-tests',
+      'binary',
+      'unverified',
+    ]);
+    expect(screen.getByText('5 avisos antes de decidir')).toBeInTheDocument();
   });
 });
 
 describe('RunView: ayuda', () => {
   function helpDetails(options: {
+    id?: string;
     resumePhase?: Run['help'] extends infer H
       ? H extends { resumePhase: infer P }
         ? P
         : never
       : never;
     models?: Run['models'];
+    reason?: string;
+    detail?: string;
   } = {}): RunDetails {
     return makeRunDetails({
       run: makeRun({
-        id: 'r1',
+        id: options.id ?? 'r1',
         phase: { name: 'needsHelp' },
         models: options.models ?? defaultModels(),
         help: {
-          reason: 'El modelo no está disponible.',
-          detail: 'Detalle completo\nde la ayuda.',
+          reason: options.reason ?? 'El modelo no está disponible.',
+          detail: options.detail ?? 'Detalle completo\nde la ayuda.',
           resumePhase: options.resumePhase ?? {
             name: 'implementing',
             task: 0,
@@ -900,7 +1731,7 @@ describe('RunView: ayuda', () => {
     });
   }
 
-  it('lo que se pide al usuario va antes que los sucesos; al trabajar, después', async () => {
+  it('el resumen va antes que los sucesos, que están en Registro, y la barra al final', async () => {
     vi.useFakeTimers();
     runEventsMock.mockResolvedValue({
       events: [{ at: '1', kind: 'info', message: 'Evento 1' }],
@@ -915,11 +1746,16 @@ describe('RunView: ayuda', () => {
     const help = renderRun();
     await flushMicrotasks();
     expect(
-      isBefore(
-        screen.getByRole('button', { name: 'Reintentar' }),
-        screen.getByRole('region', { name: 'Sucesos' }),
-      ),
-    ).toBe(true);
+      screen.getByRole('heading', { name: 'El modelo no está disponible.' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', { name: 'Sucesos' }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    const eventsRegion = screen.getByRole('region', { name: 'Sucesos' });
+    expect(within(eventsRegion).getByText('Evento 1')).toBeInTheDocument();
+    const bar = document.querySelector('footer.decision-bar') as HTMLElement;
+    expect(isBefore(eventsRegion, bar)).toBe(true);
     help.unmount();
 
     getRunMock.mockResolvedValue(
@@ -929,18 +1765,18 @@ describe('RunView: ayuda', () => {
         workingSince: '2026-12-24T10:00:00Z',
       }),
     );
-    renderRun();
+    const workingView = renderRun();
     await flushMicrotasks();
-    expect(
-      isBefore(
-        screen.getByRole('region', { name: 'Sucesos' }),
-        screen.getByRole('region', { name: 'Acciones' }),
-      ),
-    ).toBe(true);
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    const workingEvents = screen.getByRole('region', { name: 'Sucesos' });
+    const workingBar = document.querySelector('footer.decision-bar') as HTMLElement;
+    expect(isBefore(workingEvents, workingBar)).toBe(true);
+    workingView.unmount();
   });
 
-  it('muestra motivo y detalle, y reintenta con null si no cambian los modelos', async () => {
+  it('muestra motivo y detalle en Resumen, y reintenta con null si no cambian los modelos', async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-24T10:00:00Z'));
     getRunMock
       .mockResolvedValueOnce(helpDetails())
       .mockResolvedValueOnce(helpDetails())
@@ -953,7 +1789,9 @@ describe('RunView: ayuda', () => {
       );
     const view = renderRun();
     await flushMicrotasks();
-    expect(screen.getByText('El modelo no está disponible.')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'El modelo no está disponible.' }),
+    ).toBeInTheDocument();
     const current = screen
       .getAllByRole('listitem')
       .find((item) => item.hasAttribute('aria-current'));
@@ -970,7 +1808,7 @@ describe('RunView: ayuda', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
     expect(getRunMock).toHaveBeenCalledTimes(3);
-    expect(screen.getByText('Trabajando')).toBeInTheDocument();
+    expect(screen.getByText('Redacta la propuesta')).toBeInTheDocument();
     view.unmount();
   });
 
@@ -985,8 +1823,9 @@ describe('RunView: ayuda', () => {
       },
     });
     renderRun();
-    await screen.findByText('El modelo no está disponible.');
+    await screen.findByRole('heading', { name: 'El modelo no está disponible.' });
 
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     const model = screen.getByLabelText('Modelo para implementar');
     await user.clear(model);
     await user.type(model, 'otro-modelo');
@@ -1008,7 +1847,7 @@ describe('RunView: ayuda', () => {
     expect(model).toHaveValue('otro-modelo');
   });
 
-  it('Corregir la propuesta envía el comentario, desactiva ambos botones y vuelve a consultar', async () => {
+  it('Corregir la propuesta envía el comentario, desactiva y vuelve a consultar', async () => {
     const user = userEvent.setup();
     const pending = deferred<void>();
     reviseRunMock.mockReturnValueOnce(pending.promise);
@@ -1022,26 +1861,27 @@ describe('RunView: ayuda', () => {
         }),
       );
     renderRun();
-    await screen.findByText('El modelo no está disponible.');
+    await screen.findByRole('heading', { name: 'El modelo no está disponible.' });
 
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir la propuesta' }),
+    );
     const textarea = screen.getByLabelText(
       /Comentario para corregir la propuesta/,
     );
     await user.type(textarea, 'Revisa el diagnóstico');
-    const revise = screen.getByRole('button', {
-      name: 'Corregir la propuesta',
-    });
-    const retry = screen.getByRole('button', { name: 'Reintentar' });
-    await user.click(revise);
+    const send = screen.getByRole('button', { name: 'Enviar' });
+    const cancel = screen.getByRole('button', { name: 'Cancelar' });
+    await user.click(send);
     await flushMicrotasks();
 
     expect(reviseRunMock).toHaveBeenCalledWith('r1', 'Revisa el diagnóstico');
-    expect(revise).toBeDisabled();
-    expect(retry).toBeDisabled();
+    expect(send).toBeDisabled();
+    expect(cancel).toBeDisabled();
 
     pending.resolve(undefined);
     await flushMicrotasks();
-    expect(await screen.findByText('Trabajando')).toBeInTheDocument();
+    expect(await screen.findByText('Redacta la propuesta')).toBeInTheDocument();
     expect(getRunMock).toHaveBeenCalledTimes(2);
   });
 
@@ -1053,26 +1893,23 @@ describe('RunView: ayuda', () => {
       message: 'No se pudo corregir la propuesta.',
     });
     renderRun();
-    await screen.findByText('El modelo no está disponible.');
+    await screen.findByRole('heading', { name: 'El modelo no está disponible.' });
 
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir la propuesta' }),
+    );
     const textarea = screen.getByLabelText(
       /Comentario para corregir la propuesta/,
     );
     await user.type(textarea, 'Cambia el test');
-    await user.click(
-      screen.getByRole('button', { name: 'Corregir la propuesta' }),
-    );
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'No se pudo corregir la propuesta.',
     );
     expect(textarea).toHaveValue('Cambia el test');
-    expect(
-      screen.getByRole('button', { name: 'Corregir la propuesta' }),
-    ).not.toBeDisabled();
-    expect(
-      screen.getByRole('button', { name: 'Reintentar' }),
-    ).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Enviar' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancelar' })).not.toBeDisabled();
   });
 
   it('no ofrece Corregir la propuesta si la ayuda no viene de implementar', async () => {
@@ -1080,7 +1917,7 @@ describe('RunView: ayuda', () => {
       helpDetails({ resumePhase: { name: 'preparing' } }),
     );
     renderRun();
-    await screen.findByText('El modelo no está disponible.');
+    await screen.findByRole('heading', { name: 'El modelo no está disponible.' });
     expect(
       screen.queryByRole('button', { name: 'Corregir la propuesta' }),
     ).not.toBeInTheDocument();
@@ -1093,32 +1930,35 @@ describe('RunView: ayuda', () => {
     getRunMock.mockImplementation((id: string) => {
       if (id === 'r1') return Promise.resolve(helpDetails());
       return Promise.resolve(
-        makeRunDetails({
-          run: makeRun({
-            id: 'r2',
-            phase: { name: 'needsHelp' },
-            help: {
-              reason: 'Otra ayuda.',
-              detail: 'Detalle de r2',
-              resumePhase: { name: 'implementing', task: 0, attempt: 1 },
-            },
-          }),
-          working: false,
+        helpDetails({
+          id: 'r2',
+          reason: 'Otra ayuda.',
+          detail: 'Detalle de r2',
         }),
       );
     });
     const view = renderRun({ runId: 'r1' });
-    await screen.findByText('El modelo no está disponible.');
+    await screen.findByRole('heading', { name: 'El modelo no está disponible.' });
 
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir la propuesta' }),
+    );
     const textarea = screen.getByLabelText(
       /Comentario para corregir la propuesta/,
     );
     await user.type(textarea, 'Comentario de r1');
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    await view.rerender({ runId: 'r2' });
+    expect(
+      await screen.findByRole('heading', { name: 'Otra ayuda.' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Comentario para corregir la propuesta/),
+    ).not.toBeInTheDocument();
+
     await user.click(
       screen.getByRole('button', { name: 'Corregir la propuesta' }),
     );
-    await view.rerender({ runId: 'r2' });
-    expect(await screen.findByText('Otra ayuda.')).toBeInTheDocument();
     const textarea2 = screen.getByLabelText(
       /Comentario para corregir la propuesta/,
     );
@@ -1147,6 +1987,42 @@ describe('RunView: ayuda', () => {
       screen.getByRole('button', { name: /configuración del proyecto/i }),
     );
     expect(onOpenProjectSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('los modelos cambiados y la nota sobreviven al cambiar de pestaña y plegar', async () => {
+    const user = userEvent.setup();
+    const models = defaultModels();
+    getRunMock.mockResolvedValue(helpDetails({ models }));
+    const view = renderRun();
+    await screen.findByRole('heading', { name: 'El modelo no está disponible.' });
+
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
+    const model = screen.getByLabelText('Modelo para implementar');
+    await user.clear(model);
+    await user.type(model, 'modelo-nuevo');
+    await user.click(screen.getByRole('button', { name: 'Cerrar' }));
+    expect(
+      screen.getByText('Se usarán los modelos que has cambiado.'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    expect(
+      screen.getByText('Se usarán los modelos que has cambiado.'),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Resumen' }));
+
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
+    expect(screen.getByLabelText('Modelo para implementar')).toHaveValue(
+      'modelo-nuevo',
+    );
+    await user.click(screen.getByRole('button', { name: 'Cerrar' }));
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    expect(retryRunMock).toHaveBeenCalledWith('r1', {
+      drafter: { cli: 'claude', model: 'claude-opus-5-6' },
+      reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
+      implementer: { cli: 'opencode', model: 'modelo-nuevo' },
+    });
+    view.unmount();
   });
 });
 
@@ -1186,7 +2062,7 @@ describe('RunView: entrega', () => {
         {
           role: 'drafter',
           choice: { cli: 'claude', model: 'claude-opus-5-6' },
-          usage: { costUsd: 0.0123, inputTokens: 100, outputTokens: null },
+          usage: { costUsd: 0.0042, inputTokens: 100, outputTokens: null },
           durationMs: 1200,
           ok: true,
         },
@@ -1202,13 +2078,18 @@ describe('RunView: entrega', () => {
     });
   }
 
-  it('muestra rama, órdenes entrecomilladas, qué cambió y uso con desconocido y total', async () => {
+  it('muestra rama, órdenes entrecomilladas, qué cambió y uso en tabla con desconocido y total', async () => {
+    const user = userEvent.setup();
     getRunMock.mockResolvedValueOnce(
       makeRunDetails({ run: deliveredRun(), working: false }),
     );
     renderRun();
-    expect(await screen.findByText('Entrega')).toBeInTheDocument();
-    expect(screen.getByText('harness/r1')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', {
+        name: 'La rama está en tu repositorio',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('harness/r1').length).toBeGreaterThanOrEqual(1);
     expect(
       screen.getByText(/rama activa y los archivos del repositorio no han cambiado/),
     ).toBeInTheDocument();
@@ -1225,19 +2106,25 @@ describe('RunView: entrega', () => {
       "git -C '/tmp/mi proyecto'\\''s' diff main...harness/r1",
     );
 
-    expect(screen.getByText(/src\/envio\.ts/)).toBeInTheDocument();
-    expect(screen.getByText(/viejo\.ts → nuevo\.ts/)).toBeInTheDocument();
-    expect(screen.getByText(/entrada 100, salida desconocido/)).toBeInTheDocument();
-    expect(screen.getByText(/Coste: 0\.0123 USD/)).toBeInTheDocument();
-    expect((document.body.textContent ?? '').match(/desconocido/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(screen.getByText('src/envio.ts')).toBeInTheDocument();
+    expect(screen.getByText(/renombrado desde viejo\.ts/)).toBeInTheDocument();
+    const table = screen.getByRole('table');
+    expect(table.textContent).toContain('claude-opus-5-6');
+    expect(table.textContent).toContain('desconocido');
+    expect(table.textContent).toContain('0,0042 USD');
+    expect(table.textContent).toContain('No terminada');
     expect(
-      screen.getByText('Coste total: 0.0123 USD (1 llamada sin coste informado)'),
+      screen.getByText('Coste total: 0,0042 USD (1 llamada sin coste informado)'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Entregada')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Copiar órdenes' }),
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Descartar' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Pausar' })).not.toBeInTheDocument();
   });
 
-  it('en la entrega muestra la evidencia de reproducción', async () => {
+  it('en la entrega muestra la prueba de reproducción', async () => {
     const run = deliveredRun({
       kind: 'bug',
       change: {
@@ -1282,15 +2169,19 @@ describe('RunView: entrega', () => {
     renderRun();
 
     expect(
-      await screen.findByRole('heading', { name: 'Reproducción' }),
+      await screen.findByRole('heading', {
+        name: 'La prueba de que está arreglado',
+      }),
     ).toBeInTheDocument();
+    expect(screen.getByText('Antes fallaba')).toBeInTheDocument();
+    expect(screen.getByText('Ahora pasa')).toBeInTheDocument();
     expect(
-      screen.getByText('Antes del arreglo fallaba «tests»:'),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText('fallo anterior: esperaba 5 y llegó 0'),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Ahora: Correcta/)).toBeInTheDocument();
+      screen.getAllByText('fallo anterior: esperaba 5 y llegó 0').length,
+    ).toBeGreaterThanOrEqual(1);
+    const proof = screen
+      .getByRole('heading', { name: 'La prueba de que está arreglado' })
+      .closest('section')!;
+    expect(within(proof).getByText('Correcta')).toBeInTheDocument();
   });
 
   it('en la entrega destaca si el test cambió tras la reproducción', async () => {
@@ -1344,14 +2235,16 @@ describe('RunView: entrega', () => {
       makeRunDetails({ run: deliveredRun(), working: false }),
     );
     renderRun();
-    await screen.findByText('Entrega');
+    await screen.findByRole('heading', {
+      name: 'La rama está en tu repositorio',
+    });
 
     await user.click(screen.getByRole('button', { name: 'Copiar' }));
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(await screen.findByText('Órdenes copiadas.')).toBeInTheDocument();
     expect(writeText.mock.calls[0][0]).toContain('git -C');
 
-    await user.click(screen.getByRole('button', { name: 'Copiar' }));
+    await user.click(screen.getByRole('button', { name: 'Copiar órdenes' }));
     expect(
       await screen.findByText(/No se pudieron copiar las órdenes/),
     ).toBeInTheDocument();
@@ -1435,6 +2328,7 @@ describe('RunView: consultas y sucesos', () => {
 
     const view = renderRun();
     await flushMicrotasks();
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
     expect(await screen.findByText('Primero')).toBeInTheDocument();
     expect(screen.queryByText('Segundo')).not.toBeInTheDocument();
 
@@ -1473,8 +2367,13 @@ describe('RunView: consultas y sucesos', () => {
     await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
-    expect(await screen.findByText('No se pudo consultar la ejecución.')).toBeInTheDocument();
-    expect(screen.getByText('Trabajando')).toBeInTheDocument();
+    expect(
+      await screen.findByText('No se pudo consultar la ejecución.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Reintentar' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Implementa la tarea 1 de 1')).toBeInTheDocument();
 
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
@@ -1502,7 +2401,9 @@ describe('RunView: consultas y sucesos', () => {
 
     const view = renderRun();
     await flushMicrotasks();
-    expect(await screen.findByText('No se pudieron leer los sucesos.')).toBeInTheDocument();
+    expect(
+      await screen.findByText('No se pudieron leer los sucesos.'),
+    ).toBeInTheDocument();
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
     expect(getRunMock).toHaveBeenCalledTimes(2);
@@ -1532,7 +2433,9 @@ describe('RunView: consultas y sucesos', () => {
     expect(getRunMock).toHaveBeenCalledWith('r1');
 
     await view.rerender({ runId: 'r2' });
-    expect(await screen.findByText('Ejecución dos')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Ejecución dos' }),
+    ).toBeInTheDocument();
     expect(getRunMock).toHaveBeenCalledWith('r2');
 
     await act(async () => {
@@ -1549,7 +2452,9 @@ describe('RunView: consultas y sucesos', () => {
       await Promise.resolve();
     });
     expect(screen.queryByText('Ejecución uno tardía')).not.toBeInTheDocument();
-    expect(screen.getByText('Ejecución dos')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Ejecución dos' }),
+    ).toBeInTheDocument();
   });
 
   it('añade sucesos sin duplicados y solo hace scroll si el usuario ya estaba abajo', async () => {
@@ -1576,6 +2481,7 @@ describe('RunView: consultas y sucesos', () => {
 
     const view = renderRun();
     await flushMicrotasks();
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
     const region = screen.getByRole('region', { name: 'Sucesos' });
     Object.defineProperty(region, 'clientHeight', {
       configurable: true,
@@ -1620,8 +2526,13 @@ describe('RunView: consultas y sucesos', () => {
     });
 
     renderRun();
-    expect(await screen.findByText(`Suceso ${payload}`)).toBeInTheDocument();
-    expect(screen.getByText(`Petición ${payload}`)).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: `Petición ${payload}` }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    const panel = screen.getByRole('tabpanel');
+    expect(within(panel).getByText(`Suceso ${payload}`)).toBeInTheDocument();
+    expect(within(panel).getByText(`Petición ${payload}`)).toBeInTheDocument();
     expect(document.querySelector('img')).toBeNull();
   });
 
@@ -1642,6 +2553,345 @@ describe('RunView: consultas y sucesos', () => {
       'No se encontró la ejecución.',
     );
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
-    expect(await screen.findByText('Recuperada')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Recuperada' }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe('RunView: identificación, foco y casos límite', () => {
+  it('titula con la primera línea de la petición mientras no hay propuesta y muestra tipo, proyecto y hora', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-24T10:09:00Z'));
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({
+          request: 'Primera línea\nSegunda línea',
+          createdAt: '2026-12-24T10:00:00Z',
+          phase: { name: 'preparing' },
+        }),
+        working: false,
+      }),
+    );
+    const first = renderRun({ projectName: 'Ariadna' });
+    await flushMicrotasks();
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Primera línea' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Cambio en Ariadna, pedido hace 9 minutos'),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    const panel = screen.getByRole('tabpanel');
+    expect(panel.textContent).toContain('Primera línea');
+    expect(panel.textContent).toContain('Segunda línea');
+    first.unmount();
+
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({
+          request: 'Otro bug',
+          createdAt: '2026-12-24T10:00:00Z',
+          kind: 'bug',
+          phase: { name: 'preparing' },
+        }),
+        working: false,
+      }),
+    );
+    const second = renderRun({ projectName: 'Ariadna' });
+    await flushMicrotasks();
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Otro bug' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Bug en Ariadna, pedido hace 9 minutos'),
+    ).toBeInTheDocument();
+    second.unmount();
+  });
+
+  it('la propuesta recién redactada sustituye a la petición en el título', async () => {
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({
+          request: 'Petición larga',
+          phase: { name: 'awaitingSpec' },
+          change: makeChange(1, { title: 'Título de la propuesta' }),
+        }),
+        working: false,
+      }),
+    );
+    approvalViewMock.mockResolvedValueOnce(
+      makeSpecView({
+        run: {
+          request: 'Petición larga',
+          phase: { name: 'awaitingSpec' },
+          change: makeChange(1, { title: 'Título de la propuesta' }),
+        },
+      }),
+    );
+    renderRun();
+    expect(
+      await screen.findByRole('heading', {
+        level: 1,
+        name: 'Título de la propuesta',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { level: 1, name: 'Petición larga' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('al cambiar de pestaña se conserva el texto escrito en la barra', async () => {
+    const user = userEvent.setup();
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({ id: 'r1', phase: { name: 'awaitingSpec' } }),
+        working: false,
+      }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView());
+    renderRun();
+    await screen.findByRole('button', { name: 'Pedir cambios' });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    const textarea = screen.getByLabelText('Comentario para pedir cambios');
+    await user.type(textarea, 'No lo pierdas');
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    expect(
+      screen.getByLabelText('Comentario para pedir cambios'),
+    ).toHaveValue('No lo pierdas');
+    fireEvent.click(screen.getByRole('tab', { name: 'Resumen' }));
+    expect(
+      screen.getByLabelText('Comentario para pedir cambios'),
+    ).toHaveValue('No lo pierdas');
+    expect(getRunDraft('r1', 'comment:requestChanges')).toBe('No lo pierdas');
+  });
+
+  it('tras enviar una decisión con el foco en la barra enfoca el título de la barra nueva', async () => {
+    const user = userEvent.setup();
+    getRunMock
+      .mockResolvedValueOnce(
+        makeRunDetails({
+          run: makeRun({
+            id: 'r1',
+            phase: { name: 'awaitingSpec' },
+            change: makeChange(1),
+          }),
+          working: false,
+        }),
+      )
+      .mockResolvedValue(
+        makeRunDetails({
+          run: makeRun({
+            id: 'r1',
+            phase: { name: 'drafting' },
+            change: makeChange(1),
+          }),
+          working: true,
+          workingSince: '2026-12-24T10:00:00Z',
+        }),
+      );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView());
+    renderRun();
+    const approve = await screen.findByRole('button', {
+      name: 'Aprobar propuesta',
+    });
+    await user.click(approve);
+    await waitFor(() => {
+      const active = document.activeElement as HTMLElement | null;
+      expect(active?.classList.contains('decision-title')).toBe(true);
+      expect(active?.textContent).toContain('Redacta la propuesta');
+    });
+  });
+
+  it('tras enviar una decisión con el foco fuera de la barra no mueve el foco', async () => {
+    getRunMock
+      .mockResolvedValueOnce(
+        makeRunDetails({
+          run: makeRun({
+            id: 'r1',
+            phase: { name: 'awaitingSpec' },
+            change: makeChange(1),
+          }),
+          working: false,
+        }),
+      )
+      .mockResolvedValue(
+        makeRunDetails({
+          run: makeRun({
+            id: 'r1',
+            phase: { name: 'drafting' },
+            change: makeChange(1),
+          }),
+          working: true,
+          workingSince: '2026-12-24T10:00:00Z',
+        }),
+      );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView());
+    renderRun();
+    const approve = await screen.findByRole('button', {
+      name: 'Aprobar propuesta',
+    });
+    const tab = screen.getByRole('tab', { name: 'Resumen' });
+    tab.focus();
+    fireEvent.click(approve);
+    await screen.findByText('Redacta la propuesta');
+    expect(document.activeElement).toBe(tab);
+  });
+
+  it('muestra el diff no disponible cuando patch es null', async () => {
+    const view = makeResultView({ patch: null });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: view.run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(view);
+    renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    fireEvent.click(screen.getByRole('tab', { name: 'Cambios (1)' }));
+    expect(screen.getByText('No hay diff disponible.')).toBeInTheDocument();
+  });
+
+  it('pulsar un archivo cambiado abre Cambios con ese archivo desplegado', async () => {
+    const user = userEvent.setup();
+    const specPath = 'openspec/cambio/specs/cambio/spec.md';
+    const view = makeResultView({
+      run: {
+        result: makeResultSummary({
+          files: [
+            {
+              path: specPath,
+              status: 'modified',
+              oldPath: null,
+              onlyAdditions: false,
+              binary: false,
+            },
+          ],
+        }),
+      },
+      patch: [
+        `diff --git a/${specPath} b/${specPath}`,
+        `--- a/${specPath}`,
+        `+++ b/${specPath}`,
+        '@@ -1 +1 @@',
+        '-vieja',
+        '+nueva',
+        '',
+      ].join('\n'),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: view.run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(view);
+    renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    expect(screen.queryByText('+nueva')).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: new RegExp(specPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }),
+    );
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-cambios');
+    const details = document.querySelector('details.diff-file');
+    expect(details).toHaveAttribute('open');
+    expect(screen.getByText('+nueva')).toBeInTheDocument();
+  });
+
+  it('el borrador del resultado sobrevive al cambiar de pestaña', async () => {
+    const user = userEvent.setup();
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({
+          id: 'r1',
+          phase: { name: 'awaitingResult' },
+          change: makeChange(1),
+          result: makeResultSummary(),
+        }),
+        working: false,
+      }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView());
+    renderRun();
+    await screen.findByRole('button', { name: 'Pedir cambios' });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    const textarea = screen.getByLabelText('Comentario para ajustar el código');
+    await user.type(textarea, 'Ajusta el nombre');
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    expect(
+      screen.getByLabelText('Comentario para ajustar el código'),
+    ).toHaveValue('Ajusta el nombre');
+    fireEvent.click(screen.getByRole('tab', { name: 'Resumen' }));
+    expect(
+      screen.getByLabelText('Comentario para ajustar el código'),
+    ).toHaveValue('Ajusta el nombre');
+    expect(getRunDraft('r1', 'comment:adjustCode')).toBe('Ajusta el nombre');
+  });
+
+  it('lastError va encima del cuerpo salvo en pausa, que va en la barra', async () => {
+    const run = makeRun({
+      phase: { name: 'implementing', task: 0, attempt: 1 },
+      change: makeChange(1),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false, lastError: 'Error de pausa.' }),
+    );
+    const first = renderRun();
+    await screen.findByText('Se detuvo por un error');
+    expect(first.container.querySelector('.run-errors')).toBeNull();
+    expect(within(document.querySelector('.decision-bar') as HTMLElement).getByRole('alert')).toHaveTextContent(
+      'Error de pausa.',
+    );
+    first.unmount();
+
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: true, lastError: 'Error previo.' }),
+    );
+    const second = renderRun();
+    await screen.findByText('Implementa la tarea 1 de 1');
+    const errors = second.container.querySelector('.run-errors') as HTMLElement;
+    expect(errors).not.toBeNull();
+    expect(within(errors).getByText('Error previo.')).toBeInTheDocument();
+  });
+
+  it('un error de consulta se muestra en cualquier pestaña con Reintentar', async () => {
+    vi.useFakeTimers();
+    const working = makeRunDetails({
+      run: makeRun({
+        phase: { name: 'implementing', task: 0, attempt: 1 },
+        change: makeChange(1),
+      }),
+      working: true,
+      workingSince: '2026-12-24T10:00:00Z',
+    });
+    getRunMock
+      .mockResolvedValueOnce(working)
+      .mockRejectedValueOnce({
+        code: 'other',
+        message: 'Sin conexión.',
+      })
+      .mockResolvedValue(working);
+    const view = renderRun();
+    await flushMicrotasks();
+    fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
+    await vi.advanceTimersByTimeAsync(1000);
+    await flushMicrotasks();
+    expect(await screen.findByText('Sin conexión.')).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-registro');
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+    await flushMicrotasks();
+    expect(screen.queryByText('Sin conexión.')).not.toBeInTheDocument();
+    view.unmount();
+  });
+
+  it('la pantalla ocupa todo el alto y contiene el desplazamiento y los textos largos', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/RunView.svelte'),
+      'utf8',
+    );
+    expect(source).toContain('height: 100%');
+    expect(source).toContain('min-height: 0');
+    expect(source).toContain('overflow: hidden');
+    expect(source).toContain('overflow-y: auto');
+    expect(source).toContain('overflow-wrap: anywhere');
+    expect(source).toContain('-webkit-line-clamp: 2');
+    expect(source).toContain('@media (max-width: 759.98px)');
+    expect(source).toContain('Volver a {projectName');
   });
 });

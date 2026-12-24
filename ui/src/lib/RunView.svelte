@@ -12,21 +12,35 @@
     runEvents,
     toAppError,
     type ApprovalView,
-    type CallRecord,
-    type ChangedFile,
     type Models,
     type Phase,
-    type Role,
     type Run,
     type RunDetails,
     type RunEvent,
   } from './api';
+  import ChecksList from './ChecksList.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
-  import HelpPanel from './HelpPanel.svelte';
-  import ReproductionEvidence from './ReproductionEvidence.svelte';
-  import ResultApproval from './ResultApproval.svelte';
-  import SpecApproval from './SpecApproval.svelte';
-  import { isWorkPhase, runStatusText } from './phases';
+  import DecisionBar from './DecisionBar.svelte';
+  import DeliveredSummary from './DeliveredSummary.svelte';
+  import DiffView from './DiffView.svelte';
+  import Documents from './Documents.svelte';
+  import HelpDecision from './HelpDecision.svelte';
+  import HelpSummary from './HelpSummary.svelte';
+  import ResultDecision from './ResultDecision.svelte';
+  import ResultSummary from './ResultSummary.svelte';
+  import Reviews, {
+    latestBlockingFindings,
+    latestFindings,
+  } from './Reviews.svelte';
+  import SpecDecision from './SpecDecision.svelte';
+  import SpecSummary from './SpecSummary.svelte';
+  import Tabs from './Tabs.svelte';
+  import TaskList from './TaskList.svelte';
+  import Track from './Track.svelte';
+  import WorkSummary from './WorkSummary.svelte';
+  import { parseDiff } from './diff';
+  import { duration, relativeTime } from './format';
+  import { isWorkPhase, runLine } from './phases';
 
   type Props = {
     runId: string;
@@ -36,36 +50,41 @@
     onOpenProjectSettings?: () => void;
   };
 
-  let { runId, onBack, onOpenProjectSettings }: Props = $props();
+  type TabId =
+    | 'resumen'
+    | 'tareas'
+    | 'cambios'
+    | 'comprobaciones'
+    | 'documentos'
+    | 'revision'
+    | 'registro';
 
-  const STEPS = [
-    'Preparar',
-    'Proponer',
-    'Revisar propuesta',
-    'Tu aprobación',
-    'Implementar',
-    'Revisar resultado',
-    'Tu aprobación',
-    'Entregar',
-  ] as const;
-
-  const ROLE_LABELS: Record<Role, string> = {
-    drafter: 'Redactar',
-    reviewer: 'Revisar',
-    implementer: 'Implementar',
+  type BarNotice = {
+    key: string;
+    tone: 'error' | 'warning' | 'info';
+    text: string;
+    items?: string[];
+    action?: { tab: TabId };
+    role?: 'alert' | 'status';
   };
 
-  const FILE_STATUS_LABELS: Record<ChangedFile['status'], string> = {
-    added: 'añadido',
-    modified: 'modificado',
-    deleted: 'eliminado',
-    renamed: 'renombrado',
-  };
+  let {
+    runId,
+    projectName,
+    onRunChanged,
+    onBack,
+    onOpenProjectSettings,
+  }: Props = $props();
 
   const EVENT_KIND_LABELS: Record<RunEvent['kind'], string> = {
     info: 'Información',
     warning: 'Aviso',
     error: 'Error',
+  };
+
+  const CLI_LABELS: Record<string, string> = {
+    claude: 'Claude',
+    opencode: 'OpenCode',
   };
 
   let run = $state<Run | null>(null);
@@ -94,6 +113,9 @@
   let copyMessage = $state<string | null>(null);
   let copyError = $state<string | null>(null);
   let eventsEl = $state<HTMLDivElement | undefined>(undefined);
+  let runViewEl = $state<HTMLElement | undefined>(undefined);
+  let activeTab = $state<TabId>('resumen');
+  let diffFocusPath = $state<string | null>(null);
 
   let destroyed = false;
   let generation = 0;
@@ -106,6 +128,13 @@
   let approvalRequestId = 0;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let clockTimer: ReturnType<typeof setInterval> | null = null;
+  let lastPhaseKey: string | null = null;
+  let lastPhase: Phase | null = null;
+  let notifiedPhaseKey: string | null = null;
+  let notifiedWorking: boolean | null = null;
+  let pendingBarFocus = false;
+  let pendingFromPhaseKey: string | null = null;
+  let pendingFromWorking: boolean | null = null;
 
   function clearPollTimer() {
     if (pollTimer !== null) {
@@ -137,31 +166,6 @@
     }
   }
 
-  function stepIndexForPhase(phase: Phase): number | null {
-    switch (phase.name) {
-      case 'preparing':
-        return 0;
-      case 'drafting':
-        return 1;
-      case 'reviewingSpec':
-        return 2;
-      case 'awaitingSpec':
-        return 3;
-      case 'implementing':
-        return 4;
-      case 'reviewingDiff':
-        return 5;
-      case 'awaitingResult':
-        return 6;
-      case 'delivering':
-        return 7;
-      case 'delivered':
-        return 7;
-      default:
-        return null;
-    }
-  }
-
   function roleForPhase(
     phase: Phase,
   ): { role: keyof Models; label: string } | null {
@@ -179,88 +183,6 @@
     }
   }
 
-  const currentStepIndex = $derived.by(() => {
-    if (!run) return null;
-    if (run.phase.name === 'needsHelp') {
-      return run.help ? stepIndexForPhase(run.help.resumePhase) : null;
-    }
-    return stepIndexForPhase(run.phase);
-  });
-
-  const currentStepLabel = $derived.by(() => {
-    if (!run) return '';
-    if (run.phase.name === 'discarded') return 'Descartada';
-    if (currentStepIndex !== null) return STEPS[currentStepIndex];
-    if (run.phase.name === 'needsHelp' && run.help) {
-      return phaseStepLabel(run.help.resumePhase);
-    }
-    return phaseStepLabel(run.phase);
-  });
-
-  function phaseStepLabel(phase: Phase): string {
-    const index = stepIndexForPhase(phase);
-    if (index !== null) return STEPS[index];
-    switch (phase.name) {
-      case 'needsHelp':
-        return 'Necesita ayuda';
-      case 'discarded':
-        return 'Descartada';
-      default:
-        return '';
-    }
-  }
-
-  const progressDetail = $derived.by(() => {
-    if (!run) return '';
-    const parts: string[] = [];
-    if (run.phase.name === 'needsHelp') {
-      parts.push(`Se detuvo en: ${currentStepLabel}`);
-    } else if (run.phase.name === 'discarded') {
-      parts.push('Ejecución descartada');
-    } else {
-      parts.push(`Paso: ${currentStepLabel}`);
-    }
-    if (run.phase.name === 'implementing') {
-      const total = run.change?.tasks.length ?? 0;
-      const number = run.phase.task + 1;
-      const task = run.change?.tasks[run.phase.task];
-      const isReproduction = (task?.reproduces?.length ?? 0) > 0;
-      const taskText =
-        total > 0 ? `Tarea ${number} de ${total}` : `Tarea ${number}`;
-      parts.push(
-        isReproduction ? `${taskText}: Reproducir el bug` : taskText,
-      );
-      if (run.phase.attempt > 1) {
-        parts.push(`Intento ${run.phase.attempt}`);
-      }
-    }
-    return parts.join(' · ');
-  });
-
-  const workingRole = $derived.by(() => {
-    if (!run) return null;
-    const role = roleForPhase(run.phase);
-    if (!role) return null;
-    return { ...role, choice: run.models[role.role] };
-  });
-
-  const elapsedText = $derived.by(() => {
-    if (!working || workingSince === null) return null;
-    const start = Date.parse(workingSince);
-    if (Number.isNaN(start)) return null;
-    const totalSeconds = Math.max(
-      0,
-      Math.floor((nowMs - start) / 1000),
-    );
-    if (totalSeconds < 60) return `${totalSeconds} s`;
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    if (minutes < 60) return `${minutes} min ${seconds} s`;
-    const hours = Math.floor(minutes / 60);
-    const remainingMinutes = minutes % 60;
-    return `${hours} h ${remainingMinutes} min`;
-  });
-
   const commandsText = $derived(run ? deliveryCommands(run).join('\n') : '');
 
   const awaitingSpec = $derived(run?.phase.name === 'awaitingSpec');
@@ -274,12 +196,313 @@
   const pausedNow = $derived(
     run !== null && isWorkPhase(run.phase) && !working,
   );
+  const stopped = $derived(pausedNow && lastError !== null);
   const canDiscard = $derived(
     run !== null &&
       run.phase.name !== 'delivered' &&
       run.phase.name !== 'discarded' &&
       !(isWorkPhase(run.phase) && working),
   );
+
+  const effectivePhase = $derived.by((): Phase | null => {
+    if (!run) return null;
+    if (run.phase.name === 'needsHelp') {
+      return run.help?.resumePhase ?? run.phase;
+    }
+    return run.phase;
+  });
+
+  function afterSpec(phase: Phase | null): boolean {
+    if (!phase) return false;
+    switch (phase.name) {
+      case 'implementing':
+      case 'reviewingDiff':
+      case 'awaitingResult':
+      case 'delivering':
+      case 'delivered':
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  const usesResultChecks = $derived(
+    afterSpec(effectivePhase) && run?.result !== null && run?.result !== undefined,
+  );
+
+  const checksInfo = $derived.by(() => {
+    if (!run) {
+      return { checks: [], source: 'baseline' as const };
+    }
+    if (usesResultChecks && run.result) {
+      return { checks: run.result.checks ?? [], source: 'result' as const };
+    }
+    return { checks: run.baseline ?? [], source: 'baseline' as const };
+  });
+
+  const reviewInfo = $derived.by(() => {
+    if (!run) {
+      return { reviews: [], title: 'Revisión de la propuesta' };
+    }
+    if (
+      afterSpec(effectivePhase) &&
+      (run.diffReviews?.length ?? 0) > 0
+    ) {
+      return {
+        reviews: run.diffReviews,
+        title: 'Revisión del resultado',
+      };
+    }
+    return {
+      reviews: run.specReviews ?? [],
+      title: 'Revisión de la propuesta',
+    };
+  });
+
+  const changesCount = $derived.by(() => {
+    if (!run) return 0;
+    if (run.result) return run.result.files?.length ?? 0;
+    if (approval?.patch) return parseDiff(approval.patch).files.length;
+    return 0;
+  });
+
+  const visibleTabs = $derived.by((): { id: TabId; label: string }[] => {
+    if (!run) return [];
+    const tabs: { id: TabId; label: string }[] = [
+      { id: 'resumen', label: 'Resumen' },
+    ];
+    const tasks = run.change?.tasks ?? [];
+    if (tasks.length > 0) {
+      tabs.push({ id: 'tareas', label: `Tareas (${tasks.length})` });
+    }
+    if (effectivePhase?.name === 'awaitingResult') {
+      tabs.push({ id: 'cambios', label: `Cambios (${changesCount})` });
+    }
+    if (checksInfo.checks.length > 0) {
+      tabs.push({
+        id: 'comprobaciones',
+        label: `Comprobaciones (${checksInfo.checks.length})`,
+      });
+    }
+    if (approval && approval.documents.length > 0) {
+      tabs.push({ id: 'documentos', label: 'Documentos' });
+    }
+    if (reviewInfo.reviews.length > 0) {
+      const count = latestFindings(reviewInfo.reviews).length;
+      tabs.push({ id: 'revision', label: `Revisión (${count})` });
+    }
+    tabs.push({ id: 'registro', label: 'Registro' });
+    return tabs;
+  });
+
+  $effect(() => {
+    if (!run) return;
+    const ids = visibleTabs.map((tab) => tab.id);
+    if (!ids.includes(activeTab)) {
+      activeTab = 'resumen';
+      diffFocusPath = null;
+    }
+  });
+
+  const pageTitle = $derived.by(() => {
+    if (!run) return 'Ejecución';
+    const changeTitle = run.change?.title?.trim();
+    if (changeTitle) return changeTitle;
+    const firstLine = (run.request ?? '').split(/\r?\n/, 1)[0]?.trim();
+    return firstLine || run.request || 'Ejecución';
+  });
+
+  const metaText = $derived.by(() => {
+    if (!run) return '';
+    const kind = run.kind === 'bug' ? 'Bug' : 'Cambio';
+    const where = projectName?.trim() ? ` en ${projectName.trim()}` : '';
+    const when = relativeTime(run.createdAt, nowMs);
+    return `${kind}${where}${when ? `, pedido ${when}` : ''}`;
+  });
+
+  const workingTitle = $derived.by(() => {
+    if (!run) return '';
+    const line = runLine({
+      phase: run.phase,
+      working: true,
+      taskCount: run.change?.tasks.length ?? 0,
+      stopped: false,
+    });
+    const secondAttempt =
+      run.phase.name === 'implementing' && run.phase.attempt > 1;
+    return secondAttempt ? `${line}. Segundo intento` : line;
+  });
+
+  const workingNote = $derived.by((): string | undefined => {
+    if (!run) return undefined;
+    let elapsed: string | null = null;
+    if (workingSince !== null) {
+      const start = Date.parse(workingSince);
+      if (!Number.isNaN(start)) {
+        elapsed = duration(Math.max(0, nowMs - start));
+      }
+    }
+    const role = roleForPhase(run.phase);
+    let modelPart: string | null = null;
+    if (role && run.models?.[role.role]) {
+      const choice = run.models[role.role];
+      const cli = CLI_LABELS[choice.cli] ?? choice.cli;
+      modelPart = `${choice.model} con ${cli}`;
+    }
+    if (modelPart && elapsed) return `${modelPart}, ${elapsed}`;
+    return modelPart ?? elapsed ?? undefined;
+  });
+
+  const barNotices = $derived.by((): BarNotice[] => {
+    const list: BarNotice[] = [];
+    if (actionError) {
+      list.push({
+        key: 'action-error',
+        tone: 'error',
+        text: actionError,
+        role: 'alert',
+      });
+    }
+    if (!run) return list;
+
+    const awaiting =
+      run.phase.name === 'awaitingSpec' ||
+      run.phase.name === 'awaitingResult';
+
+    if (awaiting) {
+      if (staleNotice) {
+        list.push({
+          key: 'stale',
+          tone: 'warning',
+          text: staleNotice,
+          role: 'status',
+        });
+      }
+      if (approval !== null) {
+        const blocking =
+          run.phase.name === 'awaitingSpec'
+            ? latestBlockingFindings(run.specReviews ?? [])
+            : latestBlockingFindings(run.diffReviews ?? []);
+        if (blocking.length > 0) {
+          list.push({
+            key: 'blocking',
+            tone: 'warning',
+            text:
+              blocking.length === 1
+                ? 'Hay 1 hallazgo bloqueante sin resolver en la última revisión.'
+                : `Hay ${blocking.length} hallazgos bloqueantes sin resolver en la última revisión.`,
+            items: blocking.map((finding) => finding.problem),
+            action: { tab: 'revision' },
+            role: 'status',
+          });
+        }
+
+        if (run.phase.name === 'awaitingSpec') {
+          const failingBaseline = (run.baseline ?? []).filter(
+            (check) => !check.passed,
+          );
+          if (failingBaseline.length > 0) {
+            const names = failingBaseline
+              .map((check) => check.name)
+              .join(', ');
+            list.push({
+              key: 'baseline',
+              tone: 'warning',
+              text: `Estas comprobaciones ya fallaban antes de empezar, así que no detectarán errores nuevos: ${names}. Si el comando está mal, corrígelo en la configuración, descarta esta ejecución y pídelo de nuevo.`,
+              action: { tab: 'comprobaciones' },
+              role: 'status',
+            });
+          }
+        }
+
+        const reason = run.change?.noReproductionReason ?? '';
+        if (
+          run.phase.name === 'awaitingSpec' &&
+          reason.trim() !== ''
+        ) {
+          list.push({
+            key: 'no-reproduction',
+            tone: 'warning',
+            text: `No hay un test que demuestre el arreglo: ${reason}`,
+            role: 'status',
+          });
+        }
+        if (
+          run.phase.name === 'awaitingResult' &&
+          !run.reproduction &&
+          reason.trim() !== ''
+        ) {
+          list.push({
+            key: 'no-reproduction',
+            tone: 'warning',
+            text: `No hay un test que demuestre el arreglo: ${reason}`,
+            role: 'status',
+          });
+        }
+
+        if (
+          run.phase.name === 'awaitingResult' &&
+          run.result?.reproductionChanged
+        ) {
+          list.push({
+            key: 'reproduction-changed',
+            tone: 'warning',
+            text: 'El test cambió después de reproducir el bug: esta salida ya no demuestra el arreglo.',
+            role: 'status',
+          });
+        }
+
+        if (run.phase.name === 'awaitingResult') {
+          const modifiedTests = run.result?.modifiedTests ?? [];
+          if (modifiedTests.length > 0) {
+            list.push({
+              key: 'modified-tests',
+              tone: 'warning',
+              text: 'Tests existentes modificados: revísalos antes de aprobar.',
+              items: modifiedTests,
+              action: { tab: 'cambios' },
+              role: 'status',
+            });
+          }
+
+          const binaryFiles = (run.result?.files ?? []).filter(
+            (file) => file.binary,
+          );
+          if (binaryFiles.length > 0) {
+            list.push({
+              key: 'binary',
+              tone: 'warning',
+              text:
+                binaryFiles.length === 1
+                  ? 'Hay 1 archivo binario: su contenido no se puede mostrar.'
+                  : `Hay ${binaryFiles.length} archivos binarios: su contenido no se puede mostrar.`,
+              items: binaryFiles.map((file) => file.path),
+              action: { tab: 'cambios' },
+              role: 'status',
+            });
+          }
+
+          if ((run.result?.checks?.length ?? 0) === 0) {
+            list.push({
+              key: 'unverified',
+              tone: 'warning',
+              text: 'Este resultado no se ha verificado',
+              role: 'status',
+            });
+          }
+        }
+      }
+    } else if (pausedNow && lastError) {
+      list.push({
+        key: 'last-error',
+        tone: 'warning',
+        text: lastError,
+        role: 'alert',
+      });
+    }
+
+    return list;
+  });
 
   function shellQuoteAlways(value: string): string {
     return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -307,24 +530,19 @@
     ];
   }
 
-  function formatNumber(value: number | null): string {
-    return value === null ? 'desconocido' : String(value);
+  function selectTab(id: string) {
+    activeTab = id as TabId;
+    diffFocusPath = null;
   }
 
-  function formatCost(value: number | null): string {
-    return value === null ? 'desconocido' : `${value.toFixed(4)} USD`;
+  function openTab(id: TabId) {
+    activeTab = id;
+    diffFocusPath = null;
   }
 
-  function totalCostText(calls: CallRecord[]): string {
-    const unknown = calls.filter((call) => call.usage.costUsd === null).length;
-    const known = calls.filter((call) => call.usage.costUsd !== null);
-    const total = known.reduce(
-      (sum, call) => sum + (call.usage.costUsd ?? 0),
-      0,
-    );
-    const totalText = known.length > 0 ? `${total.toFixed(4)} USD` : 'desconocido';
-    const noun = unknown === 1 ? 'llamada' : 'llamadas';
-    return `Coste total: ${totalText} (${unknown} ${noun} sin coste informado)`;
+  function openDiffAt(path: string) {
+    diffFocusPath = path;
+    activeTab = 'cambios';
   }
 
   function clearApproval() {
@@ -351,6 +569,7 @@
       }
       approval = view;
       run = view.run;
+      notifyRunChanged(view.run, working);
       approvalLoading = false;
       approvalError = null;
     } catch (error) {
@@ -423,6 +642,48 @@
     }
   }
 
+  function notifyRunChanged(nextRun: Run, nextWorking: boolean) {
+    const key = JSON.stringify(nextRun.phase);
+    if (notifiedPhaseKey === null && notifiedWorking === null) {
+      notifiedPhaseKey = key;
+      notifiedWorking = nextWorking;
+      return;
+    }
+    if (key !== notifiedPhaseKey || nextWorking !== notifiedWorking) {
+      notifiedPhaseKey = key;
+      notifiedWorking = nextWorking;
+      onRunChanged?.();
+    }
+  }
+
+  function focusIsInBar(): boolean {
+    const active = document.activeElement;
+    return active instanceof Element && active.closest('.decision-bar') !== null;
+  }
+
+  function captureDecisionFocus() {
+    return {
+      should: focusIsInBar() && run !== null,
+      phaseKey: run ? JSON.stringify(run.phase) : null,
+      working,
+    };
+  }
+
+  function scheduleDecisionFocus(capture: {
+    should: boolean;
+    phaseKey: string | null;
+    working: boolean;
+  }) {
+    if (!capture.should || capture.phaseKey === null) return;
+    pendingBarFocus = true;
+    pendingFromPhaseKey = capture.phaseKey;
+    pendingFromWorking = capture.working;
+  }
+
+  function focusBarTitle() {
+    runViewEl?.querySelector<HTMLElement>('.decision-title')?.focus();
+  }
+
   function requestCycle(
     gen: number,
     options: { followUp?: boolean; invalidateCycle?: boolean } = {},
@@ -442,6 +703,8 @@
 
   async function runCycle(gen: number) {
     if (destroyed || gen !== generation || inFlight) return;
+    const previousPhase = lastPhase;
+    const previousPhaseKey = lastPhaseKey;
     inFlight = true;
     const cycleId = ++nextCycleId;
     activeCycleId = cycleId;
@@ -467,7 +730,37 @@
         nowMs = Date.now();
         syncClock();
         detailsOk = true;
+        const nextPhaseKey = JSON.stringify(details.run.phase);
+        if (
+          previousPhaseKey !== null &&
+          previousPhaseKey !== nextPhaseKey
+        ) {
+          if (
+            !(
+              previousPhase &&
+              isWorkPhase(previousPhase) &&
+              isWorkPhase(details.run.phase)
+            )
+          ) {
+            activeTab = 'resumen';
+            diffFocusPath = null;
+          }
+        }
+        lastPhaseKey = nextPhaseKey;
+        lastPhase = details.run.phase;
+        notifyRunChanged(details.run, details.working);
         syncApprovalForPhase(details.run, gen);
+        if (
+          pendingBarFocus &&
+          pendingFromPhaseKey !== null &&
+          (nextPhaseKey !== pendingFromPhaseKey ||
+            details.working !== pendingFromWorking)
+        ) {
+          pendingBarFocus = false;
+          void tick().then(() => {
+            if (!destroyed) focusBarTitle();
+          });
+        }
         if (details.working) {
           actionFollowUpPending = false;
         }
@@ -597,6 +890,16 @@
     nowMs = Date.now();
     copyMessage = null;
     copyError = null;
+    activeTab = 'resumen';
+    diffFocusPath = null;
+    lastPhaseKey = null;
+    lastPhase = null;
+    notifiedPhaseKey = null;
+    notifiedWorking = null;
+    pendingBarFocus = false;
+    pendingFromPhaseKey = null;
+    pendingFromWorking = null;
+    eventsEl = undefined;
     requestCycle(generation, { followUp: false });
   }
 
@@ -686,6 +989,7 @@
     const gen = generation;
     const id = currentRunId;
     const tree = approval.tree;
+    const focusCapture = captureDecisionFocus();
     submitting = true;
     actionError = null;
     staleNotice = null;
@@ -693,6 +997,7 @@
       await decideRun(id, { kind: 'approve', tree });
       if (!destroyed && gen === generation && id === currentRunId) {
         clearApproval();
+        scheduleDecisionFocus(focusCapture);
         requestCycle(gen, { followUp: true, invalidateCycle: true });
       }
       return true;
@@ -725,6 +1030,7 @@
     const gen = generation;
     const id = currentRunId;
     const tree = approval.tree;
+    const focusCapture = captureDecisionFocus();
     submitting = true;
     actionError = null;
     staleNotice = null;
@@ -737,6 +1043,7 @@
       });
       if (!destroyed && gen === generation && id === currentRunId) {
         clearApproval();
+        scheduleDecisionFocus(focusCapture);
         requestCycle(gen, { followUp: true, invalidateCycle: true });
       }
       return true;
@@ -763,12 +1070,14 @@
     if (retrying || !run) return false;
     const gen = generation;
     const id = currentRunId;
+    const focusCapture = captureDecisionFocus();
     retrying = true;
     actionError = null;
     actionFieldErrors = {};
     try {
       await retryRun(id, models);
       if (!destroyed && gen === generation && id === currentRunId) {
+        scheduleDecisionFocus(focusCapture);
         requestCycle(gen, { followUp: true, invalidateCycle: true });
       }
       return true;
@@ -790,12 +1099,14 @@
     if (revising || !run) return false;
     const gen = generation;
     const id = currentRunId;
+    const focusCapture = captureDecisionFocus();
     revising = true;
     actionError = null;
     actionFieldErrors = {};
     try {
       await reviseRun(id, comment);
       if (!destroyed && gen === generation && id === currentRunId) {
+        scheduleDecisionFocus(focusCapture);
         requestCycle(gen, { followUp: true, invalidateCycle: true });
       }
       return true;
@@ -867,9 +1178,11 @@
 </script>
 
 {#snippet eventLog()}
-  {#if events.length > 0}
-    <div class="events">
-      <h2 id="events-title">Sucesos</h2>
+  <div class="events">
+    <h2>Sucesos</h2>
+    {#if events.length === 0}
+      <p class="muted">Sin sucesos.</p>
+    {:else}
       <div
         class="events-scroll"
         role="region"
@@ -885,35 +1198,190 @@
           {/each}
         </ol>
       </div>
-    </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet barNoticesSnippet()}
+  {#if barNotices.length > 0}
+    <ul class="bar-notices">
+      {#each barNotices as notice (notice.key)}
+        <li
+          class="bar-notice {notice.tone}"
+          role={notice.role}
+          data-notice={notice.key}
+        >
+          <div class="notice-body">
+            <p>{notice.text}</p>
+            {#if notice.items && notice.items.length > 0}
+              <ul class="notice-items">
+                {#each notice.items as item, index (index)}
+                  <li>{item}</li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+          {#if notice.action}
+            <button
+              type="button"
+              class="notice-action"
+              onclick={() => openTab(notice.action!.tab)}
+            >
+              Ver
+            </button>
+          {/if}
+        </li>
+      {/each}
+    </ul>
   {/if}
 {/snippet}
 
-<section class="run-view" aria-labelledby="run-view-title">
-  {#if onBack}
-    <button type="button" onclick={onBack}>Volver al proyecto</button>
+{#snippet approvalRetryActions()}
+  {#if approvalError}
+    <button type="button" onclick={retryApproval}>Reintentar</button>
   {/if}
-  <h1 id="run-view-title">Ejecución</h1>
+{/snippet}
 
+{#snippet workingActions()}
+  <button
+    type="button"
+    onclick={() => void handlePause()}
+    disabled={pausing}
+    aria-describedby="pause-note"
+  >
+    {pausing ? 'Pausando…' : 'Pausar'}
+  </button>
+  <span id="pause-note" class="pause-note">
+    Se conservan las tareas terminadas; el paso actual empezará de nuevo
+  </span>
+{/snippet}
+
+{#snippet pausedActions()}
+  <button
+    type="button"
+    class="primary"
+    onclick={() => void handleResume()}
+    disabled={resuming}
+  >
+    Continuar
+  </button>
+{/snippet}
+
+{#snippet pausedErrorActions()}
+  <button
+    type="button"
+    class="turn"
+    onclick={() => void handleResume()}
+    disabled={resuming}
+  >
+    Continuar
+  </button>
+{/snippet}
+
+{#snippet deliveredActions()}
+  <button type="button" onclick={() => void copyCommands()}>
+    Copiar órdenes
+  </button>
+{/snippet}
+
+{#snippet summaryPanel()}
+  {#if run}
+    {#if awaitingSpec || awaitingResult}
+      {#if approval}
+        {#if awaitingSpec}
+          <SpecSummary run={approval.run} documents={approval.documents} />
+        {:else}
+          <ResultSummary view={approval} onOpenFile={openDiffAt} />
+        {/if}
+      {/if}
+    {:else if needsHelp}
+      <HelpSummary run={run} {onOpenProjectSettings} />
+    {:else if delivered}
+      <DeliveredSummary
+        run={run}
+        {commandsText}
+        {copyMessage}
+        {copyError}
+        onCopy={() => void copyCommands()}
+      />
+    {:else if discarded}
+      <div class="discarded-summary">
+        <h2>Descartada</h2>
+        <p class="request">{run.request}</p>
+        <p>El trabajo no entregado se ha borrado. La ejecución está descartada.</p>
+      </div>
+    {:else}
+      <WorkSummary
+        run={run}
+        lastEvent={events.length > 0 ? events[events.length - 1] : null}
+      />
+    {/if}
+  {/if}
+{/snippet}
+
+<section class="run-view" aria-labelledby="run-view-title" bind:this={runViewEl}>
   {#if initialLoading && !run}
-    <p class="notice" role="status">Cargando ejecución…</p>
+    <div class="run-state">
+      <h1 id="run-view-title">Ejecución</h1>
+      <p class="notice" role="status">Cargando ejecución…</p>
+    </div>
   {:else if initialLoadError && !run}
-    <div class="notice error" role="alert">
-      <p>{initialLoadError}</p>
-      <button type="button" onclick={retryInitialLoad}>Reintentar</button>
+    <div class="run-state">
+      <h1 id="run-view-title">Ejecución</h1>
+      <div class="notice error" role="alert">
+        <p>{initialLoadError}</p>
+        <button type="button" onclick={retryInitialLoad}>Reintentar</button>
+      </div>
     </div>
   {:else if run}
-    {#if !((awaitingSpec || awaitingResult) && approval === null)}
-      <section class="run-card" aria-label="Petición y estado">
-        <h2>Petición</h2>
-        <p class="request">{run.request}</p>
-        <p class="state">
-          <span class="muted">Estado:</span>
-          <strong class="status-text">
-            {runStatusText(run.phase, working)}
-          </strong>
-        </p>
-        {#if lastError}
+    <header class="run-header">
+      {#if onBack}
+        <button
+          type="button"
+          class="back-mobile"
+          onclick={() => onBack?.()}
+        >
+          Volver a {projectName ?? 'tu proyecto'}
+        </button>
+      {/if}
+      <div class="title-row">
+        <div class="title-block">
+          <h1 id="run-view-title">{pageTitle}</h1>
+          <p class="run-meta">{metaText}</p>
+        </div>
+        {#if canDiscard}
+          <button
+            type="button"
+            class="discard-button"
+            onclick={openDiscard}
+            disabled={
+              submitting ||
+              discarding ||
+              retrying ||
+              revising ||
+              pausing ||
+              resuming
+            }
+          >
+            Descartar
+          </button>
+        {/if}
+      </div>
+      <Track
+        phase={run.phase}
+        resumePhase={run.help?.resumePhase ?? null}
+        {working}
+        {stopped}
+      />
+    </header>
+
+    <div class="run-tabs">
+      <Tabs tabs={visibleTabs} active={activeTab} onSelect={selectTab} />
+    </div>
+
+    {#if (lastError && !pausedNow) || queryError}
+      <div class="run-errors">
+        {#if lastError && !pausedNow}
           <p class="notice error" role="alert">{lastError}</p>
         {/if}
         {#if queryError}
@@ -922,257 +1390,139 @@
             <button type="button" onclick={manualRefresh}>Reintentar</button>
           </div>
         {/if}
-      </section>
+      </div>
+    {/if}
 
-      <section class="progress" aria-label="Progreso">
-        <ol class="steps">
-          {#each STEPS as step, index (index)}
-            <li
-              class:current={index === currentStepIndex}
-              aria-current={index === currentStepIndex ? 'step' : undefined}
-            >
-              {step}
-            </li>
-          {/each}
-        </ol>
-        <p class="progress-detail" role="status">
-          <span>{progressDetail}</span>
-          {#if workingRole}
-            <span> · Función: {workingRole.label}</span>
-            <span>
-              · CLI: <span class="model-cli">{workingRole.choice.cli}</span>
-            </span>
-            <span>
-              · Modelo:
-              <span class="model-name">{workingRole.choice.model}</span>
-            </span>
+    <div class="run-body">
+      <div
+        class="run-panel"
+        role="tabpanel"
+        id={`panel-${activeTab}`}
+        aria-labelledby={`tab-${activeTab}`}
+      >
+        {#if activeTab === 'resumen'}
+          {@render summaryPanel()}
+        {:else if activeTab === 'tareas'}
+          {#if run.change && run.change.tasks.length > 0}
+            <TaskList
+              tasks={run.change.tasks}
+              phase={run.phase}
+              resumePhase={run.help?.resumePhase ?? null}
+            />
           {/if}
-        </p>
-        {#if elapsedText}
-          <p class="elapsed" aria-live="off">
-            Tiempo trabajando: <span>{elapsedText}</span>
-          </p>
-        {/if}
-      </section>
-    {/if}
-
-    {#if (workingNow || pausedNow) && !delivered && !discarded}
-      {@render eventLog()}
-    {/if}
-
-    {#if workingNow}
-      <section class="phase-actions" aria-label="Acciones">
-        {#if actionError}
-          <p class="notice error" role="alert">{actionError}</p>
-        {/if}
-        <div class="working-actions">
-          <button
-            type="button"
-            onclick={() => void handlePause()}
-            disabled={pausing}
-          >
-            {pausing ? 'Pausando…' : 'Pausar'}
-          </button>
-          <p class="hint pause-note">
-            Se conservan las tareas terminadas; el paso actual empezará de
-            nuevo
-          </p>
-        </div>
-      </section>
-    {:else if pausedNow}
-      <section class="phase-actions" aria-label="Acciones">
-        {#if actionError}
-          <p class="notice error" role="alert">{actionError}</p>
-        {/if}
-        <div class="run-actions">
-          <button
-            type="button"
-            class="primary"
-            onclick={() => void handleResume()}
-            disabled={resuming}
-          >
-            Continuar
-          </button>
-          <button
-            type="button"
-            class="danger"
-            onclick={openDiscard}
-            disabled={resuming || discarding}
-          >
-            Descartar
-          </button>
-        </div>
-      </section>
-    {:else if awaitingSpec || awaitingResult}
-      <section class="approval-area" aria-label="Aprobación">
-        {#if staleNotice}
-          <p class="notice warning" role="status">{staleNotice}</p>
-        {/if}
-        {#if actionError}
-          <p class="notice error" role="alert">{actionError}</p>
-        {/if}
-
-        {#if approvalLoading || (approval === null && approvalError === null)}
-          <p class="notice" role="status">
-            {awaitingSpec
-              ? 'Cargando propuesta…'
-              : 'Cargando resultado…'}
-          </p>
-        {:else if approvalError}
-          <div class="notice error" role="alert">
-            <p>{approvalError}</p>
-            <button type="button" onclick={retryApproval}>Reintentar</button>
-          </div>
-        {:else if approval && awaitingSpec}
-          <SpecApproval
-            view={approval}
-            busy={submitting}
-            onApprove={handleApprove}
-            onRequestChanges={(_comment) =>
-              handleRequestChanges('spec', _comment)}
+        {:else if activeTab === 'cambios'}
+          {#if approval?.patch === null || approval === null}
+            <p class="hint">No hay diff disponible.</p>
+          {:else}
+            <DiffView patch={approval.patch} openPath={diffFocusPath} />
+          {/if}
+        {:else if activeTab === 'comprobaciones'}
+          <ChecksList
+            checks={checksInfo.checks}
+            source={checksInfo.source}
             {onOpenProjectSettings}
           />
-        {:else if approval && awaitingResult}
-          <ResultApproval
-            view={approval}
-            busy={submitting}
-            onApprove={handleApprove}
-            onRequestChanges={handleRequestChanges}
-          />
+        {:else if activeTab === 'documentos'}
+          {#if approval}
+            <Documents documents={approval.documents} />
+          {/if}
+        {:else if activeTab === 'revision'}
+          <Reviews reviews={reviewInfo.reviews} title={reviewInfo.title} />
+        {:else if activeTab === 'registro'}
+          <section class="log-panel">
+            <h2>Petición</h2>
+            <p class="request full-request">{run.request}</p>
+            {@render eventLog()}
+          </section>
         {/if}
+      </div>
+    </div>
 
-        {#if canDiscard}
-          <div class="run-actions">
-            <button
-              type="button"
-              class="danger"
-              onclick={openDiscard}
-              disabled={submitting || discarding}
-            >
-              Descartar
-            </button>
-          </div>
-        {/if}
-      </section>
-    {:else if needsHelp}
-      <section class="help-area" aria-label="Ayuda">
-        {#if actionError}
-          <p class="notice error" role="alert">{actionError}</p>
-        {/if}
-        <HelpPanel
-          run={run}
-          busy={retrying || revising}
-          fieldErrors={actionFieldErrors}
-          onRetry={handleRetry}
-          onRevise={handleRevise}
-          onOpenSettings={onOpenProjectSettings}
+    {#if awaitingSpec || awaitingResult}
+      {#if approval === null}
+        <DecisionBar
+          title={approvalError ??
+            (awaitingSpec ? 'Cargando propuesta…' : 'Cargando resultado…')}
+          tone="idle"
+          noticeCount={barNotices.length}
+          notices={barNoticesSnippet}
+          actions={approvalRetryActions}
         />
-        {#if canDiscard}
-          <div class="run-actions">
-            <button
-              type="button"
-              class="danger"
-              onclick={openDiscard}
-              disabled={retrying || revising || discarding}
-            >
-              Descartar
-            </button>
-          </div>
-        {/if}
-      </section>
+      {:else if awaitingSpec}
+        <SpecDecision
+          view={approval}
+          busy={submitting}
+          notices={barNoticesSnippet}
+          noticeCount={barNotices.length}
+          onApprove={handleApprove}
+          onRequestChanges={(comment) =>
+            handleRequestChanges('spec', comment)}
+        />
+      {:else}
+        <ResultDecision
+          view={approval}
+          busy={submitting}
+          notices={barNoticesSnippet}
+          noticeCount={barNotices.length}
+          onApprove={handleApprove}
+          onRequestChanges={handleRequestChanges}
+        />
+      {/if}
+    {:else if needsHelp}
+      <HelpDecision
+        run={run}
+        busy={retrying || revising}
+        fieldErrors={actionFieldErrors}
+        notices={barNoticesSnippet}
+        noticeCount={barNotices.length}
+        onRetry={handleRetry}
+        onRevise={handleRevise}
+      />
     {:else if delivered}
-      <section class="delivery" aria-labelledby="delivery-title">
-        <h2 id="delivery-title">Entrega</h2>
-        <p>
-          Rama entregada: <code>harness/{run.id}</code>
-        </p>
-        <p>
-          No se hace push ni merge, y la rama activa y los archivos del
-          repositorio no han cambiado.
-        </p>
-
-        <section aria-labelledby="delivery-commands-title">
-          <h3 id="delivery-commands-title">
-            Órdenes para verla y compararla
-          </h3>
-          <pre class="commands">{commandsText}</pre>
-          <div class="copy-row">
-            <button type="button" onclick={() => void copyCommands()}>
-              Copiar
-            </button>
-            {#if copyMessage}
-              <span class="copy-message" role="status">{copyMessage}</span>
-            {/if}
-            {#if copyError}
-              <span class="copy-error" role="alert">{copyError}</span>
-            {/if}
-          </div>
-        </section>
-
-        <section aria-labelledby="delivery-changes-title">
-          <h3 id="delivery-changes-title">Qué ha cambiado</h3>
-          {#if !run.result || run.result.files.length === 0}
-            <p class="muted">Sin archivos cambiados.</p>
-          {:else}
-            <ul class="delivery-files">
-              {#each run.result.files as file, index (index)}
-                <li>
-                  {#if file.status === 'renamed' && file.oldPath}
-                    {file.oldPath} → {file.path}
-                  {:else}
-                    {file.path}
-                  {/if}
-                  ({FILE_STATUS_LABELS[file.status] ?? file.status})
-                  {#if file.binary}
-                    · binario: el contenido no se puede mostrar
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </section>
-
-        {#if run.reproduction}
-          <ReproductionEvidence
-            reproduction={run.reproduction}
-            resultChecks={run.result?.checks ?? []}
-            reproductionChanged={run.result?.reproductionChanged ?? false}
-            headingLevel={3}
-          />
-        {/if}
-
-        <section aria-labelledby="delivery-usage-title">
-          <h3 id="delivery-usage-title">Uso</h3>
-          {#if run.calls.length === 0}
-            <p class="muted">Sin llamadas a agentes.</p>
-          {:else}
-            <ul class="calls">
-              {#each run.calls as call, index (index)}
-                <li class="call">
-                  <strong>{ROLE_LABELS[call.role] ?? call.role}</strong>
-                  · {call.choice.cli} · {call.choice.model}
-                  · {call.durationMs} ms · Tokens: entrada
-                  {formatNumber(call.usage.inputTokens)}, salida
-                  {formatNumber(call.usage.outputTokens)} · Coste:
-                  {formatCost(call.usage.costUsd)} ·
-                  {call.ok ? 'Correcta' : 'No terminada'}
-                </li>
-              {/each}
-            </ul>
-            <p class="total-cost">{totalCostText(run.calls)}</p>
-          {/if}
-        </section>
-      </section>
+      <DecisionBar
+        title="Entregada"
+        note={`harness/${run.id}`}
+        tone="done"
+        noticeCount={barNotices.length}
+        notices={barNoticesSnippet}
+        actions={deliveredActions}
+      />
     {:else if discarded}
-      <p class="notice">La ejecución está descartada.</p>
-    {/if}
-
-    <!-- Si la ejecución espera al usuario, lo que se le pide va antes que el registro. -->
-    {#if !workingNow && !pausedNow && !delivered && !discarded}
-      {@render eventLog()}
+      <!-- Sin barra tras descartar. -->
+    {:else if workingNow}
+      <DecisionBar
+        title={workingTitle}
+        note={workingNote}
+        tone="work"
+        noticeCount={barNotices.length}
+        notices={barNoticesSnippet}
+        actions={workingActions}
+      />
+    {:else if pausedNow}
+      {#if lastError}
+        <DecisionBar
+          title="Se detuvo por un error"
+          tone="turn"
+          noticeCount={barNotices.length}
+          notices={barNoticesSnippet}
+          actions={pausedErrorActions}
+        />
+      {:else}
+        <DecisionBar
+          title="En pausa"
+          note="Se conserva el trabajo terminado."
+          tone="idle"
+          noticeCount={barNotices.length}
+          notices={barNoticesSnippet}
+          actions={pausedActions}
+        />
+      {/if}
     {/if}
   {:else}
-    <p class="notice" role="status">No hay datos de la ejecución.</p>
+    <div class="run-state">
+      <h1 id="run-view-title">Ejecución</h1>
+      <p class="notice" role="status">No hay datos de la ejecución.</p>
+    </div>
   {/if}
 
   {#if run && canDiscard}
@@ -1198,209 +1548,274 @@
   .run-view {
     display: flex;
     flex-direction: column;
-    align-items: stretch;
-    gap: 1rem;
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--lienzo);
+    color: var(--tinta);
+  }
+
+  .run-state {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 18px 24px;
+    overflow-y: auto;
+  }
+
+  .run-header {
+    flex: none;
+    min-width: 0;
+    padding: 18px 24px 0;
+  }
+
+  .back-mobile {
+    display: none;
+    margin-bottom: 10px;
+  }
+
+  .title-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
     min-width: 0;
   }
 
-  .run-view > button {
-    align-self: flex-start;
+  .title-block {
+    flex: 1;
+    min-width: 0;
   }
 
-  .run-card,
-  .progress,
-  .events,
-  .delivery,
-  .approval-area,
-  .help-area,
-  .phase-actions {
-    width: 100%;
+  h1 {
+    display: -webkit-box;
+    margin: 0 0 3px;
+    overflow: hidden;
+    font-size: 21px;
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.018em;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .run-meta {
+    margin: 0;
+    color: var(--tenue);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+
+  .discard-button {
+    flex: none;
+  }
+
+  .run-tabs {
+    flex: none;
     min-width: 0;
-    padding: 1rem;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
+    padding: 0 24px;
+  }
+
+  .run-errors {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 12px 24px 0;
+  }
+
+  .run-errors .notice {
+    margin: 0;
+  }
+
+  .run-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 18px 24px 24px;
+  }
+
+  .run-panel {
+    min-width: 0;
+  }
+
+  h2 {
+    margin: 0 0 4px;
+    color: var(--tinta);
+    font: 600 14px/1.4 -apple-system, system-ui, sans-serif;
+    letter-spacing: normal;
   }
 
   .request {
+    margin: 0 0 12px;
+    max-width: 62ch;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
-  .state {
+  .full-request {
+    font: 15.5px/1.6 ui-serif, 'New York', Georgia, serif;
+  }
+
+  .discarded-summary {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .discarded-summary p {
     margin: 0;
   }
 
-  .steps {
+  .log-panel {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem 0.5rem;
-    margin: 0 0 0.75rem;
-    padding: 0;
-    list-style: none;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
   }
 
-  .steps li {
-    padding: 0.2rem 0.5rem;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    color: var(--muted);
-    font-size: 0.9rem;
-  }
-
-  .steps li.current {
-    border-color: var(--accent);
-    background: var(--accent);
-    color: var(--accent-text);
-    font-weight: 700;
-  }
-
-  .progress-detail {
-    margin: 0 0 0.35rem;
-    overflow-wrap: anywhere;
-  }
-
-  .model-cli,
-  .model-name {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    overflow-wrap: anywhere;
-  }
-
-  .elapsed {
+  .log-panel .request {
     margin: 0;
-    color: var(--muted);
+  }
+
+  .events {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
   }
 
   .events-scroll {
-    max-height: 16rem;
+    max-height: 22rem;
     overflow-y: auto;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg);
+    border-top: 1px solid var(--linea);
   }
 
   .event-list {
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
+    gap: 6px;
     margin: 0;
-    padding: 0.6rem 0.75rem;
+    padding: 8px 0;
     list-style: none;
   }
 
   .event {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.35rem;
+    gap: 6px;
+    min-width: 0;
     overflow-wrap: anywhere;
   }
 
   .event-kind {
-    font-weight: 700;
+    font-weight: 600;
   }
 
   .event.warning .event-kind {
-    color: var(--problem);
+    color: var(--ojo);
   }
 
   .event.error .event-kind {
-    color: var(--error);
+    color: var(--ojo);
   }
 
   .event-message {
+    min-width: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
-  .phase-actions,
-  .approval-area,
-  .help-area {
+  .bar-notices {
     display: flex;
     flex-direction: column;
-    gap: 0.9rem;
+    gap: 6px;
+    margin: 0;
+    padding: 0 0 10px;
+    list-style: none;
   }
 
-  .working-actions,
-  .run-actions,
-  .copy-row {
+  .bar-notice {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.75rem;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+    padding: 2px 0 2px 12px;
+    border-left: 3px solid var(--linea);
+    overflow-wrap: anywhere;
+  }
+
+  .bar-notice.warning {
+    border-left-color: var(--ojo);
+  }
+
+  .bar-notice.error {
+    border-left-color: var(--ojo);
+    color: var(--ojo);
+  }
+
+  .notice-body {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .notice-body p {
+    margin: 0;
+  }
+
+  .notice-items {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 2px 0 0;
+    padding-left: 1.2em;
+    min-width: 0;
+  }
+
+  .notice-items li {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .notice-action {
+    flex: none;
   }
 
   .pause-note {
-    flex: 1 1 18rem;
-    margin: 0;
+    flex: 1 1 12rem;
+    max-width: 30rem;
+    color: var(--tenue);
+    font-size: 12.5px;
   }
 
-  .delivery {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
+  @media (max-width: 759.98px) {
+    .back-mobile {
+      display: inline-flex;
+    }
 
-  .delivery h2,
-  .delivery h3,
-  .delivery p {
-    margin: 0;
-  }
+    .run-header {
+      padding: 14px 16px 0;
+    }
 
-  .commands {
-    margin: 0.4rem 0 0.6rem;
-    padding: 0.75rem;
-    max-width: 100%;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg);
-    color: var(--text);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.9rem;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: text;
-  }
+    .run-tabs,
+    .run-errors {
+      padding-right: 16px;
+      padding-left: 16px;
+    }
 
-  .copy-message {
-    color: var(--muted);
-  }
+    .run-body {
+      padding: 14px 16px 18px;
+    }
 
-  .copy-error {
-    color: var(--error);
-    overflow-wrap: anywhere;
-  }
-
-  .delivery-files,
-  .calls {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    margin: 0.4rem 0 0;
-    padding-left: 1.25rem;
-  }
-
-  .delivery-files li,
-  .calls li {
-    overflow-wrap: anywhere;
-  }
-
-  .calls {
-    list-style: none;
-    padding-left: 0;
-  }
-
-  .call {
-    padding: 0.45rem 0.6rem;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg);
-  }
-
-  .total-cost {
-    margin-top: 0.6rem;
-    font-weight: 600;
+    .run-state {
+      padding: 14px 16px;
+    }
   }
 </style>

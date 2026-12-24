@@ -370,8 +370,8 @@ export async function removeProject(id: string): Promise<void> {
   return call<void>('remove_project', { id });
 }
 
-export async function listRuns(projectId: string): Promise<RunList> {
-  return call<RunList>('list_runs', { projectId });
+export async function listRuns(): Promise<RunList> {
+  return call<RunList>('list_runs');
 }
 
 export async function getRun(id: string): Promise<RunDetails> {

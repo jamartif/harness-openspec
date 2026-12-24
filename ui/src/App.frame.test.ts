@@ -39,6 +39,7 @@ describe('marco de la ventana', () => {
 
     const main = screen.getByRole('main');
     expect(main).toHaveClass('content');
-    expect(main).toHaveClass('screen-legacy');
+    expect(main).not.toHaveClass('screen-legacy');
+    expect(main.querySelector('.screen-host')).not.toBeNull();
   });
 });

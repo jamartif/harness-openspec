@@ -8,8 +8,8 @@ Dependencias: 1.1 y 1.3 pueden ir a la vez; 1.2 va después de 1.1; el grupo 2 n
 
 ## 2. Pantallas
 
-- [ ] 2.1 `ui`: pantalla de una ejecución (sección 4): `RunView` y sus componentes, con tests de cada escenario de `run-window`. No toca `App`, `Sidebar`, `ProjectView`, `ProjectSettings`, `AgentPanel`, `ConfirmDialog`, `api.ts`, `app.css` ni `test/fixtures.ts`
-- [ ] 2.2 `ui`: navegación, proyecto, configuración, agentes y bienvenida (sección 5): `App`, `Sidebar`, `ProjectView`, `ProjectSettings`, `AgentPanel` y `listRuns` en `api.ts`, con tests de cada escenario de `projects`. `App.test.ts` sustituye `RunView` por un componente de prueba. No toca los archivos de 2.1; pasa a `RunView` las propiedades nuevas `projectName` y `onRunChanged`
+- [x] 2.1 `ui`: pantalla de una ejecución (sección 4): `RunView` y sus componentes, con tests de cada escenario de `run-window`. No toca `App`, `Sidebar`, `ProjectView`, `ProjectSettings`, `AgentPanel`, `ConfirmDialog`, `api.ts`, `app.css` ni `test/fixtures.ts`
+- [x] 2.2 `ui`: navegación, proyecto, configuración, agentes y bienvenida (sección 5): `App`, `Sidebar`, `ProjectView`, `ProjectSettings`, `AgentPanel` y `listRuns` en `api.ts`, con tests de cada escenario de `projects`. `App.test.ts` sustituye `RunView` por un componente de prueba. No toca los archivos de 2.1; pasa a `RunView` las propiedades nuevas `projectName` y `onRunChanged`
 
 ## 3. Cierre
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  diffFileStatsByPath,
   orderDiffFiles,
   parseDiff,
   reconstructPatch,
@@ -355,6 +356,27 @@ describe('parseDiff', () => {
       'colofón raro',
     );
     expect(parsed.files[0].lines.at(-1)?.kind).toBe('raw');
+  });
+
+  it('indexa las líneas añadidas y eliminadas por todas las rutas del archivo', () => {
+    const patch = [
+      'diff --git a/viejo.ts b/nuevo.ts',
+      'similarity index 90%',
+      'rename from viejo.ts',
+      'rename to nuevo.ts',
+      '--- a/viejo.ts',
+      '+++ b/nuevo.ts',
+      '@@ -1,2 +1,3 @@',
+      '-vieja',
+      '+nueva',
+      '+otra',
+      ' línea',
+      '',
+    ].join('\n');
+    const parsed = parseDiff(patch);
+    const stats = diffFileStatsByPath(parsed.files);
+    expect(stats.get('nuevo.ts')).toEqual({ addedLines: 2, removedLines: 1 });
+    expect(stats.get('viejo.ts')).toEqual({ addedLines: 2, removedLines: 1 });
   });
 
   it('ordena código primero y openspec después', () => {
