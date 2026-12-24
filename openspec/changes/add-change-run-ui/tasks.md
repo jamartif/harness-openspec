@@ -20,4 +20,4 @@
 
 ## 3. Comprobación
 
-- [ ] 3.1 (Orquestador) Recorrer la demostración en la ventana real con agentes reales, incluidos pausar, cerrar la app y continuar; anotar el resultado en `docs/PLAN.md` y actualizar `README.md`
+- [x] 3.1 (Orquestador) Recorrer la demostración en la ventana real con agentes reales, incluidos pausar, cerrar la app y continuar; anotar el resultado en `docs/PLAN.md` y actualizar `README.md`

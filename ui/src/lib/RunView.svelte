@@ -1101,7 +1101,7 @@
                   {formatNumber(call.usage.inputTokens)}, salida
                   {formatNumber(call.usage.outputTokens)} · Coste:
                   {formatCost(call.usage.costUsd)} ·
-                  {call.ok ? 'Correcta' : 'Fallida'}
+                  {call.ok ? 'Correcta' : 'No terminada'}
                 </li>
               {/each}
             </ul>

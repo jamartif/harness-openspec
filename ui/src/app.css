@@ -136,6 +136,11 @@ textarea {
   font: inherit;
 }
 
+/* WebKit dibuja los desplegables más bajos que los campos de texto. */
+select {
+  min-height: calc(1.5em + 0.9rem + 2px);
+}
+
 input[readonly] {
   background: var(--bg);
   color: var(--muted);
@@ -236,6 +241,11 @@ textarea {
   padding: 1rem;
   border-right: 1px solid var(--border);
   background: var(--surface);
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  overflow-y: auto;
 }
 
 .content {
@@ -284,6 +294,8 @@ textarea {
   }
 
   .sidebar {
+    position: static;
+    height: auto;
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
