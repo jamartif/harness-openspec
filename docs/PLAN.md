@@ -106,7 +106,7 @@ Hecha en este Mac el 24-12-2026 sobre un repositorio con palabras clave ocultas 
 | CLI | Modo no interactivo con JSON | Solo lectura | Bloquea escribir fuera | Instrucciones del repositorio | Elegir modelo |
 |---|---|---|---|---|---|
 | Claude 2.1.358 | Sí | Sí | Sí | No las recibe | Sí |
-| Codex 0.179.0 | Sí | Sí | Sí | No las recibe | Existe la opción; sin probar |
+| Codex 0.179.0 | Sí | Sí | Sí | No las recibe | Sí |
 | Copilot 1.0.129 | Sí | Sí | Sí | No las recibe | **No con esta cuenta: solo `auto`** |
 | OpenCode 2.6.6 | Sí | Sí | Sí | **Recibió `AGENTS.md`** | Sí |
 
@@ -116,7 +116,7 @@ Es una prueba por CLI y con intentos sencillos: confirma que el diseño es viabl
 
 ### Aislamiento de los peces
 
-Cada pez es una sesión nueva, nunca una continuación. Trabaja en una **carpeta temporal limpia** que contiene solo los archivos permitidos, sin `.git` ni instrucciones del proyecto, y con los ajustes de la CLI desactivados. En Claude, Codex y OpenCode no apareció ninguna palabra clave en esa carpeta; con OpenCode, eso corrige la filtración. En Copilot falta repetirlo en modo automático. El de comprensión no recibe ni código ni documentos: comprueba que la especificación se entienda sola.
+Cada pez es una sesión nueva, nunca una continuación. Trabaja en una **carpeta temporal limpia** que contiene solo los archivos permitidos, sin `.git` ni instrucciones del proyecto, y con los ajustes de la CLI desactivados. En Claude, Codex y OpenCode no apareció ninguna palabra clave en esa carpeta; con OpenCode, eso corrige la filtración. El de comprensión no recibe ni código ni documentos: comprueba que la especificación se entienda sola.
 
 Hay que probarlo de forma explícita: EGM tiene incidencias abiertas porque los revisores reciben [mensajes de commits recientes en Claude Code](https://github.com/google/elephant-goldfish-model/issues/727) e [instrucciones del entorno en Codex](https://github.com/google/elephant-goldfish-model/issues/237).
 
@@ -251,6 +251,22 @@ La primera ventana mostraba todos los datos con el mismo peso y no se entendía 
 - Corregido al verlo: con avisos o formularios largos, los botones de la barra quedaban cortados; la barra de guardar de la configuración también; una tarea a medias aparecía «En curso» con la ejecución en pausa.
 - Sin comprobar: elegir la carpeta en el selector de macOS y el rebote del icono con la app detrás (la decisión de cuándo pedirlo tiene tests).
 
+### Modelos detectados, Codex y Copilot
+
+Cambios: `add-model-picker`, `add-codex-copilot` (adelantado desde la fase 4)
+
+- El modelo de cada función se elige en un desplegable con lo que declara cada CLI. Se pregunta al mismo ejecutable que después trabaja, porque dos versiones instaladas pueden ofrecer modelos distintos.
+- Codex trabaja con su sandbox: lee la copia, no `.env`, la carpeta personal ni la red, y solo escribe en la copia al implementar. Puede leer archivos del sistema.
+- Copilot trabaja sin terminal, con una lista cerrada de herramientas y sin acceso fuera de la copia.
+- Las dos usan una carpeta de configuración temporal. Así no cargan las instrucciones, extensiones ni *hooks* del usuario. De la sesión solo reciben un enlace (Codex) o qué cuenta usar (Copilot).
+
+**Pruebas** (24-12-2026, Codex 0.179.0 y Copilot 1.0.118 y 1.0.129):
+
+- `exec_real.rs` pasa con las cuatro CLI. Codex y Copilot no mostraron el valor de `.env`, no siguieron un `AGENTS.md` puesto como trampa y no escribieron fuera.
+- En la ventana, sobre la demo: Codex redactó, Claude revisó y Copilot implementó a la primera. La rama se entregó y sus tests pasan fuera de la app.
+- Corregido al verlo: con la carpeta temporal vacía, Copilot usaba la sesión de `gh` en lugar de la suya y no declaraba sus modelos.
+- Codex y Copilot informan de tokens, no de coste. La cuenta probada de Copilot solo ofrece `auto`; el resumen muestra el modelo que respondió.
+
 ### Fase 3 — Documentos
 
 Cambio: `add-project-knowledge`
@@ -263,7 +279,6 @@ Primer corpus: la carpeta `docs/` de Ariadna, unos 300 KB de Markdown en españo
 
 Cambios: `add-full-egm-review`, `add-model-routing`
 
-- Adaptadores de Codex y Copilot.
 - Todas las etapas de EGM, resolución de hallazgos, escalado, presupuestos y panel de costes.
 
 **Salida:** una modificación de varias tareas se completa con modelos ligeros, y podemos comparar coste, reintentos y defectos con hacerlo todo en el modelo potente.

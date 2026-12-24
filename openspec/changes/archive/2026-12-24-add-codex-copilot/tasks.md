@@ -7,4 +7,4 @@ Dependencias: 1.1 y 1.2 pueden ir a la vez; 2.1, después de las dos.
 
 ## 2. Cierre
 
-- [ ] 2.1 (Orquestador) `exec_real.rs` con las CLI reales; en la ventana, una ejecución que use Codex y Copilot; actualizar `README.md` y `docs/PLAN.md`
+- [x] 2.1 (Orquestador) `exec_real.rs` con las CLI reales; en la ventana, una ejecución que use Codex y Copilot; actualizar `README.md` y `docs/PLAN.md`
