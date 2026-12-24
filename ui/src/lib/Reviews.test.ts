@@ -96,6 +96,25 @@ describe('Reviews', () => {
     expect(screen.getAllByText('Menor')).toHaveLength(2);
   });
 
+  it('distingue el código de los textos de la revisión', () => {
+    render(Reviews, {
+      title: 'Revisión',
+      reviews: [
+        {
+          kind: 'diff',
+          round: 1,
+          summary: 'Falla `stage` con `nested/`.',
+          findings: [],
+        },
+      ],
+    });
+    const summary = document.querySelector('.review-summary');
+    expect(summary).toHaveTextContent('Falla stage con nested/.');
+    expect(
+      [...summary!.querySelectorAll('code')].map((code) => code.textContent),
+    ).toEqual(['stage', 'nested/']);
+  });
+
   it('avisa cuando no hay revisiones', () => {
     render(Reviews, { reviews: [], title: 'Revisión' });
     expect(screen.getByText('Sin revisiones.')).toBeInTheDocument();

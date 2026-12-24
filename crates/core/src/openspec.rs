@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{CoreError, Diagnosis, RunKind};
+use crate::model::{CoreError, Diagnosis, Overview, RunKind};
 
 /// Tiempo límite de cada llamada a OpenSpec.
 const OPENSPEC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -35,6 +35,8 @@ pub struct DraftOutput {
     pub change_id: String,
     pub title: String,
     pub proposal: String,
+    #[serde(default, deserialize_with = "crate::model::deserialize_overview")]
+    pub overview: Option<Overview>,
     pub design: Option<String>,
     pub skip_specs: bool,
     pub specs: Vec<DraftSpec>,
@@ -113,6 +115,7 @@ pub fn draft_schema(kind: RunKind) -> Value {
             "changeId",
             "title",
             "proposal",
+            "overview",
             "design",
             "skipSpecs",
             "specs",
@@ -123,6 +126,15 @@ pub fn draft_schema(kind: RunKind) -> Value {
             "changeId": { "type": "string" },
             "title": { "type": "string" },
             "proposal": { "type": "string" },
+            "overview": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["why", "what"],
+                "properties": {
+                    "why": { "type": "string" },
+                    "what": { "type": "string" }
+                }
+            },
             "design": { "type": ["string", "null"] },
             "skipSpecs": { "type": "boolean" },
             "specs": {
@@ -1009,6 +1021,10 @@ mod tests {
             change_id: "agregar-saludo".to_owned(),
             title: "Agregar saludo".to_owned(),
             proposal: "## Why\n\nHace falta saludar.\n".to_owned(),
+            overview: Some(Overview {
+                why: "Hace falta saludar a cada cliente.".to_owned(),
+                what: "Se añade un saludo al entrar y el resto no cambia.".to_owned(),
+            }),
             design: Some("## Context\n\nNada.\n".to_owned()),
             skip_specs: false,
             specs: vec![DraftSpec {
@@ -1118,6 +1134,7 @@ mod tests {
             "changeId",
             "title",
             "proposal",
+            "overview",
             "design",
             "skipSpecs",
             "specs",
@@ -1160,6 +1177,10 @@ mod tests {
             change_id: "cambio".to_owned(),
             title: "Título".to_owned(),
             proposal: "P".to_owned(),
+            overview: Some(Overview {
+                why: "Motivo".to_owned(),
+                what: "Cambio".to_owned(),
+            }),
             design: None,
             skip_specs: true,
             specs: vec![],
@@ -1181,6 +1202,106 @@ mod tests {
         assert_eq!(value["design"], Value::Null);
         let parsed: DraftOutput = serde_json::from_value(value).unwrap();
         assert_eq!(parsed, draft);
+    }
+
+    #[test]
+    fn draft_output_lee_overview_de_forma_tolerante() {
+        let base = json!({
+            "changeId": "cambio",
+            "title": "Título",
+            "proposal": "P",
+            "design": null,
+            "skipSpecs": true,
+            "specs": [],
+            "tasks": [{"title": "T", "instructions": "I", "files": []}],
+            "openQuestions": []
+        });
+
+        let absent: DraftOutput = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(absent.overview, None);
+        assert_eq!(absent.change_id, "cambio");
+
+        let valid = json!({
+            "why": "Motivo del cambio.",
+            "what": "Cambio que se hará."
+        });
+        let mut with_valid = base.clone();
+        with_valid["overview"] = valid.clone();
+        let parsed: DraftOutput = serde_json::from_value(with_valid).unwrap();
+        assert_eq!(
+            parsed.overview,
+            Some(Overview {
+                why: "Motivo del cambio.".to_owned(),
+                what: "Cambio que se hará.".to_owned(),
+            })
+        );
+
+        let invalid_cases = [
+            Value::Null,
+            json!({"why": "Solo el motivo"}),
+            json!({"what": "Solo lo que se hará"}),
+            json!({"why": "Motivo", "what": " "}),
+            json!({"why": "\n\t", "what": "Cambio"}),
+            json!({"why": "", "what": "Cambio"}),
+            json!({"why": 3, "what": "Cambio"}),
+            json!(["Motivo", "Cambio"]),
+            json!("Motivo y cambio"),
+            json!(42),
+            json!({"why": "Motivo", "what": "Cambio", "extra": true}),
+        ];
+        for overview in invalid_cases {
+            let mut value = base.clone();
+            value["overview"] = overview;
+            let parsed: DraftOutput = serde_json::from_value(value).unwrap();
+            assert_eq!(parsed.overview, None);
+            assert_eq!(parsed.change_id, "cambio");
+            assert_eq!(parsed.title, "Título");
+        }
+    }
+
+    #[test]
+    fn draft_schema_exige_overview_en_los_dos_tipos() {
+        for kind in [RunKind::Change, RunKind::Bug] {
+            let schema = draft_schema(kind);
+            let required: Vec<&str> = schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap())
+                .collect();
+            assert!(required.contains(&"overview"), "kind {kind:?}");
+            let overview = &schema["properties"]["overview"];
+            assert_eq!(overview["type"], "object", "kind {kind:?}");
+            assert_eq!(overview["additionalProperties"], false, "kind {kind:?}");
+            let overview_required: Vec<&str> = overview["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap())
+                .collect();
+            assert_eq!(overview_required, vec!["why", "what"], "kind {kind:?}");
+            assert_eq!(
+                overview["properties"]["why"]["type"], "string",
+                "kind {kind:?}"
+            );
+            assert_eq!(
+                overview["properties"]["what"]["type"], "string",
+                "kind {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_draft_no_escribe_overview_en_openspec() {
+        let temp = tempdir().unwrap();
+        let work = temp.path();
+        let draft = valid_draft();
+        write_draft(work, "cambio", None, &draft, &change_rules()).unwrap();
+        let dir = work.join("openspec/changes/cambio");
+        assert!(!dir.join("resumen.md").exists());
+        let proposal = fs::read_to_string(dir.join("proposal.md")).unwrap();
+        assert!(!proposal.contains("Hace falta saludar a cada cliente."));
+        assert!(!proposal.contains("Se añade un saludo al entrar"));
     }
 
     #[test]
@@ -1931,6 +2052,7 @@ mod tests {
             "changeId",
             "title",
             "proposal",
+            "overview",
             "design",
             "skipSpecs",
             "specs",

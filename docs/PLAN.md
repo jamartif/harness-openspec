@@ -233,7 +233,23 @@ Proyecto de prueba: [Ariadna](https://github.com/jamartif/Ariadna), una app Taur
 - «Corregir la propuesta» se probó desde la terminal con la ejecución atascada: la propuesta nueva se implementó a la primera y se entregó.
 - Sin comprobar: elegir la carpeta en el selector de macOS.
 
-**Pendiente de uso diario:** la app no avisa cuando necesita tu decisión y la ventana está tapada.
+### Rediseño de la ventana
+
+Cambio: `redesign-window`
+
+La primera ventana mostraba todos los datos con el mismo peso y no se entendía qué hacer. Ahora:
+
+- Un solo color, el rosa, significa «te toca a ti». El azul es trabajo de los agentes y el verde, algo terminado.
+- Cada ejecución tiene una vía con los pasos y las dos decisiones, un resumen en lenguaje llano y una barra fija abajo con lo que se puede hacer. El detalle está en pestañas; los avisos se quedan junto a la decisión.
+- La barra lateral muestra las ejecuciones de todos los proyectos, y el icono del Dock, cuántas te esperan.
+
+**Recorrido en la ventana** (24-12-2026, copia de prueba de la app con datos aparte):
+
+- Con agentes reales, en la demo: petición, error de modelo inexistente, cambio de modelo desde la ventana, propuesta, resultado y rama entregada. El resumen de la propuesta se entiende sin leer el código.
+- El número del Dock apareció al reabrir la app con una decisión pendiente, desapareció al aprobar y volvió con el resultado.
+- Los demás estados se revisaron en claro y en oscuro con respuestas simuladas a partir de la ejecución de Ariadna; los más cargados, también a 640×480.
+- Corregido al verlo: con avisos o formularios largos, los botones de la barra quedaban cortados; la barra de guardar de la configuración también; una tarea a medias aparecía «En curso» con la ejecución en pausa.
+- Sin comprobar: elegir la carpeta en el selector de macOS y el rebote del icono con la app detrás (la decisión de cuándo pedirlo tiene tests).
 
 ### Fase 3 — Documentos
 

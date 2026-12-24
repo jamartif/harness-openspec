@@ -83,11 +83,30 @@ pub(super) async fn reviewing_spec(
         write_review_file(&comp_folder, rel, bytes)?;
         write_review_file(&design_folder, rel, bytes)?;
     }
+    let overview_file = run
+        .change
+        .as_ref()
+        .and_then(|change| change.overview.as_ref())
+        .map(|overview| {
+            (
+                "resumen.md".to_owned(),
+                format!(
+                    "# Resumen\n\n## Por qué\n\n{}\n\n## Qué se va a hacer\n\n{}\n",
+                    overview.why, overview.what
+                ),
+            )
+        });
+    if let Some((name, content)) = &overview_file {
+        write_review_file(&comp_folder, Path::new(name), content.as_bytes())?;
+    }
     for (rel, bytes) in &code_entries {
         write_review_file(&design_folder, &Path::new("codigo").join(rel), bytes)?;
     }
 
-    let comp_files = validation_files(&change_entries, None);
+    let mut comp_files = validation_files(&change_entries, None);
+    if let Some(file) = &overview_file {
+        comp_files.push(file.clone());
+    }
     let mut design_files = validation_files(&change_entries, None);
     design_files.extend(validation_files(&code_entries, Some("codigo")));
 

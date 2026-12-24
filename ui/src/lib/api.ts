@@ -124,6 +124,11 @@ export type Task = {
   mayEditReproduction?: boolean;
 };
 
+export type Overview = {
+  why: string;
+  what: string;
+};
+
 export type Change = {
   id: string;
   title: string;
@@ -132,6 +137,7 @@ export type Change = {
   tasks: Task[];
   diagnosis?: Diagnosis | null;
   noReproductionReason?: string | null;
+  overview?: Overview | null;
 };
 
 export type ResultSummary = {
@@ -213,12 +219,15 @@ export type ApprovalView = {
 
 export type RunSummary = {
   id: string;
+  projectId: string;
   createdAt: string;
   request: string;
   title: string | null;
   kind?: RunKind;
   phase: Phase;
   working: boolean;
+  taskCount: number;
+  stopped: boolean;
 };
 
 export type RunList = {
@@ -361,8 +370,8 @@ export async function removeProject(id: string): Promise<void> {
   return call<void>('remove_project', { id });
 }
 
-export async function listRuns(projectId: string): Promise<RunList> {
-  return call<RunList>('list_runs', { projectId });
+export async function listRuns(): Promise<RunList> {
+  return call<RunList>('list_runs');
 }
 
 export async function getRun(id: string): Promise<RunDetails> {

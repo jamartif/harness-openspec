@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { orderDiffFiles, parseDiff, type DiffFile } from './diff';
 
   type Props = {
     patch: string;
+    openPath?: string | null;
   };
 
-  let { patch }: Props = $props();
+  let { patch, openPath = null }: Props = $props();
 
   const parsed = $derived(parseDiff(patch));
   const ordered = $derived(orderDiffFiles(parsed.files));
@@ -14,15 +15,42 @@
     ordered.reduce((sum, file) => sum + file.lineCount, 0),
   );
 
+  let root = $state<HTMLDivElement | undefined>(undefined);
   let lastPatch = untrack(() => patch);
+  let lastOpenPath: string | null = null;
   let openStates = $state<Record<number, boolean>>({});
 
   $effect(() => {
     const current = patch;
+    const requestedPath = openPath ?? null;
     untrack(() => {
+      let reset = false;
       if (current !== lastPatch) {
         lastPatch = current;
         openStates = {};
+        reset = true;
+      }
+      if (requestedPath && (reset || requestedPath !== lastOpenPath)) {
+        lastOpenPath = requestedPath;
+        const index = ordered.findIndex(
+          (file) =>
+            file.path === requestedPath ||
+            file.newPath === requestedPath ||
+            file.oldPath === requestedPath,
+        );
+        if (index >= 0) {
+          openStates = { ...openStates, [index]: true };
+          void tick().then(() => {
+            const element = root?.querySelectorAll<HTMLElement>(
+              'details.diff-file',
+            )[index];
+            if (element && typeof element.scrollIntoView === 'function') {
+              element.scrollIntoView({ block: 'start' });
+            }
+          });
+        }
+      } else if (!requestedPath) {
+        lastOpenPath = null;
       }
     });
   });
@@ -46,7 +74,7 @@
     if (file.oldMode && file.newMode) {
       return file.oldMode === file.newMode
         ? `Modo ${file.oldMode}`
-        : `Modo ${file.oldMode} → ${file.newMode}`;
+        : `Modo ${file.oldMode} a ${file.newMode}`;
     }
     if (file.newMode) return `Modo ${file.newMode}`;
     if (file.oldMode) return `Modo ${file.oldMode}`;
@@ -70,7 +98,7 @@
   }
 </script>
 
-<div class="diff-view">
+<div class="diff-view" bind:this={root}>
   {#if patch === ''}
     <p class="muted">Sin cambios.</p>
   {:else}
@@ -96,7 +124,11 @@
           aria-expanded={open}
         >
           <span class="file-name">{file.path}</span>
-          <span class="file-status">{statusLabels(file).join(' · ')}</span>
+          <span class="file-status">
+            {#each statusLabels(file) as label, labelIndex (labelIndex)}
+              {#if labelIndex > 0}, {/if}{label}
+            {/each}
+          </span>
           {#if file.renamed && file.oldPath}
             <span class="file-rename">
               Renombrado desde {file.oldPath}
@@ -139,24 +171,24 @@
   .diff-view {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 10px;
     min-width: 0;
   }
 
   .diff-file {
     min-width: 0;
-    border: 1px solid var(--border);
+    border: 1px solid var(--linea);
     border-radius: 8px;
-    background: var(--surface);
+    background: var(--hoja);
   }
 
   summary {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 0.35rem 0.75rem;
+    gap: 4px 10px;
     min-width: 0;
-    padding: 0.65rem 0.75rem;
+    padding: 9px 12px;
     border-radius: 8px;
     cursor: pointer;
     overflow-wrap: anywhere;
@@ -168,14 +200,14 @@
   }
 
   details[open] > summary {
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--linea);
     border-radius: 8px 8px 0 0;
   }
 
   summary::before {
     content: '▸';
-    color: var(--muted);
-    font-size: 0.85rem;
+    color: var(--tenue);
+    font-size: 12px;
   }
 
   details[open] > summary::before {
@@ -183,91 +215,89 @@
   }
 
   .file-name {
+    min-width: 0;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-weight: 700;
+    font-weight: 650;
     overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .file-status,
   .file-rename,
   .file-mode,
   .line-count {
-    font-size: 0.9rem;
+    color: var(--tenue);
+    font-size: 12.5px;
   }
 
   .file-rename,
   .file-mode {
-    color: var(--text);
+    color: var(--tinta);
   }
 
   .line-count {
-    color: var(--muted);
     margin-left: auto;
   }
 
   .diff-body {
     overflow-x: auto;
-    padding: 0.4rem 0;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.9rem;
-    line-height: 1.45;
+    padding: 6px 0;
+    font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   .binary-note {
-    margin: 0.25rem 0.75rem 0.5rem;
-    padding: 0.5rem 0.65rem;
-    border: 1px solid var(--problem);
+    margin: 2px 12px 6px;
+    padding: 8px 10px;
     border-radius: 6px;
-    color: var(--problem);
-    font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+    background: var(--ojo-f);
+    color: var(--ojo);
+    font-family: -apple-system, system-ui, sans-serif;
   }
 
   .diff-preamble {
     overflow-x: auto;
-    padding: 0.4rem 0;
-    border: 1px solid var(--border);
+    padding: 6px 0;
+    border: 1px solid var(--linea);
     border-radius: 8px;
-    background: var(--surface);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.9rem;
+    background: var(--cod);
+    font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   .diff-line {
     display: flex;
     min-width: 0;
-    min-height: 1.45em;
-    padding: 0 0.75rem;
+    min-height: 1.55em;
+    padding: 0 12px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    color: var(--text);
+    color: var(--tinta);
   }
 
   .diff-line.add {
-    border-left: 3px solid var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    color: var(--accent);
+    border-left: 3px solid var(--mas);
+    background: var(--mas-f);
   }
 
   .diff-line.del {
-    border-left: 3px solid var(--error);
-    background: color-mix(in srgb, var(--error) 12%, transparent);
-    color: var(--error);
+    border-left: 3px solid var(--menos);
+    background: var(--menos-f);
   }
 
   .diff-line.header,
   .diff-line.meta,
   .diff-line.hunk,
   .diff-line.noNewline {
-    color: var(--muted);
+    color: var(--tenue);
   }
 
   .diff-line.binary {
-    color: var(--problem);
+    color: var(--ojo);
   }
 
   .line-text {
     min-width: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    word-break: break-word;
   }
 </style>

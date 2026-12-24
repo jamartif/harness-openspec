@@ -41,11 +41,14 @@ export function makeRunSummary(
 ): RunSummary {
   return {
     id: '20261224-101112-a1b2',
+    projectId: '20261224-101112-a1b2',
     createdAt: '2026-12-24T10:11:12Z',
     request: 'Añade envío gratis',
     title: null,
     phase: { name: 'awaitingSpec' },
     working: false,
+    taskCount: 0,
+    stopped: false,
     ...overrides,
   };
 }

@@ -5,43 +5,29 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import {
   getRequestDraft,
   getRequestKindDraft,
+  setProjectDraft,
   setRequestDraft,
   setRequestKindDraft,
 } from './drafts';
+import { formFromProject } from './config';
 import { makeConfig, makeProject, makeRunSummary } from '../test/fixtures';
-import type { CommandSuggestion, Project, RunList } from './api';
+import type { Project, RunSummary } from './api';
 
-const {
-  listRunsMock,
-  startRunMock,
-  projectBranchesMock,
-  updateProjectMock,
-  removeProjectMock,
-  suggestCommandsMock,
-} = vi.hoisted(() => ({
-  listRunsMock: vi.fn(),
+const { startRunMock } = vi.hoisted(() => ({
   startRunMock: vi.fn(),
-  projectBranchesMock: vi.fn(),
-  updateProjectMock: vi.fn(),
-  removeProjectMock: vi.fn(),
-  suggestCommandsMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./api')>();
   return {
     ...actual,
-    listRuns: listRunsMock,
     startRun: startRunMock,
-    projectBranches: projectBranchesMock,
-    updateProject: updateProjectMock,
-    removeProject: removeProjectMock,
-    suggestCommands: suggestCommandsMock,
   };
 });
 
@@ -66,101 +52,262 @@ async function flushMicrotasks() {
 
 beforeEach(() => {
   localStorage.clear();
-  listRunsMock.mockReset();
   startRunMock.mockReset();
-  projectBranchesMock.mockReset();
-  updateProjectMock.mockReset();
-  removeProjectMock.mockReset();
-  suggestCommandsMock.mockReset();
-  listRunsMock.mockResolvedValue({ items: [], warnings: [] });
-  projectBranchesMock.mockResolvedValue({
-    branches: ['main', 'dev'],
-    current: 'main',
-  });
-  suggestCommandsMock.mockResolvedValue({ setup: [], checks: [] });
 });
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-function renderView(options: {
-  project?: Project;
-  openSettingsInitially?: boolean;
-  detectOnOpen?: boolean;
-  onDetectOnOpenConsumed?: () => void;
-  onOpenRun?: (id: string) => void;
-} = {}) {
+function renderView(
+  options: {
+    project?: Project;
+    runs?: RunSummary[];
+    runsLoading?: boolean;
+    runsError?: string | null;
+    warnings?: string[];
+    onOpenRun?: (id: string) => void;
+    onRunStarted?: (id: string) => void;
+    onOpenSettings?: () => void;
+  } = {},
+) {
   const project = options.project ?? makeProject();
   const onOpenRun = options.onOpenRun ?? vi.fn();
-  const onProjectUpdated = vi.fn();
-  const onProjectRemoved = vi.fn();
-  const onDetectOnOpenConsumed =
-    options.onDetectOnOpenConsumed ?? vi.fn();
+  const onRunStarted = options.onRunStarted;
+  const onOpenSettings = options.onOpenSettings ?? vi.fn();
   const props = {
     project,
-    openSettingsInitially: options.openSettingsInitially ?? false,
-    detectOnOpen: options.detectOnOpen ?? false,
-    onDetectOnOpenConsumed,
+    runs: options.runs ?? [],
+    runsLoading: options.runsLoading ?? false,
+    runsError: options.runsError ?? null,
+    warnings: options.warnings ?? [],
     onOpenRun,
-    onProjectUpdated,
-    onProjectRemoved,
+    onRunStarted,
+    onOpenSettings,
   };
   const view = render(ProjectView, props);
   return {
     ...view,
     project,
     onOpenRun,
-    onDetectOnOpenConsumed,
+    onOpenSettings,
     props,
   };
 }
 
 describe('ProjectView', () => {
-  it('muestra las ejecuciones con su estado y los avisos de lectura', async () => {
-    const user = userEvent.setup();
-    const project = makeProject();
-    const runPaused = makeRunSummary({
-      id: 'r1',
-      request: 'Cambio en pausa',
-      phase: { name: 'preparing' },
-      working: false,
+  it('muestra la cabecera con ruta, rama y número de comprobaciones', async () => {
+    const project = makeProject({
+      name: 'Tienda',
+      config: makeConfig({
+        repo: '/tmp/tienda',
+        baseBranch: 'main',
+        checks: [
+          { name: 'tests', command: 'npm test' },
+          { name: 'lint', command: 'npm run lint' },
+        ],
+      }),
     });
-    const runAwaiting = makeRunSummary({
-      id: 'r2',
-      title: 'Cambio listo',
-      request: 'Petición larga',
-      phase: { name: 'awaitingSpec' },
-      working: false,
-    });
-    listRunsMock.mockResolvedValueOnce({
-      items: [runPaused, runAwaiting],
-      warnings: ['se omite la ejecución rota'],
-    });
-    const { onOpenRun } = renderView({ project });
+    const onOpenSettings = vi.fn();
+    renderView({ project, onOpenSettings });
 
-    expect(await screen.findByText('se omite la ejecución rota')).toBeInTheDocument();
-    expect(screen.getByText('Cambio en pausa')).toBeInTheDocument();
-    expect(screen.getByText('Cambio listo')).toBeInTheDocument();
-    expect(screen.getByText('En pausa')).toBeInTheDocument();
-    expect(screen.getByText('Espera tu aprobación')).toBeInTheDocument();
-    expect(listRunsMock).toHaveBeenCalledWith(project.id);
+    expect(
+      screen.getByRole('heading', { name: 'Tienda', level: 1 }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('/tmp/tienda')).toBeInTheDocument();
+    expect(
+      screen.getByText('Parte de la rama main, con 2 comprobaciones'),
+    ).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Cambio listo/ }));
-    expect(onOpenRun).toHaveBeenCalledWith('r2');
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Configuración' }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('muestra el error si no se pueden leer las ejecuciones', async () => {
-    listRunsMock.mockRejectedValueOnce({
-      code: 'other',
-      message: 'No se pudieron leer las ejecuciones.',
+  it('agrupa las ejecuciones, oculta los grupos vacíos y respeta el orden recibido', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    const now = new Date().toISOString();
+    const finishedNew = makeRunSummary({
+      id: 'f2',
+      projectId: 'p1',
+      request: 'Entregada nueva',
+      phase: { name: 'delivered' },
+      createdAt: now,
     });
-    renderView();
+    const working = makeRunSummary({
+      id: 'w1',
+      projectId: 'p1',
+      request: 'Implementando',
+      phase: { name: 'implementing', task: 1, attempt: 1 },
+      working: true,
+      taskCount: 3,
+      createdAt: now,
+    });
+    const waitingBug = makeRunSummary({
+      id: 'b1',
+      projectId: 'p1',
+      request: 'Bug en el carrito',
+      kind: 'bug',
+      phase: { name: 'awaitingSpec' },
+      working: false,
+      createdAt: now,
+    });
+    const finishedOld = makeRunSummary({
+      id: 'f1',
+      projectId: 'p1',
+      request: 'Entregada antigua',
+      phase: { name: 'delivered' },
+      createdAt: now,
+    });
+    const runs = [finishedNew, working, waitingBug, finishedOld];
+    const { onOpenRun } = renderView({
+      project,
+      runs,
+      warnings: ['se omite la ejecución rota'],
+    });
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
+    expect(screen.getByText('se omite la ejecución rota')).toBeInTheDocument();
+
+    const groupTitles = screen
+      .getAllByRole('heading', { level: 3 })
+      .map((heading) => heading.textContent?.trim());
+    expect(groupTitles).toEqual(['Te esperan', 'En marcha', 'Terminadas']);
+
+    expect(screen.getByText('Revisa la propuesta')).toBeInTheDocument();
+    expect(screen.getByText('Implementa la tarea 2 de 3')).toBeInTheDocument();
+    expect(screen.getAllByText('Entregada')[0]).toHaveClass('run-line');
+    expect(screen.getByText(/Bug, pedido/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Cambio, pedido/).length).toBeGreaterThan(0);
+
+    const waitingGroup = screen
+      .getByRole('heading', { name: 'Te esperan' })
+      .closest('.run-group') as HTMLElement;
+    expect(within(waitingGroup).getAllByRole('button')).toHaveLength(2);
+    const waitingRow = waitingGroup.querySelector('.run-row');
+    expect(waitingRow?.querySelector('.run-dot')).toHaveAttribute(
+      'data-state',
+      'waiting',
+    );
+    const workingRow = screen
+      .getByText('Implementando')
+      .closest('.run-row');
+    expect(workingRow?.querySelector('.run-dot')).toHaveAttribute(
+      'data-state',
+      'working',
+    );
+
+    const finishedGroup = screen
+      .getByRole('heading', { name: 'Terminadas' })
+      .closest('.run-group') as HTMLElement;
+    const finishedTitles = within(finishedGroup)
+      .getAllByRole('button')
+      .map((button) => button.querySelector('.run-title')?.textContent?.trim());
+    expect(finishedTitles).toEqual(['Entregada nueva', 'Entregada antigua']);
+
+    await user.click(
+      screen.getByRole('button', { name: /Bug en el carrito/ }),
+    );
+    expect(onOpenRun).toHaveBeenCalledWith('b1');
+
+    await user.click(within(waitingGroup).getByRole('button', { name: 'Revisar' }));
+    expect(onOpenRun).toHaveBeenCalledTimes(2);
+    expect(onOpenRun).toHaveBeenLastCalledWith('b1');
+  });
+
+  it('muestra el botón Revisar solo en las ejecuciones que esperan al usuario', async () => {
+    const project = makeProject({ id: 'p1' });
+    const now = new Date().toISOString();
+    renderView({
+      project,
+      runs: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Espera',
+          phase: { name: 'awaitingResult' },
+          createdAt: now,
+        }),
+        makeRunSummary({
+          id: 'r2',
+          projectId: 'p1',
+          request: 'Trabaja',
+          phase: { name: 'drafting' },
+          working: true,
+          createdAt: now,
+        }),
+      ],
+    });
+
+    expect(screen.getAllByRole('button', { name: 'Revisar' })).toHaveLength(1);
+  });
+
+  it('sin ejecuciones muestra el mensaje vacío', () => {
+    renderView();
+    expect(
+      screen.getByText('Aquí verás lo que pidas.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 3 })).not.toBeInTheDocument();
+  });
+
+  it('muestra el error si no se pueden leer las ejecuciones', () => {
+    renderView({ runsError: 'No se pudieron leer las ejecuciones.' });
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
       'No se pudieron leer las ejecuciones.',
     );
-    expect(screen.getByText('Todavía no hay ejecuciones en este proyecto.')).toBeInTheDocument();
+    expect(
+      screen.getByText('Aquí verás lo que pidas.'),
+    ).toBeInTheDocument();
+  });
+
+  it('sustituye la petición por el título cuando la propuesta ya está redactada', () => {
+    const project = makeProject({ id: 'p1' });
+    renderView({
+      project,
+      runs: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Petición original',
+          title: 'Título de la propuesta',
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+    });
+
+    expect(screen.getByText('Título de la propuesta')).toBeInTheDocument();
+    expect(screen.queryByText('Petición original')).not.toBeInTheDocument();
+  });
+
+  it('las terminadas se muestran de diez en diez con Ver más', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    const runs = Array.from({ length: 12 }, (_, index) =>
+      makeRunSummary({
+        id: `r${index}`,
+        projectId: 'p1',
+        request: `Ejecución ${index}`,
+        phase: { name: 'delivered' },
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    renderView({ project, runs });
+
+    const runButtons = () =>
+      Array.from(document.querySelectorAll<HTMLElement>('.run-open'));
+
+    expect(runButtons()).toHaveLength(10);
+    expect(runButtons()[0]).toHaveTextContent('Ejecución 0');
+    expect(runButtons()[9]).toHaveTextContent('Ejecución 9');
+
+    await user.click(screen.getByRole('button', { name: 'Ver más' }));
+    expect(runButtons()).toHaveLength(12);
+    expect(runButtons()[11]).toHaveTextContent('Ejecución 11');
+    expect(
+      screen.queryByRole('button', { name: 'Ver más' }),
+    ).not.toBeInTheDocument();
   });
 
   it('no envía una petición vacía o con espacios', async () => {
@@ -184,6 +331,10 @@ describe('ProjectView', () => {
     const { onOpenRun } = renderView({ project });
 
     const textarea = screen.getByLabelText('¿Qué quieres cambiar?');
+    expect(textarea).toHaveAttribute(
+      'placeholder',
+      'Describe el cambio que quieres.',
+    );
     await user.type(textarea, 'Añade envío gratis');
     expect(getRequestDraft(project.id)).toBe('Añade envío gratis');
 
@@ -199,6 +350,24 @@ describe('ProjectView', () => {
     expect(onOpenRun).toHaveBeenCalledWith('r1');
     expect(getRequestDraft(project.id)).toBe('');
     expect(textarea).toHaveValue('');
+  });
+
+  it('usa onRunStarted al iniciar una ejecución si está disponible', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    startRunMock.mockResolvedValueOnce('r9');
+    const onOpenRun = vi.fn();
+    const onRunStarted = vi.fn();
+    renderView({ project, onOpenRun, onRunStarted });
+
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Nuevo cambio',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    await waitFor(() => expect(onRunStarted).toHaveBeenCalledWith('r9'));
+    expect(onOpenRun).not.toHaveBeenCalled();
   });
 
   it('si falla el envío, muestra el motivo y conserva el texto y el borrador', async () => {
@@ -243,30 +412,7 @@ describe('ProjectView', () => {
     await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith('r1'));
   });
 
-  it('no toca el borrador de otro proyecto si se cambia durante el envío', async () => {
-    const user = userEvent.setup();
-    const pending = deferred<string>();
-    startRunMock.mockReturnValueOnce(pending.promise);
-    const first = makeProject({ id: 'p1' });
-    const second = makeProject({ id: 'p2' });
-    setRequestDraft('p2', 'Texto del segundo');
-    const { onOpenRun, rerender } = renderView({ project: first });
-
-    await user.type(screen.getByLabelText('¿Qué quieres cambiar?'), 'Cambio');
-    await user.click(screen.getByRole('button', { name: 'Empezar' }));
-    await rerender({ project: second });
-    pending.resolve('r1');
-    await flushMicrotasks();
-
-    expect(getRequestDraft('p1')).toBe('');
-    expect(getRequestDraft('p2')).toBe('Texto del segundo');
-    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toHaveValue(
-      'Texto del segundo',
-    );
-    expect(onOpenRun).not.toHaveBeenCalled();
-  });
-
-  it('permite elegir Bug, cambia etiqueta y ayuda, y envía el tipo', async () => {
+  it('permite elegir Bug, cambia etiqueta y marcador, y envía el tipo', async () => {
     const user = userEvent.setup();
     const project = makeProject();
     startRunMock.mockResolvedValueOnce('r1');
@@ -276,24 +422,23 @@ describe('ProjectView', () => {
     const bugRadio = screen.getByRole('radio', { name: 'Bug' });
     expect(changeRadio).toBeChecked();
     expect(bugRadio).not.toBeChecked();
-    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        'Describe el cambio que quieres. Pulsa Cmd+Intro para empezar.',
-      ),
-    ).toBeInTheDocument();
+    const changeField = screen.getByLabelText('¿Qué quieres cambiar?');
+    expect(changeField).toBeInTheDocument();
+    expect(changeField).toHaveAttribute(
+      'placeholder',
+      'Describe el cambio que quieres.',
+    );
 
     await user.click(bugRadio);
     expect(bugRadio).toBeChecked();
-    expect(screen.getByLabelText('¿Qué falla?')).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        'Di qué esperabas, qué ocurre y cómo provocarlo. Pulsa Cmd+Intro para empezar.',
-      ),
-    ).toBeInTheDocument();
+    const bugField = screen.getByLabelText('¿Qué falla?');
+    expect(bugField).toHaveAttribute(
+      'placeholder',
+      'Cuenta qué falla: qué esperabas, qué ocurre y cómo provocarlo.',
+    );
     expect(getRequestKindDraft(project.id)).toBe('bug');
 
-    await user.type(screen.getByLabelText('¿Qué falla?'), 'El envío falla');
+    await user.type(bugField, 'El envío falla');
     await user.click(screen.getByRole('button', { name: 'Empezar' }));
 
     await waitFor(() =>
@@ -308,34 +453,6 @@ describe('ProjectView', () => {
     expect(getRequestKindDraft(project.id)).toBe('change');
     expect(screen.getByRole('radio', { name: 'Cambio' })).toBeChecked();
     expect(screen.getByLabelText('¿Qué quieres cambiar?')).toHaveValue('');
-  });
-
-  it('muestra «Bug · » delante del estado en la lista de ejecuciones', async () => {
-    const project = makeProject();
-    listRunsMock.mockResolvedValueOnce({
-      items: [
-        makeRunSummary({
-          id: 'r1',
-          request: 'Bug en el carrito',
-          kind: 'bug',
-          phase: { name: 'awaitingSpec' },
-          working: false,
-        }),
-        makeRunSummary({
-          id: 'r2',
-          request: 'Cambio normal',
-          kind: 'change',
-          phase: { name: 'preparing' },
-          working: false,
-        }),
-      ],
-      warnings: [],
-    });
-    renderView({ project });
-
-    expect(await screen.findByText('Bug · Espera tu aprobación')).toBeInTheDocument();
-    expect(screen.getByText('En pausa')).toBeInTheDocument();
-    expect(screen.queryByText('Bug · En pausa')).not.toBeInTheDocument();
   });
 
   it('conserva texto y tipo al fallar el envío', async () => {
@@ -401,12 +518,12 @@ describe('ProjectView', () => {
     const second = makeProject({ id: 'p2' });
     setRequestDraft('p2', 'Texto del segundo');
     setRequestKindDraft('p2', 'bug');
-    const { onOpenRun, rerender } = renderView({ project: first });
+    const { onOpenRun, rerender, props } = renderView({ project: first });
 
     await user.click(screen.getByRole('radio', { name: 'Bug' }));
     await user.type(screen.getByLabelText('¿Qué falla?'), 'Fallo del primero');
     await user.click(screen.getByRole('button', { name: 'Empezar' }));
-    await rerender({ project: second });
+    await rerender({ ...props, project: second });
     pending.resolve('r1');
     await flushMicrotasks();
 
@@ -454,187 +571,12 @@ describe('ProjectView', () => {
     );
   });
 
-  it('abre la configuración sola tras el alta y la pliega cuando se pide', async () => {
-    const user = userEvent.setup();
-    const closed = renderView();
-    await waitFor(() => expect(listRunsMock).toHaveBeenCalled());
-    expect(
-      screen.queryByRole('button', { name: 'Guardar cambios' }),
-    ).not.toBeInTheDocument();
-    closed.unmount();
-
-    renderView({ openSettingsInitially: true });
-    expect(
-      screen.getByRole('button', { name: 'Guardar cambios' }),
-    ).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
-    expect(
-      screen.queryByRole('button', { name: 'Guardar cambios' }),
-    ).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
-    expect(
-      screen.getByRole('button', { name: 'Guardar cambios' }),
-    ).toBeInTheDocument();
-  });
-
-  it('lleva la vista a la configuración solo si se abre ya desplegada', async () => {
-    const scroll = vi.fn();
-    const original = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = scroll;
-    try {
-      const closed = renderView();
-      await waitFor(() => expect(listRunsMock).toHaveBeenCalled());
-      await act(flushMicrotasks);
-      expect(scroll).not.toHaveBeenCalled();
-      closed.unmount();
-
-      renderView({ openSettingsInitially: true });
-      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
-      expect(scroll.mock.contexts[0]).toBe(
-        screen.getByRole('region', { name: 'Configuración' }),
-      );
-    } finally {
-      Element.prototype.scrollIntoView = original;
-    }
-  });
-
-  it('refresca cada 3 s solo si alguna trabaja y sin solapar consultas', async () => {
-    vi.useFakeTimers();
-    listRunsMock.mockReset();
-    listRunsMock.mockResolvedValueOnce({
-      items: [
-        makeRunSummary({
-          phase: { name: 'preparing' },
-          working: true,
-        }),
-      ],
-      warnings: [],
-    });
-    renderView();
-
-    await flushMicrotasks();
-    expect(listRunsMock).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('Trabajando')).toBeInTheDocument();
-
-    const pending = deferred<RunList>();
-    listRunsMock.mockReturnValueOnce(pending.promise);
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(listRunsMock).toHaveBeenCalledTimes(2);
-
-    await vi.advanceTimersByTimeAsync(9000);
-    expect(listRunsMock).toHaveBeenCalledTimes(2);
-
-    pending.resolve({
-      items: [
-        makeRunSummary({
-          phase: { name: 'preparing' },
-          working: false,
-        }),
-      ],
-      warnings: [],
-    });
-    await flushMicrotasks();
-
-    await vi.advanceTimersByTimeAsync(9000);
-    expect(listRunsMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('no programa temporizadores si ninguna ejecución trabaja', async () => {
-    vi.useFakeTimers();
-    listRunsMock.mockReset();
-    listRunsMock.mockResolvedValueOnce({
-      items: [makeRunSummary({ working: false })],
-      warnings: [],
-    });
-    renderView();
-
-    await flushMicrotasks();
-    expect(listRunsMock).toHaveBeenCalledTimes(1);
-
-    await vi.advanceTimersByTimeAsync(9000);
-    expect(listRunsMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('no deja temporizadores vivos al desmontar', async () => {
-    vi.useFakeTimers();
-    listRunsMock.mockReset();
-    listRunsMock.mockResolvedValueOnce({
-      items: [
-        makeRunSummary({
-          phase: { name: 'preparing' },
-          working: true,
-        }),
-      ],
-      warnings: [],
-    });
-    const view = renderView();
-
-    await flushMicrotasks();
-    expect(listRunsMock).toHaveBeenCalledTimes(1);
-
-    view.unmount();
-    await vi.advanceTimersByTimeAsync(9000);
-    expect(listRunsMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('descarta la respuesta de otro proyecto al cambiar de proyecto', async () => {
-    const oldProject = makeProject({ id: 'p1', name: 'Uno' });
-    const newProject = makeProject({ id: 'p2', name: 'Dos' });
-    const oldPending = deferred<RunList>();
-    listRunsMock.mockImplementation((projectId: string) => {
-      if (projectId === 'p1') return oldPending.promise;
-      return Promise.resolve({
-        items: [
-          makeRunSummary({ id: 'r2', request: 'Ejecución del proyecto dos' }),
-        ],
-        warnings: [],
-      });
-    });
-    const view = renderView({ project: oldProject });
-
-    await waitFor(() =>
-      expect(listRunsMock).toHaveBeenCalledWith('p1'),
-    );
-
-    await view.rerender({ ...view.props, project: newProject });
-
-    await waitFor(() =>
-      expect(listRunsMock).toHaveBeenCalledWith('p2'),
-    );
-    expect(
-      await screen.findByText('Ejecución del proyecto dos'),
-    ).toBeInTheDocument();
-
-    await act(async () => {
-      oldPending.resolve({
-        items: [
-          makeRunSummary({
-            id: 'r1',
-            request: 'Ejecución vieja del proyecto uno',
-            working: true,
-          }),
-        ],
-        warnings: ['aviso del proyecto uno'],
-      });
-      await Promise.resolve();
-    });
-
-    expect(
-      screen.queryByText('Ejecución vieja del proyecto uno'),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByText('aviso del proyecto uno'),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.getByText('Ejecución del proyecto dos'),
-    ).toBeInTheDocument();
-  });
-
   it('avisa junto a Empezar de que no hay comprobaciones guardadas sin impedir enviar', async () => {
     const user = userEvent.setup();
     const project = makeProject({ config: makeConfig({ checks: [] }) });
     startRunMock.mockResolvedValueOnce('r1');
-    const { onOpenRun } = renderView({ project });
+    const onOpenSettings = vi.fn();
+    const { onOpenRun } = renderView({ project, onOpenSettings });
 
     expect(
       screen.getByText(
@@ -646,6 +588,9 @@ describe('ProjectView', () => {
         'Hay cambios de configuración sin guardar: no se usarán.',
       ),
     ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Abrir configuración' }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
     await user.type(
       screen.getByLabelText('¿Qué quieres cambiar?'),
@@ -663,174 +608,51 @@ describe('ProjectView', () => {
     expect(onOpenRun).toHaveBeenCalledWith('r1');
   });
 
-  it('avisa de configuración sin guardar al editar, desplegar, plegar y guardar', async () => {
+  it('avisa de configuración sin guardar si hay borrador y ofrece abrirla', async () => {
     const user = userEvent.setup();
-    const project = makeProject({ id: 'p1', name: 'Original' });
-    updateProjectMock.mockImplementation(async (value: Project) => value);
-    const view = renderView({ project });
-    const unsaved =
-      'Hay cambios de configuración sin guardar: no se usarán.';
-    const noChecks =
-      'Este proyecto no tiene comprobaciones: el cambio no se verificará.';
+    const project = makeProject({ config: makeConfig({ checks: [] }) });
+    const draft = formFromProject(project);
+    draft.name = 'Nombre sin guardar';
+    setProjectDraft(project.id, 'config', JSON.stringify(draft));
+    const onOpenSettings = vi.fn();
+    renderView({ project, onOpenSettings });
 
-    expect(screen.getByText(noChecks)).toBeInTheDocument();
-    expect(screen.queryByText(unsaved)).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
-    const name = screen.getByLabelText('Nombre');
-    await user.clear(name);
-    await user.type(name, 'Nuevo');
-    expect(await screen.findByText(unsaved)).toBeInTheDocument();
-
-    await user.click(
-      screen.getByRole('button', { name: 'Añadir comprobación' }),
-    );
-    await user.type(
-      screen.getByLabelText('Nombre de la comprobación 1'),
-      'tests',
-    );
-    await user.type(
-      screen.getByLabelText('Comando de la comprobación 1'),
-      'npm test',
-    );
-    expect(screen.getByText(unsaved)).toBeInTheDocument();
-    expect(screen.getByText(noChecks)).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
-    expect(
-      screen.queryByLabelText('Nombre de la comprobación 1'),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText(unsaved)).toBeInTheDocument();
-    expect(screen.getByText(noChecks)).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
-    expect(
-      screen.getByLabelText('Nombre de la comprobación 1'),
-    ).toHaveValue('tests');
-    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
-
-    await waitFor(() =>
-      expect(screen.queryByText(unsaved)).not.toBeInTheDocument(),
-    );
-    expect(screen.getByText(noChecks)).toBeInTheDocument();
-
-    const saved = updateProjectMock.mock.calls[0][0] as Project;
-    await view.rerender({ ...view.props, project: saved });
-    expect(screen.queryByText(noChecks)).not.toBeInTheDocument();
-  });
-
-  it('el aviso sin guardar sigue con la configuración plegada al remontar la vista', async () => {
-    const user = userEvent.setup();
-    const project = makeProject({ id: 'p1', name: 'Original' });
-    const first = renderView({ project });
-
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
-    const name = screen.getByLabelText('Nombre');
-    await user.clear(name);
-    await user.type(name, 'Borrador');
-    expect(
-      await screen.findByText(
-        'Hay cambios de configuración sin guardar: no se usarán.',
-      ),
-    ).toBeInTheDocument();
-    first.unmount();
-
-    renderView({ project });
     expect(
       screen.getByText(
         'Hay cambios de configuración sin guardar: no se usarán.',
       ),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: 'Guardar cambios' }),
-    ).not.toBeInTheDocument();
+      screen.getByText(
+        'Este proyecto no tiene comprobaciones: el cambio no se verificará.',
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Abrir configuración' }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('al abrir tras un alta detecta una vez y no repite al plegar o desplegar', async () => {
-    const user = userEvent.setup();
-    const project = makeProject({ id: 'p1', name: 'Tienda' });
-    suggestCommandsMock.mockResolvedValueOnce({
-      setup: ['npm ci'],
-      checks: [{ name: 'tests', command: 'npm test' }],
+  it('muestra nombres y rutas largas sin espacios completos', () => {
+    const longName = 'proyecto' + 'x'.repeat(120);
+    const longPath = '/tmp/' + 'y'.repeat(160);
+    const project = makeProject({
+      id: 'p1',
+      name: longName,
+      config: makeConfig({ repo: longPath }),
     });
-    const { onDetectOnOpenConsumed } = renderView({
+    renderView({
       project,
-      openSettingsInitially: true,
-      detectOnOpen: true,
+      runs: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'peticion' + 'z'.repeat(140),
+          createdAt: new Date().toISOString(),
+        }),
+      ],
     });
 
-    expect(
-      await screen.findByText(
-        'Comandos detectados en el repositorio. Revísalos y guarda.',
-      ),
-    ).toBeInTheDocument();
-    expect(suggestCommandsMock).toHaveBeenCalledTimes(1);
-    expect(suggestCommandsMock).toHaveBeenCalledWith('p1');
-    expect(onDetectOnOpenConsumed).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
-      'npm ci',
-    );
-    expect(
-      await screen.findByText(
-        'Hay cambios de configuración sin guardar: no se usarán.',
-      ),
-    ).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
-    expect(
-      screen.queryByLabelText('Comando de preparación 1'),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.getByText(
-        'Hay cambios de configuración sin guardar: no se usarán.',
-      ),
-    ).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
-    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
-      'npm ci',
-    );
-    await flushMicrotasks();
-    expect(suggestCommandsMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('con detectOnOpen apagado no lanza la detección automática', async () => {
-    await renderView();
-    await flushMicrotasks();
-    expect(suggestCommandsMock).not.toHaveBeenCalled();
-  });
-
-  it('descarta la respuesta de detección de otro proyecto también en la vista', async () => {
-    const user = userEvent.setup();
-    const pending = deferred<CommandSuggestion>();
-    suggestCommandsMock.mockReturnValueOnce(pending.promise);
-    const first = makeProject({ id: 'p1', name: 'Uno' });
-    const second = makeProject({ id: 'p2', name: 'Dos' });
-    const view = renderView({
-      project: first,
-      openSettingsInitially: true,
-    });
-
-    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
-    await view.rerender({
-      ...view.props,
-      project: second,
-      openSettingsInitially: true,
-    });
-    pending.resolve({
-      setup: ['npm ci'],
-      checks: [{ name: 'tests', command: 'npm test' }],
-    });
-    await flushMicrotasks();
-
-    expect(screen.getByRole('heading', { name: 'Dos', level: 1 })).toBeInTheDocument();
-    expect(
-      screen.queryByText(
-        'Comandos detectados en el repositorio. Revísalos y guarda.',
-      ),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByLabelText('Comando de preparación 1'),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: longName })).toBeInTheDocument();
+    expect(screen.getByText(longPath)).toHaveClass('repo-path');
+    expect(screen.getByText('peticion' + 'z'.repeat(140))).toBeInTheDocument();
   });
 });

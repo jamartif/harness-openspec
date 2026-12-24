@@ -547,4 +547,28 @@ export function orderDiffFiles(files: DiffFile[]): DiffFile[] {
   return [...files.filter((file) => !file.isSpec), ...files.filter((file) => file.isSpec)];
 }
 
+export type DiffFileStats = {
+  addedLines: number;
+  removedLines: number;
+};
+
+/** Estadísticas de líneas de cada archivo, indexadas por todas sus rutas. */
+export function diffFileStatsByPath(
+  files: DiffFile[],
+): Map<string, DiffFileStats> {
+  const stats = new Map<string, DiffFileStats>();
+  for (const file of files) {
+    const value = {
+      addedLines: file.addedLines,
+      removedLines: file.removedLines,
+    };
+    for (const path of [file.path, file.newPath, file.oldPath]) {
+      if (typeof path === 'string' && path !== '') {
+        stats.set(path, value);
+      }
+    }
+  }
+  return stats;
+}
+
 export { isSpecPath };

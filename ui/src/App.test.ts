@@ -1,13 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { getRequestDraft, setRequestDraft } from './lib/drafts';
 import {
   makeProject,
-  makeRun,
-  makeRunDetails,
   makeRunSummary,
 } from './test/fixtures';
+import type { CommandSuggestion, Project, RunList } from './lib/api';
 
 const {
   listProjectsMock,
@@ -56,11 +61,45 @@ vi.mock('./lib/api', async (importOriginal) => {
   };
 });
 
+vi.mock('./lib/RunView.svelte', async () => {
+  const stub = await import('./test/RunViewStub.svelte');
+  return { default: stub.default };
+});
+
 import App from './App.svelte';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function setWidth(width: number) {
+  Object.defineProperty(window, 'innerWidth', {
+    configurable: true,
+    writable: true,
+    value: width,
+  });
+  window.dispatchEvent(new Event('resize'));
+}
 
 beforeEach(() => {
   localStorage.clear();
   localStorage.removeItem('harness-openspec:drafts');
+  setWidth(1024);
   listProjectsMock.mockReset();
   pickFolderMock.mockReset();
   addProjectMock.mockReset();
@@ -86,8 +125,13 @@ beforeEach(() => {
   suggestCommandsMock.mockResolvedValue({ setup: [], checks: [] });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+  setWidth(1024);
+});
+
 describe('App', () => {
-  it('sin proyectos explica la app y ofrece añadir proyecto', async () => {
+  it('sin proyectos explica la app con tres pasos y ofrece añadir proyecto', async () => {
     render(App);
 
     expect(
@@ -96,14 +140,18 @@ describe('App', () => {
       }),
     ).toBeInTheDocument();
     const main = screen.getByRole('main');
-    expect(main).toHaveTextContent(/añade un repositorio git/);
-    expect(main).toHaveTextContent(/revisas el resultado/);
+    expect(main).toHaveTextContent(/tú decides antes de que llegue nada a tu repositorio/);
+    expect(main).toHaveTextContent('Añades un proyecto git');
+    expect(main).toHaveTextContent('Lees el plan');
+    expect(main).toHaveTextContent('recibes una rama nueva, sin push ni merge.');
     expect(
       within(main).getByRole('button', { name: 'Añadir proyecto' }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole('navigation', { name: 'Navegación principal' }),
     ).toBeInTheDocument();
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+    expect(listRunsMock.mock.calls[0]).toEqual([]);
   });
 
   it('cancelar el selector de carpeta no es un error', async () => {
@@ -152,12 +200,16 @@ describe('App', () => {
       'La carpeta seleccionada no es un repositorio git.',
     );
     expect(addProjectMock).toHaveBeenCalledWith('/tmp/no-repo');
-    expect(screen.queryByRole('button', { name: 'Tienda' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Tienda' }),
+    ).not.toBeInTheDocument();
   });
 
-  it('tras un alta nueva abre el proyecto con la configuración desplegada', async () => {
+  it('tras un alta nueva abre la configuración con la detección en marcha', async () => {
     const user = userEvent.setup();
     const project = makeProject({ id: 'p1', name: 'Tienda' });
+    const pendingDetection = deferred<CommandSuggestion>();
+    suggestCommandsMock.mockReturnValueOnce(pendingDetection.promise);
     render(App);
     await screen.findByRole('heading', {
       name: 'Cambia tus proyectos sin usar la terminal',
@@ -172,15 +224,43 @@ describe('App', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
+      await screen.findByRole('heading', { name: 'Configuración', level: 1 }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Guardar cambios' }),
+      screen.getByRole('button', { name: 'Volver a Tienda' }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Tienda' })).toHaveAttribute(
-      'aria-current',
-      'page',
+    expect(
+      screen.getByRole('button', { name: 'Tienda' }),
+    ).toHaveAttribute('aria-current', 'page');
+    expect(suggestCommandsMock).toHaveBeenCalledWith('p1');
+    expect(
+      screen.getByRole('button', { name: 'Detectando…' }),
+    ).toBeDisabled();
+
+    pendingDetection.resolve({
+      setup: ['npm ci'],
+      checks: [{ name: 'tests', command: 'npm test' }],
+    });
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
+      'npm ci',
     );
+    expect(
+      screen.getByLabelText('Comando de la comprobación 1'),
+    ).toHaveValue('npm test');
+    expect(updateProjectMock).not.toHaveBeenCalled();
+    expect(screen.getByText('Hay cambios sin guardar')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
+    expect(
+      await screen.findByText(
+        'Hay cambios de configuración sin guardar: no se usarán.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('al añadir otro proyecto desde la vista de un proyecto abre su configuración', async () => {
@@ -201,14 +281,17 @@ describe('App', () => {
     await user.click(screen.getByRole('button', { name: 'Añadir proyecto' }));
 
     expect(
-      await screen.findByRole('heading', { name: 'Blog', level: 1 }),
+      await screen.findByRole('heading', { name: 'Configuración', level: 1 }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Guardar cambios' }),
+      screen.getByRole('button', { name: 'Volver a Blog' }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Blog' }),
+    ).toHaveAttribute('aria-current', 'page');
   });
 
-  it('un proyecto repetido abre el existente y no lo duplica', async () => {
+  it('un proyecto repetido abre el existente y no lo duplica ni detecta', async () => {
     const user = userEvent.setup();
     const project = makeProject({ id: 'p1', name: 'Tienda' });
     listProjectsMock.mockResolvedValueOnce([project]);
@@ -236,8 +319,9 @@ describe('App', () => {
       screen.getByRole('heading', { name: 'Tienda', level: 1 }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: 'Guardar cambios' }),
+      screen.queryByRole('heading', { name: 'Configuración', level: 1 }),
     ).not.toBeInTheDocument();
+    expect(suggestCommandsMock).not.toHaveBeenCalled();
   });
 
   it('navega entre proyecto y agentes con estado propio', async () => {
@@ -251,10 +335,18 @@ describe('App', () => {
       await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Agentes' }));
+    await user.click(
+      screen.getByRole('button', { name: 'Agentes y cuentas' }),
+    );
     expect(
-      await screen.findByRole('heading', { name: 'Agentes', level: 1 }),
+      await screen.findByRole('heading', {
+        name: 'Agentes y cuentas',
+        level: 1,
+      }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Agentes y cuentas' }),
+    ).toHaveAttribute('aria-current', 'page');
     await waitFor(() => expect(detectAgentsMock).toHaveBeenCalled());
 
     await user.click(screen.getByRole('button', { name: 'Tienda' }));
@@ -269,22 +361,13 @@ describe('App', () => {
     listProjectsMock.mockResolvedValueOnce([project]);
     setRequestDraft(project.id, 'Borrador recuperado');
     startRunMock.mockResolvedValueOnce('r1');
-    getRunMock.mockResolvedValueOnce(
-      makeRunDetails({
-        run: makeRun({
-          id: 'r1',
-          request: 'Añade envío gratis',
-          phase: { name: 'drafting' },
-        }),
-        working: true,
-      }),
-    );
     render(App);
 
     await user.click(await screen.findByRole('button', { name: 'Tienda' }));
     const textarea = await screen.findByLabelText('¿Qué quieres cambiar?');
     expect(textarea).toHaveValue('Borrador recuperado');
 
+    const callsBeforeStart = listRunsMock.mock.calls.length;
     await user.clear(textarea);
     await user.type(textarea, 'Añade envío gratis');
     await user.click(screen.getByRole('button', { name: 'Empezar' }));
@@ -292,13 +375,13 @@ describe('App', () => {
     expect(
       await screen.findByRole('heading', { name: 'Ejecución', level: 1 }),
     ).toBeInTheDocument();
-    expect(await screen.findByText('Añade envío gratis')).toBeInTheDocument();
-    expect(screen.getByText('Trabajando')).toBeInTheDocument();
-    expect(getRunMock).toHaveBeenCalledWith('r1');
+    expect(screen.getByText('Ejecución r1')).toBeInTheDocument();
+    expect(screen.getByText('Proyecto Tienda')).toBeInTheDocument();
     expect(getRequestDraft(project.id)).toBe('');
+    expect(listRunsMock.mock.calls.length).toBeGreaterThan(callsBeforeStart);
   });
 
-  it('al quitar el proyecto desde la configuración vuelve a la vista inicial', async () => {
+  it('al quitar el único proyecto vuelve a la bienvenida', async () => {
     const user = userEvent.setup();
     const project = makeProject({ id: 'p1', name: 'Tienda' });
     listProjectsMock.mockResolvedValueOnce([project]);
@@ -308,6 +391,7 @@ describe('App', () => {
     await user.click(await screen.findByRole('button', { name: 'Tienda' }));
     await screen.findByRole('heading', { name: 'Tienda', level: 1 });
     await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    await screen.findByRole('heading', { name: 'Configuración', level: 1 });
     await user.click(screen.getByRole('button', { name: 'Quitar proyecto' }));
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: 'Quitar' }));
@@ -322,6 +406,51 @@ describe('App', () => {
     ).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: 'Tienda' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('al quitar un proyecto con otros abre el de la ejecución más reciente que queda', async () => {
+    const user = userEvent.setup();
+    const tienda = makeProject({ id: 'p1', name: 'Tienda' });
+    const blog = makeProject({ id: 'p2', name: 'Blog' });
+    const ariadna = makeProject({ id: 'p3', name: 'Ariadna' });
+    listProjectsMock.mockResolvedValueOnce([tienda, blog, ariadna]);
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r3',
+          projectId: 'p3',
+          request: 'De Ariadna',
+          phase: { name: 'delivered' },
+          createdAt: '2026-12-24T12:00:00Z',
+        }),
+        makeRunSummary({
+          id: 'r2',
+          projectId: 'p2',
+          request: 'De Blog',
+          phase: { name: 'delivered' },
+          createdAt: '2026-12-24T11:00:00Z',
+        }),
+      ],
+      warnings: [],
+    });
+    removeProjectMock.mockResolvedValueOnce(undefined);
+    render(App);
+
+    expect(
+      await screen.findByRole('heading', { name: 'Ariadna', level: 1 }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    await user.click(screen.getByRole('button', { name: 'Quitar proyecto' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Quitar' }));
+
+    expect(
+      await screen.findByRole('heading', { name: 'Blog', level: 1 }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Ariadna' }),
     ).not.toBeInTheDocument();
   });
 
@@ -340,117 +469,117 @@ describe('App', () => {
       'No se pudo leer projects.json.',
     );
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
-    expect(await screen.findByRole('button', { name: 'Tienda' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Tienda' }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
+    ).toBeInTheDocument();
   });
 
-  it('desde la ayuda de una ejecución abre la configuración del proyecto', async () => {
-    const user = userEvent.setup();
-    const project = makeProject({ id: 'p1', name: 'Tienda' });
-    listProjectsMock.mockResolvedValueOnce([project]);
-    listRunsMock.mockResolvedValue({
+  it('abre el proyecto de la ejecución más reciente al arrancar; sin ejecuciones, el primero', async () => {
+    const tienda = makeProject({ id: 'p1', name: 'Tienda' });
+    const blog = makeProject({ id: 'p2', name: 'Blog' });
+    listProjectsMock.mockResolvedValueOnce([tienda, blog]);
+    listRunsMock.mockResolvedValueOnce({
       items: [
         makeRunSummary({
           id: 'r1',
-          request: 'Ayuda de preparación',
-          phase: { name: 'needsHelp' },
-          working: false,
+          projectId: 'p1',
+          request: 'Reciente',
+          phase: { name: 'delivered' },
+          createdAt: '2026-12-24T12:00:00Z',
         }),
       ],
       warnings: [],
     });
-    getRunMock.mockResolvedValue(
-      makeRunDetails({
-        run: makeRun({
-          id: 'r1',
-          project: project.config,
-          phase: { name: 'needsHelp' },
-          help: {
-            reason: 'Falló la preparación.',
-            detail: 'npm ci',
-            resumePhase: { name: 'preparing' },
-          },
-        }),
-        working: false,
-      }),
-    );
-    render(App);
-
-    await user.click(await screen.findByRole('button', { name: 'Tienda' }));
-    await user.click(
-      await screen.findByRole('button', { name: /Ayuda de preparación/ }),
-    );
-    expect(
-      await screen.findByText('Se usará la configuración actual del proyecto'),
-    ).toBeInTheDocument();
-    await user.click(
-      screen.getByRole('button', { name: /configuración del proyecto/i }),
-    );
+    const first = render(App);
     expect(
       await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
     ).toBeInTheDocument();
+    first.unmount();
+
+    listProjectsMock.mockResolvedValueOnce([tienda, blog]);
+    listRunsMock.mockResolvedValueOnce({ items: [], warnings: [] });
+    render(App);
     expect(
-      await screen.findByRole('button', { name: 'Guardar cambios' }),
+      await screen.findByRole('heading', { name: 'Blog', level: 1 }),
     ).toBeInTheDocument();
   });
 
-  it('mantiene la lista de ejecuciones en la vista del proyecto', async () => {
+  it('mantiene la lista de ejecuciones en la vista del proyecto sin que la vista consulte', async () => {
     const project = makeProject({ id: 'p1', name: 'Tienda' });
     listProjectsMock.mockResolvedValueOnce([project]);
     listRunsMock.mockResolvedValueOnce({
-      items: [makeRunSummary({ id: 'r1', request: 'Cambio pendiente' })],
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Cambio pendiente',
+          phase: { name: 'awaitingSpec' },
+          createdAt: new Date().toISOString(),
+        }),
+      ],
       warnings: [],
     });
     render(App);
 
+    expect(
+      await screen.findAllByText('Cambio pendiente'),
+    ).not.toHaveLength(0);
     await userEvent.setup().click(
       await screen.findByRole('button', { name: 'Tienda' }),
     );
-    expect(await screen.findByText('Cambio pendiente')).toBeInTheDocument();
-    const modal = screen.queryByRole('dialog');
-    expect(modal).toBeNull();
+    expect(screen.getAllByText('Cambio pendiente').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+    expect(listRunsMock.mock.calls[0]).toEqual([]);
   });
 
-  it('tras añadir un proyecto nuevo detecta sin guardar y muestra el aviso junto a Empezar', async () => {
+  it('trata la solicitud de ayuda desde una ejecución y abre la configuración del proyecto', async () => {
     const user = userEvent.setup();
     const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Ayuda de preparación',
+          phase: { name: 'needsHelp' },
+          working: false,
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
     render(App);
-    await screen.findByRole('heading', {
-      name: 'Cambia tus proyectos sin usar la terminal',
-    });
-    pickFolderMock.mockResolvedValueOnce('/tmp/tienda');
-    addProjectMock.mockResolvedValueOnce({ project, existing: false });
-    suggestCommandsMock.mockResolvedValueOnce({
-      setup: ['npm ci'],
-      checks: [{ name: 'tests', command: 'npm test' }],
-    });
 
+    const nav = screen.getByRole('navigation', {
+      name: 'Navegación principal',
+    });
     await user.click(
-      within(screen.getByRole('main')).getByRole('button', {
-        name: 'Añadir proyecto',
+      await within(nav).findByRole('button', { name: /Ayuda de preparación/ }),
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Ejecución', level: 1 }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Proyecto Tienda')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Abrir configuración del proyecto',
       }),
     );
-
     expect(
-      await screen.findByText(
-        'Comandos detectados en el repositorio. Revísalos y guarda.',
-      ),
+      await screen.findByRole('heading', { name: 'Configuración', level: 1 }),
     ).toBeInTheDocument();
-    expect(suggestCommandsMock).toHaveBeenCalledWith('p1');
-    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
-      'npm ci',
-    );
     expect(
-      screen.getByLabelText('Comando de la comprobación 1'),
-    ).toHaveValue('npm test');
-    expect(updateProjectMock).not.toHaveBeenCalled();
-    expect(
-      screen.getByText(
-        'Hay cambios de configuración sin guardar: no se usarán.',
-      ),
+      screen.getByRole('button', { name: 'Volver a Tienda' }),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Tienda');
   });
 
-  it('no repite la detección al plegar o desplegar la configuración ni al volver al proyecto', async () => {
+  it('conserva la detección sin guardar y no la repite al navegar', async () => {
     const user = userEvent.setup();
     const project = makeProject({ id: 'p1', name: 'Tienda' });
     render(App);
@@ -476,80 +605,85 @@ describe('App', () => {
     ).toBeInTheDocument();
     expect(suggestCommandsMock).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
     expect(
-      screen.queryByRole('button', { name: 'Guardar cambios' }),
-    ).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
-    expect(
-      await screen.findByRole('button', { name: 'Guardar cambios' }),
+      await screen.findByText(
+        'Hay cambios de configuración sin guardar: no se usarán.',
+      ),
     ).toBeInTheDocument();
-    await waitFor(() => expect(suggestCommandsMock).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByText(
+        'Este proyecto no tiene comprobaciones: el cambio no se verificará.',
+      ),
+    ).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Agentes' }));
-    await screen.findByRole('heading', { name: 'Agentes', level: 1 });
-    await user.click(screen.getByRole('button', { name: 'Tienda' }));
-    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
-    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    await user.click(screen.getByRole('button', { name: 'Abrir configuración' }));
     expect(
-      await screen.findByRole('button', { name: 'Guardar cambios' }),
+      await screen.findByRole('heading', { name: 'Configuración', level: 1 }),
     ).toBeInTheDocument();
-    await waitFor(() => expect(suggestCommandsMock).toHaveBeenCalledTimes(1));
     expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
       'npm ci',
     );
+    expect(screen.getByText('Hay cambios sin guardar')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
+    await user.click(
+      screen.getByRole('button', { name: 'Agentes y cuentas' }),
+    );
+    await screen.findByRole('heading', {
+      name: 'Agentes y cuentas',
+      level: 1,
+    });
+    await user.click(screen.getByRole('button', { name: 'Tienda' }));
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
+    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
+      'npm ci',
+    );
+    await waitFor(() => expect(suggestCommandsMock).toHaveBeenCalledTimes(1));
   });
 
-  it('un proyecto repetido no lanza la detección', async () => {
+  it('guarda la configuración, actualiza el proyecto y vuelve al proyecto', async () => {
     const user = userEvent.setup();
     const project = makeProject({ id: 'p1', name: 'Tienda' });
     listProjectsMock.mockResolvedValueOnce([project]);
-    pickFolderMock.mockResolvedValueOnce('/tmp/tienda');
-    addProjectMock.mockResolvedValueOnce({ project, existing: true });
+    updateProjectMock.mockImplementation(async (value: Project) => value);
     render(App);
 
-    await screen.findByRole('button', { name: 'Tienda' });
-    await user.click(screen.getByRole('button', { name: 'Añadir proyecto' }));
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
+    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    const name = screen.getByLabelText('Nombre');
+    await user.clear(name);
+    await user.type(name, 'Tienda nueva');
+    const callsBeforeSave = listRunsMock.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
+    expect(await screen.findByText('Cambios guardados.')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Hay cambios sin guardar'),
+    ).not.toBeInTheDocument();
+    expect(listRunsMock.mock.calls.length).toBeGreaterThan(callsBeforeSave);
 
-    await waitFor(() => expect(addProjectMock).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(
-        screen.getByRole('heading', { name: 'Tienda', level: 1 }),
-      ).toBeInTheDocument(),
-    );
-    expect(suggestCommandsMock).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda nueva' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Tienda nueva', level: 1 }),
+    ).toBeInTheDocument();
   });
 
   it('abrir la configuración desde una ejecución no repite la detección', async () => {
     const user = userEvent.setup();
     const project = makeProject({ id: 'p1', name: 'Tienda' });
     startRunMock.mockResolvedValueOnce('r1');
-    getRunMock.mockResolvedValue(
-      makeRunDetails({
-        run: makeRun({
-          id: 'r1',
-          project: project.config,
-          request: 'Cambio',
-          phase: { name: 'needsHelp' },
-          help: {
-            reason: 'Falló la preparación.',
-            detail: 'npm ci',
-            resumePhase: { name: 'preparing' },
-          },
-        }),
-        working: false,
-      }),
-    );
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: ['npm ci'],
+      checks: [],
+    });
     render(App);
     await screen.findByRole('heading', {
       name: 'Cambia tus proyectos sin usar la terminal',
     });
     pickFolderMock.mockResolvedValueOnce('/tmp/tienda');
     addProjectMock.mockResolvedValueOnce({ project, existing: false });
-    suggestCommandsMock.mockResolvedValueOnce({
-      setup: ['npm ci'],
-      checks: [],
-    });
 
     await user.click(
       within(screen.getByRole('main')).getByRole('button', {
@@ -563,17 +697,502 @@ describe('App', () => {
     ).toBeInTheDocument();
     expect(suggestCommandsMock).toHaveBeenCalledTimes(1);
 
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
     await user.type(screen.getByLabelText('¿Qué quieres cambiar?'), 'Cambio');
     await user.click(screen.getByRole('button', { name: 'Empezar' }));
     expect(
-      await screen.findByText('Se usará la configuración actual del proyecto'),
+      await screen.findByRole('heading', { name: 'Ejecución', level: 1 }),
     ).toBeInTheDocument();
     await user.click(
-      screen.getByRole('button', { name: /configuración del proyecto/i }),
+      screen.getByRole('button', {
+        name: 'Abrir configuración del proyecto',
+      }),
     );
     expect(
-      await screen.findByRole('button', { name: 'Guardar cambios' }),
+      await screen.findByRole('heading', { name: 'Configuración', level: 1 }),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
+      'npm ci',
+    );
     await waitFor(() => expect(suggestCommandsMock).toHaveBeenCalledTimes(1));
+  });
+
+  it('refresca cada 2 s solo mientras alguna trabaja y sin solapar consultas', async () => {
+    vi.useFakeTimers();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockReset();
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'En marcha',
+          phase: { name: 'implementing', task: 1, attempt: 1 },
+          working: true,
+          taskCount: 3,
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    render(App);
+    await flushMicrotasks();
+
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText('Implementa la tarea 2 de 3'),
+    ).toBeInTheDocument();
+
+    const pending = deferred<RunList>();
+    listRunsMock.mockReturnValueOnce(pending.promise);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+
+    pending.resolve({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'En marcha',
+          phase: { name: 'implementing', task: 1, attempt: 1 },
+          working: false,
+          taskCount: 3,
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    await flushMicrotasks();
+
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('no programa temporizadores si ninguna ejecución trabaja', async () => {
+    vi.useFakeTimers();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockReset();
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Espera',
+          phase: { name: 'awaitingSpec' },
+          working: false,
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    render(App);
+    await flushMicrotasks();
+
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('no deja temporizadores vivos al desmontar', async () => {
+    vi.useFakeTimers();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockReset();
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'En marcha',
+          phase: { name: 'preparing' },
+          working: true,
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    const view = render(App);
+    await flushMicrotasks();
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('consulta de nuevo al volver el foco a la ventana', async () => {
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockResolvedValueOnce({ items: [], warnings: [] });
+    render(App);
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Llegó con el foco',
+          phase: { name: 'awaitingSpec' },
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    window.dispatchEvent(new Event('focus'));
+
+    expect(
+      (await screen.findAllByText('Llegó con el foco')).length,
+    ).toBeGreaterThan(0);
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('un aviso durante una consulta la repite al terminar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Ejecución uno',
+          phase: { name: 'awaitingSpec' },
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    render(App);
+
+    const nav = screen.getByRole('navigation', {
+      name: 'Navegación principal',
+    });
+    await user.click(
+      await within(nav).findByRole('button', { name: /Ejecución uno/ }),
+    );
+    await screen.findByRole('heading', { name: 'Ejecución', level: 1 });
+
+    const first = deferred<RunList>();
+    listRunsMock.mockReturnValueOnce(first.promise);
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Ejecución uno',
+          phase: { name: 'awaitingResult' },
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Avisar cambio' }));
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+
+    await user.click(screen.getByRole('button', { name: 'Avisar cambio' }));
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+
+    first.resolve({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Ejecución uno',
+          phase: { name: 'awaitingSpec' },
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    await flushMicrotasks();
+
+    expect(listRunsMock).toHaveBeenCalledTimes(3);
+    expect(
+      await screen.findByRole('button', {
+        name: /Ejecución uno.*Revisa el resultado/,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it('una respuesta antigua no pisa a una nueva', async () => {
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockResolvedValueOnce({ items: [], warnings: [] });
+    render(App);
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
+
+    const oldRequest = deferred<RunList>();
+    const newRequest = deferred<RunList>();
+    listRunsMock.mockReturnValueOnce(oldRequest.promise);
+    listRunsMock.mockReturnValueOnce(newRequest.promise);
+    listRunsMock.mockResolvedValue({ items: [], warnings: [] });
+
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    expect(listRunsMock).toHaveBeenCalledTimes(3);
+
+    newRequest.resolve({
+      items: [
+        makeRunSummary({
+          id: 'r2',
+          projectId: 'p1',
+          request: 'Respuesta nueva',
+          phase: { name: 'delivered' },
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    await flushMicrotasks();
+    expect(screen.getAllByText('Respuesta nueva').length).toBeGreaterThan(0);
+
+    oldRequest.resolve({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Respuesta vieja',
+          phase: { name: 'delivered' },
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    await flushMicrotasks();
+
+    expect(screen.getAllByText('Respuesta nueva').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Respuesta vieja')).not.toBeInTheDocument();
+  });
+
+  it('un fallo conserva la lista anterior y se explica en la pantalla del proyecto', async () => {
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Se conserva',
+          phase: { name: 'awaitingSpec' },
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    render(App);
+    expect(
+      (await screen.findAllByText('Se conserva')).length,
+    ).toBeGreaterThan(0);
+
+    listRunsMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudieron leer las ejecuciones.',
+    });
+    window.dispatchEvent(new Event('focus'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudieron leer las ejecuciones.',
+    );
+    expect(screen.getAllByText('Se conserva').length).toBeGreaterThan(0);
+  });
+
+  it('muestra los avisos de ejecuciones ilegibles en la pantalla del proyecto', async () => {
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockResolvedValueOnce({
+      items: [],
+      warnings: ['se omite la ejecución rota'],
+    });
+    render(App);
+
+    expect(
+      await screen.findByText('se omite la ejecución rota'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Hay ejecuciones que no se pueden leer:'),
+    ).toBeInTheDocument();
+  });
+
+  it('en ventana estrecha el menú abre la barra lateral con el resto inerte, Escape la cierra y elegir enfoca el título', async () => {
+    const user = userEvent.setup();
+    setWidth(640);
+    const tienda = makeProject({ id: 'p1', name: 'Tienda' });
+    const blog = makeProject({ id: 'p2', name: 'Blog' });
+    listProjectsMock.mockResolvedValueOnce([tienda, blog]);
+    render(App);
+
+    await screen.findByRole('heading', { name: 'Blog', level: 1 });
+    expect(
+      screen.queryByRole('navigation', { name: 'Navegación principal' }),
+    ).not.toBeInTheDocument();
+    const menu = screen.getByRole('button', { name: 'Menú' });
+    expect(menu).toBeInTheDocument();
+    expect(document.querySelector('.titlebar')).not.toBeNull();
+    expect(document.querySelector('.titlebar')?.closest('.content')).toBeNull();
+
+    await user.click(menu);
+    expect(
+      screen.getByRole('navigation', { name: 'Navegación principal' }),
+    ).toBeInTheDocument();
+    expect(document.querySelector('main')).toHaveAttribute('inert');
+
+    await user.keyboard('{Escape}');
+    expect(
+      screen.queryByRole('navigation', { name: 'Navegación principal' }),
+    ).not.toBeInTheDocument();
+    expect(document.querySelector('main')).not.toHaveAttribute('inert');
+    expect(screen.getByRole('button', { name: 'Menú' })).toHaveFocus();
+
+    await user.click(screen.getByRole('button', { name: 'Menú' }));
+    await user.click(
+      within(
+        screen.getByRole('navigation', { name: 'Navegación principal' }),
+      ).getByRole('button', { name: 'Tienda' }),
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
+    ).toHaveFocus();
+    expect(
+      screen.queryByRole('navigation', { name: 'Navegación principal' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('en ventana estrecha se vuelve al proyecto desde una ejecución', async () => {
+    const user = userEvent.setup();
+    setWidth(640);
+    listProjectsMock.mockResolvedValueOnce([
+      makeProject({ id: 'p1', name: 'Tienda' }),
+    ]);
+    listRunsMock.mockResolvedValue({
+      items: [
+        makeRunSummary({ id: 'r1', projectId: 'p1', request: 'Envío gratis' }),
+      ],
+      warnings: [],
+    });
+    render(App);
+    await user.click(await screen.findByText('Envío gratis'));
+    await screen.findByRole('heading', { name: 'Ejecución', level: 1 });
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
+    ).toBeInTheDocument();
+  });
+
+  it('muestra la decisión pendiente de otro proyecto marcada en la barra lateral y permite abrirla', async () => {
+    const user = userEvent.setup();
+    const tienda = makeProject({ id: 'p1', name: 'Tienda' });
+    const blog = makeProject({ id: 'p2', name: 'Blog' });
+    listProjectsMock.mockResolvedValueOnce([tienda, blog]);
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Trabajo local',
+          phase: { name: 'drafting' },
+          working: true,
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    render(App);
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
+
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r2',
+          projectId: 'p2',
+          request: 'Decisión de Blog',
+          kind: 'bug',
+          phase: { name: 'awaitingSpec' },
+          working: false,
+          createdAt: new Date().toISOString(),
+        }),
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Trabajo local',
+          phase: { name: 'drafting' },
+          working: true,
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    window.dispatchEvent(new Event('focus'));
+
+    const nav = screen.getByRole('navigation', {
+      name: 'Navegación principal',
+    });
+    const decision = await within(nav).findByRole('button', {
+      name: /Decisión de Blog/,
+    });
+    expect(decision).toHaveTextContent('Bug, Revisa la propuesta');
+    expect(decision.querySelector('.run-dot')).toHaveAttribute(
+      'data-state',
+      'waiting',
+    );
+
+    await user.click(decision);
+    expect(
+      await screen.findByRole('heading', { name: 'Ejecución', level: 1 }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Ejecución r2')).toBeInTheDocument();
+    expect(screen.getByText('Proyecto Blog')).toBeInTheDocument();
+  });
+
+  it('una propuesta recién redactada sustituye a la petición en la barra lateral y en la lista del proyecto', async () => {
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Petición inicial',
+          title: null,
+          phase: { name: 'drafting' },
+          working: true,
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    render(App);
+    await waitFor(() =>
+      expect(screen.getAllByText('Petición inicial')).toHaveLength(2),
+    );
+
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Petición inicial',
+          title: 'Título de la propuesta',
+          phase: { name: 'awaitingSpec' },
+          working: false,
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    window.dispatchEvent(new Event('focus'));
+
+    await waitFor(() =>
+      expect(screen.getAllByText('Título de la propuesta')).toHaveLength(2),
+    );
+    expect(screen.queryByText('Petición inicial')).not.toBeInTheDocument();
   });
 });

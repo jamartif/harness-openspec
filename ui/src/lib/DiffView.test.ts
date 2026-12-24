@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import DiffView from './DiffView.svelte';
 
@@ -153,5 +153,45 @@ describe('DiffView', () => {
   it('muestra «Sin cambios.» con un patch vacío', () => {
     render(DiffView, { patch: '' });
     expect(screen.getByText('Sin cambios.')).toBeInTheDocument();
+  });
+
+  it('abre el archivo indicado por openPath aunque sea de openspec y lo lleva a la vista', async () => {
+    const patch =
+      simplePatch('openspec/cambio/specs/cambio/spec.md', 'vieja', 'nueva') +
+      simplePatch('src/app.ts', 'const a = 1;', 'const a = 2;');
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const { container } = render(DiffView, {
+        patch,
+        openPath: 'openspec/cambio/specs/cambio/spec.md',
+      });
+      const files = [...container.querySelectorAll('details.diff-file')];
+      expect(files[0]).toHaveAttribute('open');
+      expect(files[1]).toHaveAttribute('open');
+      expect(screen.getByText('-vieja')).toBeInTheDocument();
+      await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+    } finally {
+      if (original) {
+        Element.prototype.scrollIntoView = original;
+      } else {
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+      }
+    }
+  });
+
+  it('muestra el cambio de modo sin «→» ni «·»', () => {
+    const patch = [
+      'diff --git a/scripts/run.sh b/scripts/run.sh',
+      'old mode 100644',
+      'new mode 100755',
+      '',
+    ].join('\n');
+    const { container } = render(DiffView, { patch });
+    const text = container.textContent ?? '';
+    expect(text).toContain('Modo 100644 a 100755');
+    expect(text).not.toContain('→');
+    expect(text).not.toContain('·');
   });
 });

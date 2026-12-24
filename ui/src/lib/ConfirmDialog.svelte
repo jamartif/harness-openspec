@@ -87,10 +87,10 @@
   .confirm-dialog {
     max-width: min(32rem, calc(100vw - 2rem));
     padding: 1.25rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--linea);
     border-radius: 8px;
-    background: var(--surface);
-    color: var(--text);
+    background: var(--hoja);
+    color: var(--tinta);
   }
 
   .confirm-dialog::backdrop {

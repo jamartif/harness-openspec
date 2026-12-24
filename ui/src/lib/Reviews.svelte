@@ -48,6 +48,8 @@
 </script>
 
 <script lang="ts">
+  import InlineText from './InlineText.svelte';
+
   type Props = {
     reviews: Review[];
     title: string;
@@ -60,7 +62,7 @@
 </script>
 
 <section class="reviews" aria-label={title}>
-  <h3>{title}</h3>
+  <h2>{title}</h2>
   {#if shownReviews.length === 0}
     <p class="muted">Sin revisiones.</p>
   {:else}
@@ -69,26 +71,26 @@
         <li>
           <p class="review-heading">
             <strong>{KIND_LABELS[review.kind] ?? review.kind}</strong>
-            <span class="muted"> · Ronda {review.round}</span>
+            <span class="muted">Ronda {review.round}</span>
           </p>
-          <p class="review-summary">{review.summary}</p>
+          <p class="review-summary"><InlineText text={review.summary} /></p>
         </li>
       {/each}
     </ul>
   {/if}
 
   {#if findings.length > 0}
-    <h4>Hallazgos</h4>
+    <h3>Hallazgos</h3>
     <ul class="findings">
       {#each findings as finding, index (index)}
         <li class="finding" class:blocking={finding.blocking}>
           <p class="finding-kind">
             {finding.blocking ? 'Bloqueante' : 'Menor'}
           </p>
-          <p><span class="label">Cita:</span> {finding.quote}</p>
-          <p><span class="label">Problema:</span> {finding.problem}</p>
+          <p><span class="label">Cita:</span> <InlineText text={finding.quote} /></p>
+          <p><span class="label">Problema:</span> <InlineText text={finding.problem} /></p>
           {#if finding.suggestion.trim() !== ''}
-            <p><span class="label">Sugerencia:</span> {finding.suggestion}</p>
+            <p><span class="label">Sugerencia:</span> <InlineText text={finding.suggestion} /></p>
           {/if}
         </li>
       {/each}
@@ -102,52 +104,70 @@
   .reviews {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 10px;
     min-width: 0;
   }
 
-  h3,
-  h4 {
+  h2 {
     margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  h3 {
+    margin: 4px 0 0;
+    font-size: 13px;
+    font-weight: 600;
   }
 
   .review-summaries,
   .findings {
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
+    gap: 10px;
     margin: 0;
     padding: 0;
     list-style: none;
   }
 
-  .review-heading,
+  .review-heading {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
   .review-summary,
   .finding p {
+    max-width: 82ch;
     margin: 0;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
 
+  .review-summary {
+    margin-top: 2px;
+    color: var(--tinta);
+  }
+
   .finding {
-    padding: 0.65rem 0.75rem;
-    border: 1px solid var(--border);
-    border-left-width: 4px;
-    border-radius: 6px;
-    background: var(--surface);
+    min-width: 0;
+    padding: 2px 0 2px 14px;
+    border-left: 3px solid var(--linea);
   }
 
   .finding.blocking {
-    border-color: var(--error);
-    border-left-color: var(--error);
+    border-left-color: var(--ojo);
   }
 
   .finding-kind {
-    font-weight: 700;
+    font-weight: 600;
+    color: var(--tenue);
   }
 
   .finding.blocking .finding-kind {
-    color: var(--error);
+    color: var(--ojo);
   }
 
   .label {

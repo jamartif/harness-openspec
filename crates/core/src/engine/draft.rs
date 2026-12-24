@@ -82,7 +82,7 @@ struct RetryInfo {
 }
 
 enum DraftAttempt {
-    Done(DraftSuccess),
+    Done(Box<DraftSuccess>),
     Retry(RetryInfo),
 }
 
@@ -352,14 +352,15 @@ async fn attempt_draft(
         skip_specs: draft.skip_specs,
         open_questions: draft.open_questions,
         diagnosis,
+        overview: draft.overview,
         no_reproduction_reason,
         tasks,
     };
-    Ok(DraftAttempt::Done(DraftSuccess {
+    Ok(DraftAttempt::Done(Box::new(DraftSuccess {
         change,
         head: new_head,
         warnings,
-    }))
+    })))
 }
 
 pub(super) async fn drafting(

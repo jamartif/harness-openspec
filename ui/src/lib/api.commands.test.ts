@@ -98,11 +98,11 @@ describe('comandos de la API', () => {
     expect(invokeMock).toHaveBeenCalledWith('remove_project', { id: 'p1' });
   });
 
-  it('lista ejecuciones con projectId en camelCase', async () => {
+  it('lista las ejecuciones de todos los proyectos sin argumentos', async () => {
     invokeMock.mockResolvedValueOnce({ items: [], warnings: [] });
 
-    await expect(listRuns('p1')).resolves.toEqual({ items: [], warnings: [] });
-    expect(invokeMock).toHaveBeenCalledWith('list_runs', { projectId: 'p1' });
+    await expect(listRuns()).resolves.toEqual({ items: [], warnings: [] });
+    expect(invokeMock).toHaveBeenCalledWith('list_runs');
   });
 
   it('obtiene una ejecución con su estado', async () => {

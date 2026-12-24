@@ -28,12 +28,14 @@
   } from './config';
   import { mergeSuggestions } from './suggestions';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import DecisionBar from './DecisionBar.svelte';
 
   type Props = {
     project: Project;
     detectOnOpen?: boolean;
     onDetectOnOpenConsumed?: () => void;
     onConfigDirtyChange?: (dirty: boolean) => void;
+    onBack?: () => void;
     onSaved?: (project: Project) => void;
     onRemoved?: (id: string) => void;
   };
@@ -43,6 +45,7 @@
     detectOnOpen = false,
     onDetectOnOpenConsumed,
     onConfigDirtyChange,
+    onBack,
     onSaved,
     onRemoved,
   }: Props = $props();
@@ -75,6 +78,7 @@
   let branchesError = $state<string | null>(null);
   let branchesGeneration = 0;
 
+  let scrollElement = $state<HTMLDivElement>();
   let confirmingRemove = $state(false);
   let removeError = $state<string | null>(null);
   let removing = $state(false);
@@ -312,8 +316,16 @@
     form.models[key].cli = value as ExecCli;
   }
 
-  async function handleSubmit(event: SubmitEvent) {
-    event.preventDefault();
+  function discardChanges() {
+    form = formFromProject(project);
+    fieldErrors = {};
+    formError = null;
+    savedNotice = false;
+    detectNotice = null;
+    detectError = null;
+  }
+
+  async function save() {
     if (saving) return;
     saving = true;
     formError = null;
@@ -344,6 +356,7 @@
       clearProjectDraft(project.id, CONFIG_DRAFT_FIELD);
       detectNotice = null;
       savedNotice = true;
+      if (scrollElement) scrollElement.scrollTop = 0;
       onSaved?.(updated);
     } catch (error) {
       if (payload.id !== project.id) return;
@@ -354,6 +367,11 @@
     } finally {
       saving = false;
     }
+  }
+
+  async function handleSubmit(event: SubmitEvent) {
+    event.preventDefault();
+    await save();
   }
 
   function openRemoveDialog() {
@@ -383,301 +401,360 @@
 </script>
 
 <section class="project-settings" aria-label="Configuración del proyecto">
-  {#if saving}
-    <p class="notice" role="status">Guardando configuración…</p>
-  {/if}
-  {#if savedNotice && !dirty}
-    <p class="notice" role="status">Cambios guardados.</p>
-  {/if}
-  {#if formError}
-    <p class="notice error" role="alert">{formError}</p>
-  {/if}
-  {#if dirty}
-    <p class="notice warning" role="status">Tienes cambios sin guardar.</p>
-  {/if}
-
-  <form class="settings-form" onsubmit={handleSubmit} novalidate>
-    <div class="field">
-      <label for="settings-name">Nombre</label>
-      <input
-        id="settings-name"
-        type="text"
-        bind:value={form.name}
-        aria-invalid={errorFor('name') ? 'true' : undefined}
-        aria-describedby={describedBy('name')}
-      />
-      {#if errorFor('name')}
-        <p id={errorId('name')} class="field-error">{errorFor('name')}</p>
+  <div class="settings-scroll" bind:this={scrollElement}>
+    <header class="settings-head">
+      {#if onBack}
+        <button type="button" class="back-button" onclick={onBack}>
+          Volver a {project.name}
+        </button>
       {/if}
-    </div>
+      <h1 id="settings-title" tabindex="-1">Configuración</h1>
+    </header>
 
-    <div class="field">
-      <label for="settings-repo">Repositorio</label>
-      <input
-        id="settings-repo"
-        type="text"
-        readonly
-        value={project.config.repo}
-      />
-      <p class="hint">El repositorio no se puede cambiar.</p>
-    </div>
+    {#if saving}
+      <p class="notice" role="status">Guardando configuración…</p>
+    {/if}
+    {#if savedNotice && !dirty}
+      <p class="notice" role="status">Cambios guardados.</p>
+    {/if}
+    {#if formError}
+      <p class="notice error" role="alert">{formError}</p>
+    {/if}
 
-    <div class="field">
-      <label for="settings-base-branch">Rama de partida</label>
-      <select
-        id="settings-base-branch"
-        bind:value={form.baseBranch}
-        aria-invalid={errorFor('baseBranch') ? 'true' : undefined}
-        aria-describedby={describedBy('baseBranch')}
-      >
-        {#if branchOptions.length === 0}
-          <option value={form.baseBranch}>
-            {form.baseBranch || 'Sin ramas'}
-          </option>
-        {/if}
-        {#each branchOptions as branch (branch)}
-          <option value={branch}>{branch}</option>
-        {/each}
-      </select>
-      {#if branchesLoading}
-        <p class="hint" role="status">Cargando ramas…</p>
-      {:else if branchesError}
-        <p class="notice error" role="alert">{branchesError}</p>
-      {:else if savedBranchMissing}
-        <p class="hint">
-          La rama guardada ya no está en el repositorio.
-        </p>
-      {/if}
-      {#if errorFor('baseBranch')}
-        <p id={errorId('baseBranch')} class="field-error">
-          {errorFor('baseBranch')}
-        </p>
-      {/if}
-    </div>
+    <form
+      id="project-settings-form"
+      class="settings-form"
+      onsubmit={handleSubmit}
+      novalidate
+    >
+      <section class="settings-section" aria-labelledby="settings-project-title">
+        <h2 id="settings-project-title">Proyecto</h2>
 
-    <fieldset class="group">
-      <legend>Comandos de preparación</legend>
-      {#if form.setup.length === 0}
-        <p class="hint">No hay comandos de preparación.</p>
-      {/if}
-      {#each form.setup as _, index (index)}
-        {@const key = `setup.${index}`}
-        <div class="row">
-          <div class="field grow">
-            <label for={`settings-setup-${index}`}>
-              Comando de preparación {index + 1}
-            </label>
-            <input
-              id={`settings-setup-${index}`}
-              type="text"
-              bind:value={form.setup[index]}
-              aria-invalid={errorFor(key) ? 'true' : undefined}
-              aria-describedby={describedBy(key)}
-            />
-            {#if errorFor(key)}
-              <p id={errorId(key)} class="field-error">{errorFor(key)}</p>
-            {/if}
-          </div>
-          <button
-            type="button"
-            class="danger"
-            onclick={() => removeSetup(index)}
-            aria-label={`Quitar comando de preparación ${index + 1}`}
-          >
-            Quitar
-          </button>
+        <div class="field">
+          <label for="settings-name">Nombre</label>
+          <input
+            id="settings-name"
+            type="text"
+            bind:value={form.name}
+            aria-invalid={errorFor('name') ? 'true' : undefined}
+            aria-describedby={describedBy('name')}
+          />
+          {#if errorFor('name')}
+            <p id={errorId('name')} class="field-error">{errorFor('name')}</p>
+          {/if}
         </div>
-      {/each}
-      <button type="button" onclick={addSetup}>
-        Añadir comando de preparación
-      </button>
-    </fieldset>
 
-    <fieldset class="group">
-      <legend>Comprobaciones</legend>
-      <div class="notice warning">
-        <p>
-          Las comprobaciones ejecutan código escrito por agentes con tus
-          permisos.
-        </p>
-        <p>
-          El código del proyecto se envía a los proveedores de los modelos
-          elegidos.
-        </p>
-      </div>
-      {#if form.checks.length === 0}
-        <p class="notice warning" role="status">
-          Este proyecto no tiene comprobaciones: los cambios no se verificarán.
-        </p>
-      {/if}
-      {#each form.checks as _, index (index)}
-        {@const nameKey = `checks.${index}.name`}
-        {@const commandKey = `checks.${index}.command`}
-        <div class="check-row">
-          <div class="field">
-            <label for={`settings-check-${index}-name`}>
-              Nombre de la comprobación {index + 1}
-            </label>
-            <input
-              id={`settings-check-${index}-name`}
-              type="text"
-              bind:value={form.checks[index].name}
-              aria-invalid={errorFor(nameKey) ? 'true' : undefined}
-              aria-describedby={describedBy(nameKey)}
-            />
-            {#if errorFor(nameKey)}
-              <p id={errorId(nameKey)} class="field-error">
-                {errorFor(nameKey)}
-              </p>
-            {/if}
-          </div>
-          <div class="field">
-            <label for={`settings-check-${index}-command`}>
-              Comando de la comprobación {index + 1}
-            </label>
-            <input
-              id={`settings-check-${index}-command`}
-              type="text"
-              bind:value={form.checks[index].command}
-              aria-invalid={errorFor(commandKey) ? 'true' : undefined}
-              aria-describedby={describedBy(commandKey)}
-            />
-            {#if errorFor(commandKey)}
-              <p id={errorId(commandKey)} class="field-error">
-                {errorFor(commandKey)}
-              </p>
-            {/if}
-          </div>
-          <button
-            type="button"
-            class="danger"
-            onclick={() => removeCheck(index)}
-            aria-label={`Quitar comprobación ${index + 1}`}
-          >
-            Quitar
-          </button>
+        <div class="field">
+          <label for="settings-repo">Repositorio</label>
+          <input
+            id="settings-repo"
+            type="text"
+            readonly
+            value={project.config.repo}
+          />
+          <p class="hint">El repositorio no se puede cambiar.</p>
         </div>
-      {/each}
-      <button type="button" onclick={addCheck}>Añadir comprobación</button>
-    </fieldset>
 
-    <div class="detect-commands">
-      <button
-        type="button"
-        onclick={() => void detectCommands()}
-        disabled={detecting}
-      >
-        {detecting ? 'Detectando…' : 'Detectar comandos'}
-      </button>
-      {#if detectError}
-        <p class="notice error" role="alert">{detectError}</p>
-      {/if}
-      {#if detectNotice === 'detected'}
-        <p class="notice" role="status">
-          Comandos detectados en el repositorio. Revísalos y guarda.
-        </p>
-      {:else if detectNotice === 'empty'}
-        <p class="notice" role="status">
-          No se han reconocido comandos. Añádelos para que los cambios se
-          verifiquen.
-        </p>
-      {:else if detectNotice === 'none'}
-        <p class="notice" role="status">No hay comandos nuevos.</p>
-      {/if}
-    </div>
+        <div class="field">
+          <label for="settings-base-branch">Rama de partida</label>
+          <select
+            id="settings-base-branch"
+            bind:value={form.baseBranch}
+            aria-invalid={errorFor('baseBranch') ? 'true' : undefined}
+            aria-describedby={describedBy('baseBranch')}
+          >
+            {#if branchOptions.length === 0}
+              <option value={form.baseBranch}>
+                {form.baseBranch || 'Sin ramas'}
+              </option>
+            {/if}
+            {#each branchOptions as branch (branch)}
+              <option value={branch}>{branch}</option>
+            {/each}
+          </select>
+          {#if branchesLoading}
+            <p class="hint" role="status">Cargando ramas…</p>
+          {:else if branchesError}
+            <p class="notice error" role="alert">{branchesError}</p>
+          {:else if savedBranchMissing}
+            <p class="hint">
+              La rama guardada ya no está en el repositorio.
+            </p>
+          {/if}
+          {#if errorFor('baseBranch')}
+            <p id={errorId('baseBranch')} class="field-error">
+              {errorFor('baseBranch')}
+            </p>
+          {/if}
+        </div>
+      </section>
 
-    <div class="field narrow">
-      <label for="settings-timeout">
-        Límite de cada comprobación (minutos)
-      </label>
-      <input
-        id="settings-timeout"
-        type="number"
-        min="0"
-        step="any"
-        value={form.timeoutMinutes}
-        oninput={(event) => {
-          form.timeoutMinutes = event.currentTarget.value;
-        }}
-        aria-invalid={errorFor('checkTimeoutSecs') ? 'true' : undefined}
-        aria-describedby={describedBy('checkTimeoutSecs')}
-      />
-      {#if errorFor('checkTimeoutSecs')}
-        <p id={errorId('checkTimeoutSecs')} class="field-error">
-          {errorFor('checkTimeoutSecs')}
-        </p>
-      {/if}
-    </div>
-
-    <fieldset class="group">
-      <legend>Modelos por función</legend>
-      {#each MODEL_ROLES as role (role.key)}
-        {@const key = `models.${role.key}`}
-        <div class="model-row">
-          <fieldset class="model-group">
-            <legend>{role.label}</legend>
-            <div class="model-fields">
+      <section class="settings-section" aria-labelledby="settings-prep-title">
+        <h2 id="settings-prep-title">Preparación</h2>
+        <fieldset class="group">
+          <legend class="visually-hidden">Comandos de preparación</legend>
+          {#if form.setup.length === 0}
+            <p class="hint">No hay comandos de preparación.</p>
+          {/if}
+          {#each form.setup as _, index (index)}
+            {@const key = `setup.${index}`}
+            <div class="row">
               <div class="field">
-                <label for={`settings-cli-${role.key}`}>
-                  CLI para {role.label.toLowerCase()}
-                </label>
-                <select
-                  id={`settings-cli-${role.key}`}
-                  value={form.models[role.key].cli}
-                  onchange={(event) => {
-                    updateModelCli(role.key, event.currentTarget.value);
-                  }}
-                >
-                  <option value="claude">Claude</option>
-                  <option value="opencode">OpenCode</option>
-                </select>
-              </div>
-              <div class="field grow">
-                <label for={`settings-model-${role.key}`}>
-                  Modelo para {role.label.toLowerCase()}
+                <label class="visually-hidden" for={`settings-setup-${index}`}>
+                  Comando de preparación {index + 1}
                 </label>
                 <input
-                  id={`settings-model-${role.key}`}
+                  id={`settings-setup-${index}`}
                   type="text"
-                  value={form.models[role.key].model}
-                  oninput={(event) => {
-                    form.models[role.key].model = event.currentTarget.value;
-                  }}
+                  bind:value={form.setup[index]}
                   aria-invalid={errorFor(key) ? 'true' : undefined}
                   aria-describedby={describedBy(key)}
                 />
+                {#if errorFor(key)}
+                  <p id={errorId(key)} class="field-error">{errorFor(key)}</p>
+                {/if}
               </div>
+              <button
+                type="button"
+                onclick={() => removeSetup(index)}
+                aria-label={`Quitar comando de preparación ${index + 1}`}
+              >
+                Quitar
+              </button>
             </div>
-          </fieldset>
-          {#if errorFor(key)}
-            <p id={errorId(key)} class="field-error">{errorFor(key)}</p>
+          {/each}
+          <button type="button" onclick={addSetup}>
+            Añadir comando de preparación
+          </button>
+        </fieldset>
+
+        <div class="detect-commands">
+          <button
+            type="button"
+            onclick={() => void detectCommands()}
+            disabled={detecting}
+          >
+            {detecting ? 'Detectando…' : 'Detectar comandos'}
+          </button>
+          {#if detectError}
+            <p class="notice error" role="alert">{detectError}</p>
+          {/if}
+          {#if detectNotice === 'detected'}
+            <p class="notice" role="status">
+              Comandos detectados en el repositorio. Revísalos y guarda.
+            </p>
+          {:else if detectNotice === 'empty'}
+            <p class="notice" role="status">
+              No se han reconocido comandos. Añádelos para que los cambios se
+              verifiquen.
+            </p>
+          {:else if detectNotice === 'none'}
+            <p class="notice" role="status">No hay comandos nuevos.</p>
           {/if}
         </div>
-      {/each}
-    </fieldset>
+      </section>
 
-    <div class="form-actions">
-      <button type="submit" class="primary" disabled={saving}>
-        Guardar cambios
+      <section class="settings-section" aria-labelledby="settings-checks-title">
+        <h2 id="settings-checks-title">Comprobaciones</h2>
+        <div class="notice warning">
+          <p>
+            Las comprobaciones ejecutan código escrito por agentes con tus
+            permisos.
+          </p>
+        </div>
+        {#if form.checks.length === 0}
+          <p class="notice warning" role="status">
+            Este proyecto no tiene comprobaciones: los cambios no se verificarán.
+          </p>
+        {/if}
+        <fieldset class="group">
+          <legend class="visually-hidden">Comprobaciones</legend>
+          {#if form.checks.length > 0}
+            <div class="check-row column-names" aria-hidden="true">
+              <span>Nombre</span>
+              <span>Comando</span>
+            </div>
+          {/if}
+          {#each form.checks as _, index (index)}
+            {@const nameKey = `checks.${index}.name`}
+            {@const commandKey = `checks.${index}.command`}
+            <div class="check-row">
+              <div class="field">
+                <label
+                  class="visually-hidden"
+                  for={`settings-check-${index}-name`}
+                >
+                  Nombre de la comprobación {index + 1}
+                </label>
+                <input
+                  id={`settings-check-${index}-name`}
+                  type="text"
+                  bind:value={form.checks[index].name}
+                  aria-invalid={errorFor(nameKey) ? 'true' : undefined}
+                  aria-describedby={describedBy(nameKey)}
+                />
+                {#if errorFor(nameKey)}
+                  <p id={errorId(nameKey)} class="field-error">
+                    {errorFor(nameKey)}
+                  </p>
+                {/if}
+              </div>
+              <div class="field">
+                <label
+                  class="visually-hidden"
+                  for={`settings-check-${index}-command`}
+                >
+                  Comando de la comprobación {index + 1}
+                </label>
+                <input
+                  id={`settings-check-${index}-command`}
+                  type="text"
+                  bind:value={form.checks[index].command}
+                  aria-invalid={errorFor(commandKey) ? 'true' : undefined}
+                  aria-describedby={describedBy(commandKey)}
+                />
+                {#if errorFor(commandKey)}
+                  <p id={errorId(commandKey)} class="field-error">
+                    {errorFor(commandKey)}
+                  </p>
+                {/if}
+              </div>
+              <button
+                type="button"
+                onclick={() => removeCheck(index)}
+                aria-label={`Quitar comprobación ${index + 1}`}
+              >
+                Quitar
+              </button>
+            </div>
+          {/each}
+          <button type="button" onclick={addCheck}>Añadir comprobación</button>
+        </fieldset>
+
+        <div class="field narrow">
+          <label for="settings-timeout">
+            Límite de cada comprobación (minutos)
+          </label>
+          <input
+            id="settings-timeout"
+            type="number"
+            min="0"
+            step="any"
+            value={form.timeoutMinutes}
+            oninput={(event) => {
+              form.timeoutMinutes = event.currentTarget.value;
+            }}
+            aria-invalid={errorFor('checkTimeoutSecs') ? 'true' : undefined}
+            aria-describedby={describedBy('checkTimeoutSecs')}
+          />
+          {#if errorFor('checkTimeoutSecs')}
+            <p id={errorId('checkTimeoutSecs')} class="field-error">
+              {errorFor('checkTimeoutSecs')}
+            </p>
+          {/if}
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="settings-models-title">
+        <h2 id="settings-models-title">Modelos</h2>
+        <div class="notice warning">
+          <p>
+            El código del proyecto se envía a los proveedores de los modelos
+            elegidos.
+          </p>
+        </div>
+        <fieldset class="group">
+          <legend class="visually-hidden">Modelos por función</legend>
+          {#each MODEL_ROLES as role (role.key)}
+            {@const key = `models.${role.key}`}
+            <div class="model-row">
+              <fieldset class="model-group">
+                <legend>{role.label}</legend>
+                <div class="model-fields">
+                  <div class="field">
+                    <label
+                      class="visually-hidden"
+                      for={`settings-cli-${role.key}`}
+                    >
+                      CLI para {role.label.toLowerCase()}
+                    </label>
+                    <select
+                      id={`settings-cli-${role.key}`}
+                      value={form.models[role.key].cli}
+                      onchange={(event) => {
+                        updateModelCli(role.key, event.currentTarget.value);
+                      }}
+                    >
+                      <option value="claude">Claude</option>
+                      <option value="opencode">OpenCode</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label
+                      class="visually-hidden"
+                      for={`settings-model-${role.key}`}
+                    >
+                      Modelo para {role.label.toLowerCase()}
+                    </label>
+                    <input
+                      id={`settings-model-${role.key}`}
+                      type="text"
+                      value={form.models[role.key].model}
+                      oninput={(event) => {
+                        form.models[role.key].model = event.currentTarget.value;
+                      }}
+                      aria-invalid={errorFor(key) ? 'true' : undefined}
+                      aria-describedby={describedBy(key)}
+                    />
+                  </div>
+                </div>
+              </fieldset>
+              {#if errorFor(key)}
+                <p id={errorId(key)} class="field-error">{errorFor(key)}</p>
+              {/if}
+            </div>
+          {/each}
+        </fieldset>
+      </section>
+    </form>
+
+    <section class="settings-section danger-zone" aria-labelledby="remove-project-title">
+      <h2 id="remove-project-title">Quitar proyecto</h2>
+      <p class="hint">
+        Deja de aparecer en la lista. No se borra tu repositorio ni las
+        ejecuciones guardadas.
+      </p>
+      <button
+        type="button"
+        onclick={openRemoveDialog}
+        disabled={removing}
+      >
+        Quitar proyecto
       </button>
-    </div>
-  </form>
+    </section>
+  </div>
 
-  <section class="danger-zone" aria-labelledby="remove-project-title">
-    <h3 id="remove-project-title">Quitar proyecto</h3>
-    <p class="hint">
-      Deja de aparecer en la lista. No se borra tu repositorio ni las
-      ejecuciones guardadas.
-    </p>
-    <button
-      type="button"
-      class="danger"
-      onclick={openRemoveDialog}
-      disabled={removing}
-    >
-      Quitar proyecto
-    </button>
-  </section>
+  {#if dirty}
+    <DecisionBar title="Hay cambios sin guardar" tone="idle">
+      {#snippet actions()}
+        <button
+          type="button"
+          onclick={discardChanges}
+          disabled={saving}
+        >
+          Descartar cambios
+        </button>
+        <button
+          type="button"
+          class="primary"
+          onclick={() => void save()}
+          disabled={saving}
+        >
+          {saving ? 'Guardando…' : 'Guardar'}
+        </button>
+      {/snippet}
+    </DecisionBar>
+  {/if}
 
   <ConfirmDialog
     open={confirmingRemove}
@@ -700,89 +777,177 @@
   .project-settings {
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    height: 100%;
     min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .settings-scroll {
+    /* Base 0: si no, el contenido largo encoge la barra de guardar. */
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 22px 24px 24px;
+  }
+
+  .settings-head {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    margin-bottom: 14px;
+  }
+
+  .settings-head h1 {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-head h1:focus-visible {
+    outline: 2px solid var(--tinta);
+    outline-offset: 2px;
+  }
+
+  .back-button {
+    flex: none;
+    max-width: 100%;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-form,
+  .danger-zone {
+    max-width: 720px;
   }
 
   .settings-form {
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: 22px;
     min-width: 0;
+  }
+
+  .settings-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .settings-section > h2 {
+    margin: 0;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--linea);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .settings-section .notice {
+    margin: 0;
   }
 
   .group {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 10px;
     min-width: 0;
     margin: 0;
-    padding: 0.9rem;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
+    padding: 0;
+    border: 0;
+  }
+
+  .group > :global(button) {
+    align-self: flex-start;
   }
 
   .group > legend {
-    padding: 0 0.25rem;
-    font-weight: 700;
+    margin-bottom: 2px;
+    padding: 0;
+    font-weight: 600;
   }
 
   .row,
   .check-row,
   .model-fields {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: 0.75rem;
+    display: grid;
+    align-items: start;
+    gap: 10px;
     min-width: 0;
+  }
+
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .check-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr) 76px;
+  }
+
+  .model-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
+  }
+
+  .row > button,
+  .check-row > button {
+    min-height: 38px;
+  }
+
+  .column-names {
+    margin-bottom: -6px;
+    color: var(--tenue);
+    font-size: 13px;
   }
 
   .model-row {
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
+    gap: 4px;
     min-width: 0;
   }
 
   .model-group {
     margin: 0;
-    padding: 0.5rem 0.75rem 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: 6px;
+    padding: 0 0 8px;
+    border: 0;
+    border-bottom: 1px solid var(--linea);
     min-width: 0;
   }
 
   .model-group > legend {
-    padding: 0 0.25rem;
+    padding: 0;
+    margin-bottom: 4px;
     font-weight: 600;
-  }
-
-  .grow {
-    flex: 1 1 14rem;
   }
 
   .narrow {
     max-width: 22rem;
   }
 
-  .form-actions {
-    display: flex;
-    gap: 0.75rem;
-  }
-
   .detect-commands {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 0.5rem;
+    gap: 8px;
     min-width: 0;
   }
 
+  .detect-commands .notice {
+    margin: 0;
+  }
+
   .danger-zone {
-    padding: 1rem;
-    border: 1px solid var(--error);
-    border-radius: 8px;
-    background: var(--surface);
+    margin-top: 24px;
+    padding-top: 12px;
+    border-top: 1px solid var(--linea);
+  }
+
+  @media (max-width: 560px) {
+    .settings-scroll {
+      padding: 16px 14px 20px;
+    }
   }
 </style>

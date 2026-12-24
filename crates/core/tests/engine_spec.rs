@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use harness_agents::{Access, AgentError, AgentReply, ExecCli, ModelChoice, SearchDirs, Usage};
 use harness_core::engine::Limits;
 use harness_core::{
-    Check, CoreError, Decision, DraftOutput, DraftSpec, DraftTask, Engine, NewRun, Phase,
+    Check, CoreError, Decision, DraftOutput, DraftSpec, DraftTask, Engine, NewRun, Overview, Phase,
     ProjectConfig, ReviewKind, Role, Run, Scope, Store,
 };
 use harness_workspace::Workspace;
@@ -1216,6 +1216,120 @@ async fn revision_bloqueante_redacta_una_vez_y_guarda_la_segunda_ronda() {
 }
 
 #[tokio::test]
+async fn overview_se_revisa_en_resumen_y_un_nuevo_borrador_lo_sustituye() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    let mut first = draft_json(
+        "cambio",
+        "Cambio",
+        vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+    );
+    first["overview"] = json!({
+        "why": "El total se descuenta dos veces.",
+        "what": "Se aplicará un solo descuento y el resto seguirá igual."
+    });
+    fixture.runner.reply_json("drafter", first);
+    fixture.runner.reply_json(
+        "comprehension",
+        review_json(
+            "El resumen no coincide con la propuesta.",
+            vec![finding_json(true, "El total se descuenta dos veces.")],
+        ),
+    );
+    fixture
+        .runner
+        .reply_json("design", review_json("Bien.", vec![]));
+
+    let mut second = draft_json(
+        "cambio",
+        "Cambio corregido",
+        vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+    );
+    second["overview"] = json!({
+        "why": "El total se descontaba dos veces.",
+        "what": "Se aplicará un solo descuento y se conservará el resto."
+    });
+    fixture.runner.reply_json("drafter", second);
+    fixture.push_happy_reviews();
+
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec);
+    assert_eq!(
+        done.change.as_ref().unwrap().overview,
+        Some(Overview {
+            why: "El total se descontaba dos veces.".to_owned(),
+            what: "Se aplicará un solo descuento y se conservará el resto.".to_owned(),
+        })
+    );
+    let first_comp = done
+        .spec_reviews
+        .iter()
+        .find(|review| review.round == 1 && review.kind == ReviewKind::Comprehension)
+        .unwrap();
+    assert!(first_comp.findings[0].blocking, "la cita del resumen vale");
+
+    let reviews_root = fixture.store.reviews_dir(&id).unwrap();
+    let summary1 = fs::read_to_string(reviews_root.join("1-comprehension/resumen.md")).unwrap();
+    assert!(summary1.contains("El total se descuenta dos veces."));
+    assert!(summary1.contains("Se aplicará un solo descuento y el resto seguirá igual."));
+    let summary2 = fs::read_to_string(reviews_root.join("2-comprehension/resumen.md")).unwrap();
+    assert!(summary2.contains("El total se descontaba dos veces."));
+    assert!(summary1 != summary2);
+    assert!(!reviews_root.join("1-design/resumen.md").exists());
+    assert!(!reviews_root.join("2-design/resumen.md").exists());
+
+    let work = fixture.store.workspace_dir(&id).unwrap().join("work");
+    let change_dir = work.join("openspec/changes/cambio");
+    assert!(!change_dir.join("resumen.md").exists());
+    let proposal = fs::read_to_string(change_dir.join("proposal.md")).unwrap();
+    assert!(!proposal.contains("El total se descontaba dos veces."));
+    assert!(!proposal.contains("Se aplicará un solo descuento y se conservará el resto."));
+    assert!(!work.join("resumen.md").exists());
+}
+
+#[tokio::test]
+async fn sin_overview_no_se_crea_resumen_en_la_revision() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json(
+            "cambio",
+            "Cambio",
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        ),
+    );
+    fixture.push_happy_reviews();
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec);
+    assert_eq!(done.change.as_ref().unwrap().overview, None);
+    let reviews_root = fixture.store.reviews_dir(&id).unwrap();
+    assert!(!reviews_root.join("1-comprehension/resumen.md").exists());
+}
+
+#[tokio::test]
+async fn overview_invalido_no_detiene_la_ejecucion() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    let mut draft = draft_json(
+        "cambio",
+        "Cambio",
+        vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+    );
+    draft["overview"] = json!({"why": "   ", "what": "Algo se hará."});
+    fixture.runner.reply_json("drafter", draft);
+    fixture.push_happy_reviews();
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec);
+    assert_eq!(done.change.as_ref().unwrap().overview, None);
+    let reviews_root = fixture.store.reviews_dir(&id).unwrap();
+    assert!(!reviews_root.join("1-comprehension/resumen.md").exists());
+}
+
+#[tokio::test]
 async fn revision_lee_de_git_y_no_del_disco() {
     let fixture = Fixture::with_config();
     let run = fixture.start("Petición", fixture.project());
@@ -1937,6 +2051,10 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
         .to_owned(),
         design: None,
         skip_specs: false,
+        overview: Some(Overview {
+            why: "El descuento puede dejar el total en negativo.".to_owned(),
+            what: "Se limita el descuento al importe del carrito.".to_owned(),
+        }),
         specs: vec![DraftSpec {
             capability: "descuento".to_owned(),
             content: concat!(

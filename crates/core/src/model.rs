@@ -169,6 +169,40 @@ pub enum Phase {
     NeedsHelp,
 }
 
+/// Resumen en lenguaje llano del cambio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub why: String,
+    pub what: String,
+}
+
+/// Lee `overview` de forma tolerante: ausente, `null`, incompleto, de otro tipo
+/// o con algún texto en blanco se guarda como `None`.
+pub fn deserialize_overview<'de, D>(deserializer: D) -> Result<Option<Overview>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(overview_from_value))
+}
+
+fn overview_from_value(value: serde_json::Value) -> Option<Overview> {
+    let object = value.as_object()?;
+    if object.len() != 2 {
+        return None;
+    }
+    let why = object.get("why")?.as_str()?;
+    let what = object.get("what")?.as_str()?;
+    if why.trim().is_empty() || what.trim().is_empty() {
+        return None;
+    }
+    Some(Overview {
+        why: why.to_owned(),
+        what: what.to_owned(),
+    })
+}
+
 /// Cambio de OpenSpec redactado.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,6 +215,8 @@ pub struct Change {
     pub open_questions: Vec<String>,
     #[serde(default)]
     pub diagnosis: Option<Diagnosis>,
+    #[serde(default)]
+    pub overview: Option<Overview>,
     #[serde(default)]
     pub no_reproduction_reason: Option<String>,
     #[serde(default)]
@@ -451,6 +487,11 @@ mod tests {
                     observed: "Cobra envío".to_owned(),
                     cause: "Falta la regla".to_owned(),
                 }),
+                overview: Some(Overview {
+                    why: "El envío debe ser gratis desde el umbral.".to_owned(),
+                    what: "Se aplica envío gratis a los pedidos grandes y el resto sigue igual."
+                        .to_owned(),
+                }),
                 no_reproduction_reason: None,
                 tasks: vec![Task {
                     title: "Implementar".to_owned(),
@@ -566,6 +607,8 @@ mod tests {
             r#""change":{"id":"envio-gratis","title":"Envío gratis","skipSpecs":false,"#,
             r#""openQuestions":["¿Umbral?"],"diagnosis":{"expected":"Envío gratis","#,
             r#""observed":"Cobra envío","cause":"Falta la regla"},"#,
+            r#""overview":{"why":"El envío debe ser gratis desde el umbral.","#,
+            r#""what":"Se aplica envío gratis a los pedidos grandes y el resto sigue igual."},"#,
             r#""noReproductionReason":null,"#,
             r#""tasks":[{"title":"Implementar","#,
             r#""instructions":"Hazlo.","files":["src/carrito.js"],"commit":"aaa111","#,
@@ -746,6 +789,7 @@ mod tests {
         assert!(!change.skip_specs);
         assert!(change.open_questions.is_empty());
         assert_eq!(change.diagnosis, None);
+        assert_eq!(change.overview, None);
         assert_eq!(change.no_reproduction_reason, None);
         assert!(change.tasks.is_empty());
 
@@ -806,6 +850,35 @@ mod tests {
         assert!(!result.files[0].only_additions);
         assert!(!result.files[0].binary);
         assert!(result.extended_tests.is_empty());
+    }
+
+    #[test]
+    fn ejecucion_guardada_con_cambio_sin_overview_se_lee() {
+        let literal = r#"{
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición antigua",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "awaitingSpec"},
+            "change": {
+                "id": "cambio",
+                "title": "Cambio",
+                "skipSpecs": true,
+                "openQuestions": [],
+                "tasks": []
+            }
+        }"#;
+        let run: Run = serde_json::from_str(literal).unwrap();
+        let change = run.change.unwrap();
+        assert_eq!(change.id, "cambio");
+        assert_eq!(change.overview, None);
+        let value = serde_json::to_value(change).unwrap();
+        assert_eq!(value["overview"], serde_json::Value::Null);
     }
 
     #[test]
