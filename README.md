@@ -6,7 +6,7 @@ Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el
 
 ## Qué hace hoy
 
-1. Añades una carpeta con un repositorio git. La app lee sus manifiestos y su integración continua y propone los comandos de preparación y las comprobaciones (por ejemplo, `npm test`); los revisas y guardas, junto con la rama de partida y el modelo de cada función.
+1. Añades una carpeta con un repositorio git. La app lee sus manifiestos y su integración continua y propone los comandos de preparación y las comprobaciones (por ejemplo, `npm test`); los revisas y guardas, junto con la rama de partida y el modelo de cada función, que eliges entre los que ofrece cada CLI instalada.
 2. Eliges «Cambio» o «Bug» y lo escribes con tus palabras. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación.
 3. Apruebas la propuesta o pides cambios.
 4. Otro agente la implementa en una copia aparte, la app ejecuta tus comprobaciones y un revisor lee el diff.

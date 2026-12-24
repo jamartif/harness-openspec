@@ -61,3 +61,7 @@ Varios `ModelFields` a la vez hacen una sola consulta. Que un modelo figure en l
 ## 3. Icono
 
 Emblema del logo del usuario, sin textos, sobre su fondo oscuro. `assets/logo.jpg` es el original; `assets/icon.png`, la versión para el README; `ui/src/assets/icon.png`, la de la pantalla de bienvenida, donde va encima del título a 96px con `alt=""`. Los de `src-tauri/icons` salen de `tauri icon`.
+
+## 4. Desplazamiento
+
+Un elemento absoluto (por ejemplo, una etiqueta oculta) dentro de un panel sin posición se coloca respecto a la ventana y le añade una zona vacía por la que se desplazaba toda la pantalla. Cada panel con desplazamiento lleva `position: relative`, `html` y `body` no se desplazan y `scroll.test.ts` lo vigila.
