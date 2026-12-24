@@ -177,6 +177,13 @@ pub fn function_name(req: &AgentRequest) -> String {
         "comprehension".to_owned()
     } else if folder.ends_with("-design") {
         "design".to_owned()
+    } else if req
+        .schema
+        .as_ref()
+        .and_then(|schema| schema.pointer("/properties/goal"))
+        .is_some()
+    {
+        "scope".to_owned()
     } else if folder.ends_with("-diff") {
         "diff".to_owned()
     } else if req

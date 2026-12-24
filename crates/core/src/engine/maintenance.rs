@@ -67,6 +67,7 @@ impl Engine {
             };
             match run.phase {
                 Phase::Preparing
+                | Phase::Scoping
                 | Phase::Drafting
                 | Phase::ReviewingSpec
                 | Phase::Implementing { .. }

@@ -9,6 +9,7 @@ mod prepare;
 mod review;
 mod review_common;
 mod review_diff;
+mod scope;
 mod view;
 
 use std::fs;
@@ -23,8 +24,8 @@ use harness_workspace::{ChangedFile, Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
 use crate::model::{
-    new_id, now_rfc3339, CoreError, EventKind, Feedback, Help, Models, Phase, ProjectConfig, Run,
-    RunKind, Task,
+    new_id, now_rfc3339, CoreError, Depth, EventKind, Feedback, Help, Models, Phase, ProjectConfig,
+    Run, RunKind, ScopeDecision, Task,
 };
 use crate::store::Store;
 
@@ -54,6 +55,20 @@ pub struct NewRun {
     pub project: ProjectConfig,
     pub models: Models,
     pub kind: RunKind,
+    pub depth: Depth,
+}
+
+/// Decisión del usuario sobre el alcance propuesto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeChoice {
+    Approve {
+        revision: u32,
+        decision: ScopeDecision,
+    },
+    RequestChanges {
+        revision: u32,
+        comment: String,
+    },
 }
 
 /// Decisión del usuario en una aprobación.
@@ -152,6 +167,12 @@ impl Engine {
             attempts: Vec::new(),
             attempts_complete: true,
             tokens_accepted: 0,
+            // Un bug ya tiene diagnóstico y reproducción: siempre es rápida.
+            depth: match new.kind {
+                RunKind::Bug => Depth::Quick,
+                RunKind::Change => new.depth,
+            },
+            scoping: None,
         };
         self.store.create(&run)?;
         Ok(run)
@@ -174,6 +195,7 @@ impl Engine {
             if !matches!(
                 phase,
                 Phase::Preparing
+                    | Phase::Scoping
                     | Phase::Drafting
                     | Phase::ReviewingSpec
                     | Phase::Implementing { .. }
@@ -242,6 +264,7 @@ impl Engine {
     ) -> PhaseResult<()> {
         match phase {
             Phase::Preparing => prepare::prepare(self, run, cancel, procs).await,
+            Phase::Scoping => scope::scoping(self, run, cancel, procs).await,
             Phase::Drafting => draft::drafting(self, run, cancel, procs).await,
             Phase::ReviewingSpec => review::reviewing_spec(self, run, cancel, procs).await,
             Phase::Implementing { .. } => {
@@ -300,6 +323,7 @@ impl Engine {
                         .append_event(id, EventKind::Info, "Propuesta aprobada")?;
                 }
                 Action::RequestChanges { comment, .. } => {
+                    add_amendment(&mut run, &comment);
                     run.spec_feedback = Some(Feedback {
                         comment,
                         after_code: false,
@@ -366,6 +390,7 @@ impl Engine {
                     comment,
                     scope: Scope::Spec,
                 } => {
+                    add_amendment(&mut run, &comment);
                     run.spec_feedback = Some(Feedback {
                         comment,
                         after_code: true,
@@ -381,6 +406,49 @@ impl Engine {
                 }
             }
         }
+        self.store.save(&run)?;
+        Ok(run)
+    }
+
+    pub async fn decide_scope(&self, id: &str, choice: ScopeChoice) -> Result<Run, CoreError> {
+        let _lock = self.store.lock(id)?;
+        let mut run = self.store.load(id)?;
+        if run.phase != Phase::AwaitingScope {
+            return Err(CoreError::WrongPhase);
+        }
+        let Some(scoping) = run.scoping.as_mut() else {
+            return Err(CoreError::NotFound(
+                "falta el alcance propuesto de la ejecución".to_owned(),
+            ));
+        };
+        let (ScopeChoice::Approve { revision, .. } | ScopeChoice::RequestChanges { revision, .. }) =
+            &choice;
+        if *revision != scoping.revision {
+            return Err(CoreError::StaleApproval);
+        }
+        let event = match choice {
+            ScopeChoice::Approve { decision, .. } => {
+                if decision.alternative >= scoping.proposal.alternatives.len() {
+                    return Err(CoreError::NotFound(
+                        "la alternativa elegida no está en el alcance".to_owned(),
+                    ));
+                }
+                if decision.answers.len() != scoping.proposal.questions.len() {
+                    return Err(CoreError::NotFound(
+                        "las respuestas no coinciden con las preguntas del alcance".to_owned(),
+                    ));
+                }
+                scoping.decision = Some(decision);
+                run.phase = Phase::Drafting;
+                "Alcance aprobado"
+            }
+            ScopeChoice::RequestChanges { comment, .. } => {
+                scoping.feedback = Some(comment);
+                run.phase = Phase::Scoping;
+                "Otro alcance pedido"
+            }
+        };
+        self.store.append_event(id, EventKind::Info, event)?;
         self.store.save(&run)?;
         Ok(run)
     }
@@ -449,6 +517,7 @@ impl Engine {
         } else {
             format!("{comment}\n\n{stopped}")
         };
+        add_amendment(&mut run, comment);
         run.spec_feedback = Some(Feedback {
             comment: text,
             after_code: run.result.is_some(),
@@ -521,7 +590,8 @@ impl Engine {
 fn token_limit_help(run: &Run, phase: &Phase) -> Option<Help> {
     if !matches!(
         phase,
-        Phase::Drafting
+        Phase::Scoping
+            | Phase::Drafting
             | Phase::ReviewingSpec
             | Phase::Implementing { attempt: 1, .. }
             | Phase::ReviewingDiff
@@ -628,6 +698,16 @@ pub(super) fn files_outside_openspec(files: &[ChangedFile]) -> Vec<String> {
         .collect()
 }
 
+/// Guarda lo pedido después de aprobar el alcance, que manda sobre él.
+fn add_amendment(run: &mut Run, comment: &str) {
+    if comment.trim().is_empty() {
+        return;
+    }
+    if let Some(scoping) = run.scoping.as_mut().filter(|item| item.decision.is_some()) {
+        scoping.amendments.push(comment.to_owned());
+    }
+}
+
 fn same_repo(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
@@ -648,6 +728,8 @@ fn project_is_allowed(run: &Run, project: &ProjectConfig) -> bool {
 fn phase_label(phase: &Phase) -> &'static str {
     match phase {
         Phase::Preparing => "Preparación",
+        Phase::Scoping => "Alcance",
+        Phase::AwaitingScope => "Esperando aprobación del alcance",
         Phase::Drafting => "Redacción",
         Phase::ReviewingSpec => "Revisión de la propuesta",
         Phase::AwaitingSpec => "Esperando aprobación de la propuesta",

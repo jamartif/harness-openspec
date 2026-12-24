@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use harness_agents::{CliAgentRunner, ModelChoice, SearchDirs};
 use harness_core::{
-    ApprovalView, Check, CoreError, Decision, Engine, EventKind, Finding, Models, NewRun, Phase,
-    ProjectConfig, Review, ReviewKind, Role, Run, RunKind, Scope, Store,
+    ApprovalView, Check, CoreError, Decision, Depth, Engine, EventKind, Finding, Models, NewRun,
+    Phase, ProjectConfig, Review, ReviewKind, Role, Run, RunKind, Scope, ScopeChoice,
+    ScopeDecision, Scoping, Store,
 };
 use harness_workspace::{ChangeStatus, ChangedFile};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -21,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 const AYUDA: &str = "\
 Uso:
-  run <repo> <rama> <petición> [--bug] [--setup CMD]... [--check NOMBRE=CMD]...
+  run <repo> <rama> <petición> [--bug] [--full] [--setup CMD]... [--check NOMBRE=CMD]...
       [--docs CARPETA]... [--data DIR] [--drafter cli:modelo]
       [--reviewer cli:modelo] [--implementer cli:modelo]
       [--escalation cli:modelo] [--token-limit N]
@@ -34,6 +35,8 @@ la rama entregada como harness/<id>. No cambia la rama activa del repositorio.
 
 Opciones:
   --bug                   La petición describe un bug que hay que reproducir.
+  --full                  Revisión completa: alcance antes de redactar y cuatro
+                          revisores. No se aplica a un bug.
   --setup CMD             Comando de preparación; se puede repetir.
   --check NOMBRE=CMD      Comprobación del proyecto; se puede repetir.
   --docs CARPETA          Carpeta de documentos del proyecto; se puede repetir.
@@ -49,8 +52,8 @@ Opciones:
   -h, --help              Muestra esta ayuda.
 
 Órdenes durante la ejecución:
-  a                       Aprobar la propuesta o el resultado mostrado.
-  c <comentario>          Pedir cambios en la propuesta o en el código.
+  a                       Aprobar el alcance, la propuesta o el resultado mostrado.
+  c <comentario>          Pedir otro alcance o cambios en la propuesta o en el código.
   e <comentario>          Pedir cambios en lo especificado (solo al ver el resultado).
   r                       Reintentar (solo cuando necesita ayuda).
   p [comentario]          Corregir la propuesta (cuando necesita ayuda).
@@ -108,6 +111,7 @@ struct Parsed {
     docs: Vec<PathBuf>,
     overrides: Overrides,
     bug: bool,
+    full: bool,
     token_limit: Option<u64>,
 }
 
@@ -131,6 +135,7 @@ struct Prepared {
     docs: Vec<PathBuf>,
     overrides: Overrides,
     token_limit: Option<u64>,
+    depth: Depth,
 }
 
 enum SessionError {
@@ -194,6 +199,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     let mut docs = Vec::new();
     let mut overrides = Overrides::default();
     let mut bug = false;
+    let mut full = false;
     let mut token_limit = None;
     let mut options_done = false;
     let mut index = 0;
@@ -228,6 +234,9 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             }
             "--bug" => {
                 bug = true;
+            }
+            "--full" => {
+                full = true;
             }
             "--escalation" => {
                 overrides.escalation = Some(parse_model(&take_value(
@@ -316,6 +325,9 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         if bug {
             return Err("--bug no se puede usar con --resume".to_owned());
         }
+        if full {
+            return Err("--full no se puede usar con --resume".to_owned());
+        }
         if token_limit.is_some() {
             return Err("--token-limit no se puede usar con --resume".to_owned());
         }
@@ -346,6 +358,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         docs,
         overrides,
         bug,
+        full,
         token_limit,
     })
 }
@@ -414,6 +427,11 @@ fn prepare(parsed: Parsed) -> Result<Prepared, String> {
         docs,
         overrides: parsed.overrides,
         token_limit: parsed.token_limit,
+        depth: if parsed.full {
+            Depth::Full
+        } else {
+            Depth::Quick
+        },
     })
 }
 
@@ -530,6 +548,7 @@ async fn run(prepared: Prepared, store: &Store, engine: &Engine) -> Result<u8, S
                     },
                     models,
                     kind,
+                    depth: prepared.depth,
                 })
                 .map_err(|err| format!("no se pudo iniciar la ejecución: {err}"))?;
             print_identity(&prepared.data_dir, &run.id);
@@ -649,6 +668,7 @@ async fn session_loop(
         }
         match run.phase.clone() {
             Phase::Preparing
+            | Phase::Scoping
             | Phase::Drafting
             | Phase::ReviewingSpec
             | Phase::Implementing { .. }
@@ -662,6 +682,55 @@ async fn session_loop(
                 if cancel.is_cancelled() {
                     return Err(SessionError::Signal);
                 }
+            }
+            Phase::AwaitingScope => {
+                let Some(scoping) = &run.scoping else {
+                    return Err(SessionError::Runtime(
+                        "la ejecución no tiene alcance que mostrar".to_owned(),
+                    ));
+                };
+                show_scope(scoping);
+
+                let answer = prompt(
+                    input,
+                    cancel,
+                    "Orden [a = aprobar la recomendada, c <comentario> = pedir otro, q = salir]: ",
+                )
+                .await?;
+                let line = match answer {
+                    Answer::Line(line) => line.trim().to_owned(),
+                    Answer::Eof => return Ok(0),
+                    Answer::Cancelled => return Err(SessionError::Signal),
+                };
+                let choice = if line == "q" {
+                    return Ok(0);
+                } else if line == "a" {
+                    ScopeChoice::Approve {
+                        revision: scoping.revision,
+                        decision: ScopeDecision {
+                            alternative: scoping.proposal.recommended,
+                            answers: vec![String::new(); scoping.proposal.questions.len()],
+                            comment: String::new(),
+                        },
+                    }
+                } else if let Some(comment) = comment_after(&line, 'c') {
+                    if comment.is_empty() {
+                        println!("El comentario no puede estar vacío.");
+                        continue;
+                    }
+                    ScopeChoice::RequestChanges {
+                        revision: scoping.revision,
+                        comment,
+                    }
+                } else {
+                    println!("Orden no reconocida; repite la orden.");
+                    continue;
+                };
+                run = engine
+                    .decide_scope(id, choice)
+                    .await
+                    .map_err(|err| SessionError::Runtime(err.to_string()))?;
+                print_new_events(store, id, cursor);
             }
             Phase::AwaitingSpec => {
                 let view = engine
@@ -899,6 +968,40 @@ async fn session_loop(
                 return Ok(0);
             }
         }
+    }
+}
+
+fn show_scope(scoping: &Scoping) {
+    let proposal = &scoping.proposal;
+    println!("\n===== ALCANCE =====");
+    println!("Para qué: {}", clean(&proposal.goal));
+    println!("Qué incluye:");
+    for item in &proposal.included {
+        println!("  - {}", clean(item));
+    }
+    if !proposal.excluded.is_empty() {
+        println!("Qué deja fuera:");
+        for item in &proposal.excluded {
+            println!("  - {}", clean(item));
+        }
+    }
+    println!("Cómo hacerlo:");
+    for (index, alternative) in proposal.alternatives.iter().enumerate() {
+        let recommended = if index == proposal.recommended {
+            " (recomendada)"
+        } else {
+            ""
+        };
+        println!(
+            "  - {}{recommended}: {} {}",
+            clean(&alternative.name),
+            clean(&alternative.description),
+            clean(&alternative.tradeoffs)
+        );
+    }
+    for question in &proposal.questions {
+        println!("Duda: {}", clean(&question.question));
+        println!("  Si no respondes: {}", clean(&question.assumption));
     }
 }
 
@@ -1152,6 +1255,8 @@ fn show_reviews(title: &str, reviews: &[Review]) {
             ReviewKind::Comprehension => "comprensión",
             ReviewKind::Design => "diseño",
             ReviewKind::Diff => "diff",
+            ReviewKind::Simplicity => "simplicidad",
+            ReviewKind::Readiness => "preparación",
         };
         println!("  - {kind}: {}", clean(&review.summary));
     }

@@ -86,6 +86,7 @@ async fn approved(
             project,
             models,
             kind: RunKind::Change,
+            depth: harness_core::Depth::Quick,
         })
         .unwrap()
         .id;

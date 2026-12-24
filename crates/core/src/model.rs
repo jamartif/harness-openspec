@@ -21,6 +21,66 @@ pub enum RunKind {
     Bug,
 }
 
+/// Revisión elegida al pedir un cambio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Depth {
+    #[default]
+    Quick,
+    Full,
+}
+
+/// Alcance propuesto antes de redactar y lo que se decidió sobre él.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Scoping {
+    /// 1 en la primera; sube con cada propuesta.
+    pub revision: u32,
+    pub proposal: ScopeProposal,
+    /// `None` hasta que se aprueba.
+    pub decision: Option<ScopeDecision>,
+    /// Comentario con el que se pidió otro alcance.
+    pub feedback: Option<String>,
+    /// Cambios pedidos después de aprobarlo.
+    pub amendments: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScopeProposal {
+    pub goal: String,
+    pub included: Vec<String>,
+    pub excluded: Vec<String>,
+    pub alternatives: Vec<Alternative>,
+    /// Índice en `alternatives`.
+    pub recommended: usize,
+    pub questions: Vec<ScopeQuestion>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Alternative {
+    pub name: String,
+    pub description: String,
+    pub tradeoffs: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScopeQuestion {
+    pub question: String,
+    pub assumption: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScopeDecision {
+    pub alternative: usize,
+    /// Una por pregunta; vacía significa que vale la suposición.
+    pub answers: Vec<String>,
+    pub comment: String,
+}
+
 /// Ejecución completa, tal como se guarda en `run.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +131,10 @@ pub struct Run {
     /// Tokens gastados cuando el usuario decidió seguir por última vez.
     #[serde(default)]
     pub tokens_accepted: u64,
+    #[serde(default)]
+    pub depth: Depth,
+    #[serde(default)]
+    pub scoping: Option<Scoping>,
 }
 
 impl Run {
@@ -214,6 +278,8 @@ impl Default for Models {
 #[serde(tag = "name", rename_all = "camelCase")]
 pub enum Phase {
     Preparing,
+    Scoping,
+    AwaitingScope,
     Drafting,
     ReviewingSpec,
     AwaitingSpec,
@@ -365,6 +431,8 @@ pub enum ReviewKind {
     Comprehension,
     Design,
     Diff,
+    Simplicity,
+    Readiness,
 }
 
 /// Hallazgo de una revisión.
@@ -697,6 +765,32 @@ mod tests {
             }],
             attempts_complete: true,
             tokens_accepted: 120,
+            depth: Depth::Full,
+            scoping: Some(Scoping {
+                revision: 2,
+                proposal: ScopeProposal {
+                    goal: "Cobrar bien".to_owned(),
+                    included: vec!["Envío".to_owned()],
+                    excluded: Vec::new(),
+                    alternatives: vec![Alternative {
+                        name: "Regla".to_owned(),
+                        description: "Una regla".to_owned(),
+                        tradeoffs: "Simple".to_owned(),
+                    }],
+                    recommended: 0,
+                    questions: vec![ScopeQuestion {
+                        question: "¿Umbral?".to_owned(),
+                        assumption: "50".to_owned(),
+                    }],
+                },
+                decision: Some(ScopeDecision {
+                    alternative: 0,
+                    answers: vec![String::new()],
+                    comment: String::new(),
+                }),
+                feedback: None,
+                amendments: vec!["Sin cupones".to_owned()],
+            }),
         }
     }
 
@@ -757,7 +851,13 @@ mod tests {
             r#""attempts":[{"choice":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"},"#,
             r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"},"#,
             r#""attempt":1,"escalated":false,"passed":true}],"#,
-            r#""attemptsComplete":true,"tokensAccepted":120}"#
+            r#""attemptsComplete":true,"tokensAccepted":120,"depth":"full","#,
+            r#""scoping":{"revision":2,"proposal":{"goal":"Cobrar bien","included":["Envío"],"#,
+            r#""excluded":[],"alternatives":[{"name":"Regla","description":"Una regla","#,
+            r#""tradeoffs":"Simple"}],"recommended":0,"#,
+            r#""questions":[{"question":"¿Umbral?","assumption":"50"}]},"#,
+            r#""decision":{"alternative":0,"answers":[""],"comment":""},"#,
+            r#""feedback":null,"amendments":["Sin cupones"]}}"#
         );
         assert_eq!(value, expected);
 
@@ -898,6 +998,8 @@ mod tests {
         assert_eq!(run.result, None);
         assert_eq!(run.knowledge, None);
         assert!(run.calls.is_empty());
+        assert_eq!(run.depth, Depth::Quick);
+        assert_eq!(run.scoping, None);
         assert_eq!(run.help, None);
         assert!(run.attempts.is_empty());
         assert!(!run.attempts_complete);

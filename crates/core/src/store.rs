@@ -368,6 +368,8 @@ mod tests {
             attempts: Vec::new(),
             attempts_complete: true,
             tokens_accepted: 0,
+            depth: Default::default(),
+            scoping: None,
         }
     }
 

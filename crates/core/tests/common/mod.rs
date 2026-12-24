@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use harness_agents::{
     Access, AgentError, AgentReply, AgentRequest, AgentRunner, ModelChoice, SearchDirs, Usage,
 };
-use harness_core::{Engine, NewRun, ProjectConfig, Run, RunKind, Store};
+use harness_core::{Depth, Engine, NewRun, ProjectConfig, Run, RunKind, Store};
 use serde_json::{json, Value};
 use tempfile::tempdir;
 use tokio::sync::{Barrier, Notify};
@@ -237,6 +237,10 @@ pub fn function_name(req: &AgentRequest) -> String {
         "comprehension".to_owned()
     } else if folder.ends_with("-design") {
         "design".to_owned()
+    } else if folder.ends_with("-simplicity") {
+        "simplicity".to_owned()
+    } else if folder.ends_with("-readiness") {
+        "readiness".to_owned()
     } else if folder.ends_with("-reproduccion") {
         "reproduction".to_owned()
     } else if folder.ends_with("-diff") {
@@ -255,6 +259,13 @@ pub fn function_name(req: &AgentRequest) -> String {
         .is_some()
     {
         "search".to_owned()
+    } else if req
+        .schema
+        .as_ref()
+        .and_then(|schema| schema.pointer("/properties/goal"))
+        .is_some()
+    {
+        "scope".to_owned()
     } else if req.schema.is_some() {
         "reviewer".to_owned()
     } else if req.access == Access::EditFiles {
@@ -513,6 +524,7 @@ impl Fixture {
                 project,
                 models: harness_core::Models::default(),
                 kind,
+                depth: Depth::Quick,
             })
             .unwrap()
     }

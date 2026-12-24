@@ -10,6 +10,7 @@ use std::time::Duration;
 use harness_agents::{Access, AgentError, AgentReply};
 use harness_knowledge::{fragments as corpus_fragments, load, search, Corpus, UnreadableReason};
 use harness_workspace::{Workspace, WorkspaceError};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -24,7 +25,7 @@ use crate::openspec::{
 };
 use crate::prompts::{
     draft_bug_with_documents, draft_feedback_from_comment, draft_feedback_from_findings,
-    draft_feedback_from_validation, draft_with_documents, format_documents,
+    draft_feedback_from_validation, draft_with_scope, format_approved_scope, format_documents,
     search_documents as search_documents_prompt,
 };
 
@@ -42,7 +43,7 @@ fn ws_help(reason: &str, err: WorkspaceError) -> PhaseError {
     PhaseError::help(reason, err.to_string())
 }
 
-fn parse_draft_reply(reply: &AgentReply) -> Result<DraftOutput, String> {
+pub(super) fn parse_json_reply<T: DeserializeOwned>(reply: &AgentReply) -> Result<T, String> {
     if let Some(value) = &reply.json {
         serde_json::from_value(value.clone())
             .map_err(|err| format!("el JSON no tiene el esquema esperado: {err}"))
@@ -62,17 +63,7 @@ struct SearchOutput {
 }
 
 fn parse_search_reply(reply: &AgentReply) -> Result<Vec<String>, String> {
-    let output: SearchOutput = if let Some(value) = &reply.json {
-        serde_json::from_value(value.clone())
-            .map_err(|err| format!("el JSON no tiene el esquema esperado: {err}"))?
-    } else {
-        let text = reply.text.trim();
-        if text.is_empty() {
-            return Err("la respuesta no contiene JSON".to_owned());
-        }
-        serde_json::from_str(text)
-            .map_err(|err| format!("la respuesta no es JSON válido: {err}"))?
-    };
+    let output: SearchOutput = parse_json_reply(reply)?;
     Ok(output
         .queries
         .into_iter()
@@ -190,7 +181,7 @@ impl Drop for TempSearchDir {
     }
 }
 
-async fn prepare_knowledge(
+pub(super) async fn prepare_knowledge(
     engine: &Engine,
     run: &mut Run,
     cancel: &CancellationToken,
@@ -443,51 +434,25 @@ fn passing_checks(run: &Run, rules: &DraftRules) -> Vec<Check> {
         .collect()
 }
 
+pub(super) enum DrafterReply {
+    Reply(AgentReply),
+    Invalid(String),
+}
+
+/// Llama a quien redacta, en solo lectura y con la copia protegida, y
+/// descarta lo que haya modificado.
 #[allow(clippy::too_many_arguments)]
-async fn attempt_draft(
+pub(super) async fn call_drafter(
     engine: &Engine,
     run: &mut Run,
     ws: &Workspace,
     head: &str,
-    openspec: &OpenSpec,
+    label: &str,
+    prompt: String,
     schema: &serde_json::Value,
-    rules: &DraftRules,
-    retry: Option<&(String, String)>,
     cancel: &CancellationToken,
-    procs: &Path,
-) -> PhaseResult<DraftAttempt> {
-    let mut feedback = base_feedback(run);
-    if let Some((errors, previous)) = retry {
-        let trimmed: String = previous.chars().take(PREVIOUS_REPLY_CHARS).collect();
-        let validation = draft_feedback_from_validation(errors, &trimmed);
-        if !feedback.is_empty() {
-            feedback.push_str("\n\n");
-        }
-        feedback.push_str(&validation);
-    }
-    let documents = if rules.fragments.is_some() {
-        format_documents(rules.fragments.as_deref().unwrap_or(&[])).map_err(|err| {
-            PhaseError::help(
-                "No se pudo preparar el prompt del redactor",
-                err.to_string(),
-            )
-        })?
-    } else {
-        String::new()
-    };
-    let prompt = if run.kind == RunKind::Bug {
-        let checks = passing_checks(run, rules);
-        draft_bug_with_documents(&run.request, &checks, rules.stage, &feedback, &documents)
-    } else {
-        draft_with_documents(&run.request, &feedback, &documents)
-    }
-    .map_err(|err| {
-        PhaseError::help(
-            "No se pudo preparar el prompt del redactor",
-            err.to_string(),
-        )
-    })?;
-
+) -> PhaseResult<DrafterReply> {
+    let who = label.to_lowercase();
     if cancel.is_cancelled() {
         return Err(PhaseError::Cancelled);
     }
@@ -498,7 +463,7 @@ async fn attempt_draft(
     let call = match engine
         .call_agent(
             &run.id,
-            "Redactor",
+            label,
             Role::Drafter,
             choice,
             Access::ReadOnly,
@@ -531,31 +496,26 @@ async fn attempt_draft(
         CallReply::Cancelled => return Err(PhaseError::Cancelled),
         CallReply::Agent(AgentError::Cancelled) => return Err(PhaseError::Cancelled),
         CallReply::Agent(AgentError::InvalidReply(message)) => {
-            return Ok(DraftAttempt::Retry(RetryInfo {
-                reason: "El redactor devolvió una respuesta no válida",
-                errors: message,
-                previous: String::new(),
-                wrote: false,
-            }));
+            return Ok(DrafterReply::Invalid(message));
         }
-        CallReply::Agent(err) => return Err(agent_help("Redactor", &err)),
+        CallReply::Agent(err) => return Err(agent_help(label, &err)),
         CallReply::Reply(reply) => reply,
     };
 
     let changed = ws
         .changed_files()
         .await
-        .map_err(|err| ws_help("No se pudo comprobar la copia tras el redactor", err))?;
+        .map_err(|err| ws_help(&format!("No se pudo comprobar la copia tras el {who}"), err))?;
     if !changed.is_empty() {
         let paths: Vec<String> = changed.iter().map(|file| file.path.clone()).collect();
         ws.reset(head)
             .await
-            .map_err(|err| ws_help("No se pudo limpiar la copia tras el redactor", err))?;
+            .map_err(|err| ws_help(&format!("No se pudo limpiar la copia tras el {who}"), err))?;
         engine.event(
             &run.id,
             EventKind::Warning,
             &format!(
-                "El redactor modificó la copia; se descartan: {}",
+                "El {who} modificó la copia; se descartan: {}",
                 paths.join(", ")
             ),
         )?;
@@ -564,8 +524,73 @@ async fn attempt_draft(
     if cancel.is_cancelled() {
         return Err(PhaseError::Cancelled);
     }
+    Ok(DrafterReply::Reply(reply))
+}
 
-    let draft = match parse_draft_reply(&reply) {
+#[allow(clippy::too_many_arguments)]
+async fn attempt_draft(
+    engine: &Engine,
+    run: &mut Run,
+    ws: &Workspace,
+    head: &str,
+    openspec: &OpenSpec,
+    schema: &serde_json::Value,
+    rules: &DraftRules,
+    retry: Option<&(String, String)>,
+    cancel: &CancellationToken,
+    procs: &Path,
+) -> PhaseResult<DraftAttempt> {
+    let mut feedback = base_feedback(run);
+    if let Some((errors, previous)) = retry {
+        let trimmed: String = previous.chars().take(PREVIOUS_REPLY_CHARS).collect();
+        let validation = draft_feedback_from_validation(errors, &trimmed);
+        if !feedback.is_empty() {
+            feedback.push_str("\n\n");
+        }
+        feedback.push_str(&validation);
+    }
+    let documents = if rules.fragments.is_some() {
+        format_documents(rules.fragments.as_deref().unwrap_or(&[])).map_err(|err| {
+            PhaseError::help(
+                "No se pudo preparar el prompt del redactor",
+                err.to_string(),
+            )
+        })?
+    } else {
+        String::new()
+    };
+    let scope = run
+        .scoping
+        .as_ref()
+        .and_then(format_approved_scope)
+        .unwrap_or_default();
+    let prompt = if run.kind == RunKind::Bug {
+        let checks = passing_checks(run, rules);
+        draft_bug_with_documents(&run.request, &checks, rules.stage, &feedback, &documents)
+    } else {
+        draft_with_scope(&run.request, &feedback, &documents, &scope)
+    }
+    .map_err(|err| {
+        PhaseError::help(
+            "No se pudo preparar el prompt del redactor",
+            err.to_string(),
+        )
+    })?;
+
+    let reply =
+        match call_drafter(engine, run, ws, head, "Redactor", prompt, schema, cancel).await? {
+            DrafterReply::Reply(reply) => reply,
+            DrafterReply::Invalid(errors) => {
+                return Ok(DraftAttempt::Retry(RetryInfo {
+                    reason: "El redactor devolvió una respuesta no válida",
+                    errors,
+                    previous: String::new(),
+                    wrote: false,
+                }));
+            }
+        };
+
+    let draft = match parse_json_reply::<DraftOutput>(&reply) {
         Ok(draft) => draft,
         Err(errors) => {
             return Ok(DraftAttempt::Retry(RetryInfo {

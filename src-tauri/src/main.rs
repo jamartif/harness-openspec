@@ -49,6 +49,7 @@ fn main() {
             commands::tauri_resume_run,
             commands::tauri_pause_run,
             commands::tauri_decide_run,
+            commands::tauri_decide_scope,
             commands::tauri_retry_run,
             commands::tauri_revise_run,
             commands::tauri_discard_run,

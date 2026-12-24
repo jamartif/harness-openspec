@@ -2033,6 +2033,7 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
             project,
             models: harness_core::Models::default(),
             kind: harness_core::RunKind::Change,
+            depth: harness_core::Depth::Quick,
         })
         .unwrap();
     let id = run.id.clone();

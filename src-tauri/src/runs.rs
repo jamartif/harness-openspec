@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_core::{
-    now_rfc3339, usage_report, ApprovalView, CoreError, Decision, Engine, Event, Models, NewRun,
-    Phase, Run, RunKind, Scope, Store, UsageReport,
+    now_rfc3339, usage_report, ApprovalView, CoreError, Decision, Depth, Engine, Event, Models,
+    NewRun, Phase, Run, RunKind, Scope, ScopeChoice, ScopeDecision, Store, UsageReport,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -33,6 +33,7 @@ const DISCARD_BUSY: &str =
     "Hay una ejecución en marcha en este proyecto. Ponla en pausa antes de descartarla.";
 const REMOVE_BUSY: &str =
     "Hay una ejecución en marcha en este proyecto. Ponla en pausa antes de quitar el proyecto.";
+const BLANK_COMMENT: &str = "Escribe un comentario para pedir cambios.";
 const CLEAN_BUSY: &str = "Hay una ejecución en marcha en este proyecto. No se puede limpiar ahora.";
 
 /// Resumen de una ejecución para la lista de ejecuciones.
@@ -45,6 +46,7 @@ pub struct RunSummary {
     pub request: String,
     pub title: Option<String>,
     pub kind: RunKind,
+    pub depth: Depth,
     pub phase: Phase,
     pub working: bool,
     pub task_count: usize,
@@ -115,9 +117,7 @@ impl DecisionInput {
                 scope,
             } => {
                 if comment.trim().is_empty() {
-                    return Err(AppError::invalid_simple(
-                        "Escribe un comentario para pedir cambios.",
-                    ));
+                    return Err(AppError::invalid_simple(BLANK_COMMENT));
                 }
                 let scope = match scope {
                     ScopeInput::Code => Scope::Code,
@@ -128,6 +128,49 @@ impl DecisionInput {
                     comment,
                     scope,
                 })
+            }
+        }
+    }
+}
+
+/// Decisión sobre el alcance tal como la envía la ventana.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ScopeDecisionInput {
+    Approve {
+        revision: u32,
+        alternative: usize,
+        answers: Vec<String>,
+        #[serde(default)]
+        comment: String,
+    },
+    RequestChanges {
+        revision: u32,
+        comment: String,
+    },
+}
+
+impl ScopeDecisionInput {
+    pub fn into_core(self) -> Result<ScopeChoice, AppError> {
+        match self {
+            ScopeDecisionInput::Approve {
+                revision,
+                alternative,
+                answers,
+                comment,
+            } => Ok(ScopeChoice::Approve {
+                revision,
+                decision: ScopeDecision {
+                    alternative,
+                    answers,
+                    comment,
+                },
+            }),
+            ScopeDecisionInput::RequestChanges { revision, comment } => {
+                if comment.trim().is_empty() {
+                    return Err(AppError::invalid_simple(BLANK_COMMENT));
+                }
+                Ok(ScopeChoice::RequestChanges { revision, comment })
             }
         }
     }
@@ -254,6 +297,7 @@ fn is_working_phase(phase: &Phase) -> bool {
     matches!(
         phase,
         Phase::Preparing
+            | Phase::Scoping
             | Phase::Drafting
             | Phase::ReviewingSpec
             | Phase::Implementing { .. }
@@ -559,6 +603,7 @@ impl RunManager {
                 request: run.request,
                 title,
                 kind: run.kind,
+                depth: run.depth,
                 phase: run.phase,
                 working,
                 task_count,
@@ -633,6 +678,7 @@ impl RunManager {
         project_id: &str,
         request: &str,
         kind: RunKind,
+        depth: Option<Depth>,
     ) -> Result<String, AppError> {
         if request.trim().is_empty() {
             return Err(AppError::invalid_simple(
@@ -646,6 +692,7 @@ impl RunManager {
             project: project.config.clone(),
             models: project.models.clone(),
             kind,
+            depth: depth.unwrap_or_default(),
         })?;
         let id = run.id;
         let mut guard = guard;
@@ -704,6 +751,20 @@ impl RunManager {
         guard.mark_working(id)?;
         Self::launch_advance(guard, id.to_owned());
         Ok(())
+    }
+
+    pub async fn decide_scope(
+        &self,
+        id: &str,
+        decision: ScopeDecisionInput,
+    ) -> Result<(), AppError> {
+        let choice = decision.into_core()?;
+        let snapshot = self.inner.store.load(id)?;
+        self.run_and_continue(&snapshot, id, DECIDE_BUSY, || async {
+            self.inner.engine.decide_scope(id, choice).await?;
+            Ok(())
+        })
+        .await
     }
 
     async fn run_and_continue<F, Fut>(
@@ -852,7 +913,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, project_id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, project_id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -879,7 +940,7 @@ mod tests {
     async fn peticion_vacia_y_proyecto_inexistente_se_rechazan_sin_crear_nada() {
         let env = TestEnv::new();
         let project = add_project(&env.manager, &env.repo).await;
-        let err = commands::start_run(&env.manager, &project.id, "   \n ", RunKind::Change)
+        let err = commands::start_run(&env.manager, &project.id, "   \n ", RunKind::Change, None)
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Invalid);
@@ -891,6 +952,7 @@ mod tests {
             "20261224-101112-ffff",
             "Haz algo",
             RunKind::Change,
+            None,
         )
         .await
         .unwrap_err();
@@ -909,9 +971,15 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Añade algo", RunKind::Change)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Añade algo",
+            RunKind::Change,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
 
         let details = commands::get_run(&env.manager, &id).await.unwrap();
@@ -983,13 +1051,13 @@ mod tests {
         let project_a = project_id.clone();
         let first = tokio::spawn(async move {
             barrier_a.wait().await;
-            commands::start_run(&manager_a, &project_a, "Primera", RunKind::Change).await
+            commands::start_run(&manager_a, &project_a, "Primera", RunKind::Change, None).await
         });
         let manager_b = manager.clone();
         let project_b = project_id.clone();
         let second = tokio::spawn(async move {
             barrier.wait().await;
-            commands::start_run(&manager_b, &project_b, "Segunda", RunKind::Change).await
+            commands::start_run(&manager_b, &project_b, "Segunda", RunKind::Change, None).await
         });
         let first = first.await.unwrap();
         let second = second.await.unwrap();
@@ -1025,7 +1093,7 @@ mod tests {
                 finished: finished.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -1092,7 +1160,7 @@ mod tests {
                 finished: finished.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -1220,7 +1288,7 @@ mod tests {
         );
         env.push_happy_reviews();
 
-        let id = commands::start_run(&env.manager, &project.id, response, RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, response, RunKind::Change, None)
             .await
             .unwrap();
         let awaiting_spec = wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -1412,7 +1480,7 @@ mod tests {
         let failing = commands::update_project(&env.manager, failing)
             .await
             .unwrap();
-        let id = commands::start_run(&env.manager, &failing.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &failing.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
@@ -1482,7 +1550,7 @@ mod tests {
             .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
         env.runner
             .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
@@ -1533,7 +1601,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Roce", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Roce", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -1570,7 +1638,7 @@ mod tests {
                 started: started2.clone(),
             },
         );
-        let id2 = commands::start_run(&env2.manager, &project2.id, "Pánico", RunKind::Change)
+        let id2 = commands::start_run(&env2.manager, &project2.id, "Pánico", RunKind::Change, None)
             .await
             .unwrap();
         started2.notified().await;
@@ -1597,9 +1665,15 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "En marcha", RunKind::Change)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "En marcha",
+            RunKind::Change,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
 
         let err = commands::discard_run(&env.manager, &id).await.unwrap_err();
@@ -1659,7 +1733,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -1730,6 +1804,7 @@ mod tests {
                 project: project.clone(),
                 models: Models::default(),
                 kind: harness_core::RunKind::Change,
+                depth: harness_core::Depth::Quick,
             })
             .unwrap();
         let id1 = run1.id.clone();
@@ -1742,6 +1817,7 @@ mod tests {
                 project,
                 models: Models::default(),
                 kind: harness_core::RunKind::Change,
+                depth: harness_core::Depth::Quick,
             })
             .unwrap();
         let id2 = run2.id.clone();
@@ -1786,10 +1862,10 @@ mod tests {
                 started: started2.clone(),
             },
         );
-        let id1 = commands::start_run(&env.manager, &project1.id, "Uno", RunKind::Change)
+        let id1 = commands::start_run(&env.manager, &project1.id, "Uno", RunKind::Change, None)
             .await
             .unwrap();
-        let id2 = commands::start_run(&env.manager, &project2.id, "Dos", RunKind::Change)
+        let id2 = commands::start_run(&env.manager, &project2.id, "Dos", RunKind::Change, None)
             .await
             .unwrap();
         started1.notified().await;
@@ -1816,7 +1892,7 @@ mod tests {
         assert!(lock_state(&env.manager.inner).reservations.is_empty());
 
         let before = env.store.list().unwrap().0.len();
-        let err = commands::start_run(&env.manager, &project1.id, "Tarde", RunKind::Change)
+        let err = commands::start_run(&env.manager, &project1.id, "Tarde", RunKind::Change, None)
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Busy);
@@ -1849,7 +1925,7 @@ mod tests {
                 started: started1.clone(),
             },
         );
-        let id1 = commands::start_run(&env.manager, &project1.id, "Una", RunKind::Change)
+        let id1 = commands::start_run(&env.manager, &project1.id, "Una", RunKind::Change, None)
             .await
             .unwrap();
         started1.notified().await;
@@ -1862,7 +1938,7 @@ mod tests {
                 started: started2.clone(),
             },
         );
-        let id2 = commands::start_run(&env.manager, &project2.id, "Otra", RunKind::Change)
+        let id2 = commands::start_run(&env.manager, &project2.id, "Otra", RunKind::Change, None)
             .await
             .unwrap();
         started2.notified().await;
@@ -1919,7 +1995,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -1989,7 +2065,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -2015,7 +2091,7 @@ mod tests {
                     started: started.clone(),
                 },
             );
-            let id = commands::start_run(&env.manager, &project.id, "Petición", kind)
+            let id = commands::start_run(&env.manager, &project.id, "Petición", kind, None)
                 .await
                 .unwrap();
             started.notified().await;
@@ -2040,7 +2116,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Antigua", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Antigua", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -2166,7 +2242,7 @@ mod tests {
             .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
         env.runner
             .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
@@ -2194,7 +2270,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id2 = commands::start_run(&env2.manager, &project2.id, "Pausa", RunKind::Change)
+        let id2 = commands::start_run(&env2.manager, &project2.id, "Pausa", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -2221,9 +2297,15 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "En marcha", RunKind::Change)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "En marcha",
+            RunKind::Change,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
         let run_path = env.store.run_dir(&id).unwrap().join("run.json");
         let before = fs::read(&run_path).unwrap();
@@ -2346,7 +2428,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
@@ -2388,7 +2470,7 @@ mod tests {
             .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
         env.runner
             .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
@@ -2456,7 +2538,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -2490,7 +2572,7 @@ mod tests {
             },
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change)
+        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
             .await
             .unwrap();
         started.notified().await;
@@ -2520,7 +2602,7 @@ mod tests {
             );
             let id = env
                 .manager
-                .start_run(&project.id, "Petición", RunKind::Change)
+                .start_run(&project.id, "Petición", RunKind::Change, None)
                 .await
                 .unwrap();
             env.manager.wait_idle_for_test(&id).await;
