@@ -48,6 +48,8 @@
 </script>
 
 <script lang="ts">
+  import InlineText from './InlineText.svelte';
+
   type Props = {
     reviews: Review[];
     title: string;
@@ -71,7 +73,7 @@
             <strong>{KIND_LABELS[review.kind] ?? review.kind}</strong>
             <span class="muted">Ronda {review.round}</span>
           </p>
-          <p class="review-summary">{review.summary}</p>
+          <p class="review-summary"><InlineText text={review.summary} /></p>
         </li>
       {/each}
     </ul>
@@ -85,10 +87,10 @@
           <p class="finding-kind">
             {finding.blocking ? 'Bloqueante' : 'Menor'}
           </p>
-          <p><span class="label">Cita:</span> {finding.quote}</p>
-          <p><span class="label">Problema:</span> {finding.problem}</p>
+          <p><span class="label">Cita:</span> <InlineText text={finding.quote} /></p>
+          <p><span class="label">Problema:</span> <InlineText text={finding.problem} /></p>
           {#if finding.suggestion.trim() !== ''}
-            <p><span class="label">Sugerencia:</span> {finding.suggestion}</p>
+            <p><span class="label">Sugerencia:</span> <InlineText text={finding.suggestion} /></p>
           {/if}
         </li>
       {/each}
@@ -138,6 +140,7 @@
 
   .review-summary,
   .finding p {
+    max-width: 82ch;
     margin: 0;
     overflow-wrap: anywhere;
     white-space: pre-wrap;

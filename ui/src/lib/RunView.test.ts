@@ -190,7 +190,6 @@ function renderRun(
     runId?: string;
     projectName?: string;
     onRunChanged?: () => void;
-    onBack?: () => void;
     onOpenProjectSettings?: () => void;
   } = {},
 ) {
@@ -198,7 +197,6 @@ function renderRun(
     runId: options.runId ?? 'r1',
     projectName: options.projectName,
     onRunChanged: options.onRunChanged,
-    onBack: options.onBack,
     onOpenProjectSettings: options.onOpenProjectSettings,
   });
 }
@@ -283,7 +281,7 @@ describe('RunView: situaciones de la ejecución', () => {
     expect(title).toHaveAttribute('role', 'status');
     expect(title).not.toHaveTextContent('5 s');
     const note = screen.getByText(
-      'opencode-go/deepseek-v4.1-flash con OpenCode, 5 s',
+      'deepseek-v4.1-flash con OpenCode, 5 s',
     );
     expect(note).not.toHaveAttribute('aria-live');
     expect(note.closest('[role="status"]')).toBeNull();
@@ -292,12 +290,12 @@ describe('RunView: situaciones de la ejecución', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
     expect(
-      screen.getByText('opencode-go/deepseek-v4.1-flash con OpenCode, 6 s'),
+      screen.getByText('deepseek-v4.1-flash con OpenCode, 6 s'),
     ).toBeInTheDocument();
 
     const pause = screen.getByRole('button', { name: 'Pausar' });
     const pauseNote = screen.getByText(
-      'Se conservan las tareas terminadas; el paso actual empezará de nuevo',
+      'Al continuar se repite el paso actual.',
     );
     expect(pause).toHaveAttribute('aria-describedby', pauseNote.id);
     expect(pauseNote).toBeVisible();
@@ -956,10 +954,7 @@ describe('RunView: aprobaciones', () => {
       notice(view.container, 'baseline'),
     );
     expect(baselineNotice).toHaveTextContent(
-      /Estas comprobaciones ya fallaban antes de empezar, así que no detectarán errores nuevos: lint/,
-    );
-    expect(baselineNotice).toHaveTextContent(
-      /Si el comando está mal, corrígelo en la configuración, descarta esta ejecución y pídelo de nuevo\./,
+      /La comprobación «lint» ya fallaba antes de empezar: no detectará errores nuevos/,
     );
     expect(
       screen.queryByText(/avisos antes de decidir/),
@@ -972,6 +967,9 @@ describe('RunView: aprobaciones', () => {
     );
     expect(screen.getByRole('heading', { name: 'Al empezar' })).toBeInTheDocument();
     expect(screen.getByText('lint')).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel')).toHaveTextContent(
+      /Si su comando está mal, corrígelo en la configuración/,
+    );
     expect(screen.getByText('sh: lint: command not found')).toBeInTheDocument();
     await user.click(
       screen.getByRole('button', { name: 'Abrir configuración del proyecto' }),
@@ -2239,12 +2237,12 @@ describe('RunView: entrega', () => {
       name: 'La rama está en tu repositorio',
     });
 
-    await user.click(screen.getByRole('button', { name: 'Copiar' }));
+    await user.click(screen.getByRole('button', { name: 'Copiar órdenes' }));
     expect(writeText).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText('Órdenes copiadas.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Órdenes copiadas' })).toBeInTheDocument();
     expect(writeText.mock.calls[0][0]).toContain('git -C');
 
-    await user.click(screen.getByRole('button', { name: 'Copiar órdenes' }));
+    await user.click(screen.getByRole('button', { name: 'Órdenes copiadas' }));
     expect(
       await screen.findByText(/No se pudieron copiar las órdenes/),
     ).toBeInTheDocument();
@@ -2892,6 +2890,5 @@ describe('RunView: identificación, foco y casos límite', () => {
     expect(source).toContain('overflow-wrap: anywhere');
     expect(source).toContain('-webkit-line-clamp: 2');
     expect(source).toContain('@media (max-width: 759.98px)');
-    expect(source).toContain('Volver a {projectName');
   });
 });

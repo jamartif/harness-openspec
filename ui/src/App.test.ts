@@ -140,10 +140,10 @@ describe('App', () => {
       }),
     ).toBeInTheDocument();
     const main = screen.getByRole('main');
-    expect(main).toHaveTextContent(/añade un repositorio git/i);
-    expect(main).toHaveTextContent('Pides un cambio.');
-    expect(main).toHaveTextContent('Apruebas el plan.');
-    expect(main).toHaveTextContent('Recibes una rama.');
+    expect(main).toHaveTextContent(/tú decides antes de que llegue nada a tu repositorio/);
+    expect(main).toHaveTextContent('Añades un proyecto git');
+    expect(main).toHaveTextContent('Lees el plan');
+    expect(main).toHaveTextContent('recibes una rama nueva, sin push ni merge.');
     expect(
       within(main).getByRole('button', { name: 'Añadir proyecto' }),
     ).toBeInTheDocument();
@@ -1064,6 +1064,27 @@ describe('App', () => {
     expect(
       screen.queryByRole('navigation', { name: 'Navegación principal' }),
     ).not.toBeInTheDocument();
+  });
+
+  it('en ventana estrecha se vuelve al proyecto desde una ejecución', async () => {
+    const user = userEvent.setup();
+    setWidth(640);
+    listProjectsMock.mockResolvedValueOnce([
+      makeProject({ id: 'p1', name: 'Tienda' }),
+    ]);
+    listRunsMock.mockResolvedValue({
+      items: [
+        makeRunSummary({ id: 'r1', projectId: 'p1', request: 'Envío gratis' }),
+      ],
+      warnings: [],
+    });
+    render(App);
+    await user.click(await screen.findByText('Envío gratis'));
+    await screen.findByRole('heading', { name: 'Ejecución', level: 1 });
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
+    ).toBeInTheDocument();
   });
 
   it('muestra la decisión pendiente de otro proyecto marcada en la barra lateral y permite abrirla', async () => {

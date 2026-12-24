@@ -1,6 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/svelte';
-import userEvent from '@testing-library/user-event';
 import DeliveredSummary from './DeliveredSummary.svelte';
 import { makeConfig, makeRun } from '../test/fixtures';
 
@@ -60,14 +59,10 @@ const commandsText =
 
 describe('DeliveredSummary', () => {
   it('muestra rama, órdenes, archivos y uso en tabla con total y coste desconocido', async () => {
-    const user = userEvent.setup();
-    const onCopy = vi.fn();
     render(DeliveredSummary, {
       run: deliveredRun(),
       commandsText,
-      copyMessage: null,
       copyError: null,
-      onCopy,
     });
 
     expect(
@@ -79,8 +74,6 @@ describe('DeliveredSummary', () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/No se hace push ni merge/)).toBeInTheDocument();
     expect(document.querySelector('pre.commands')?.textContent).toBe(commandsText);
-    await user.click(screen.getByRole('button', { name: 'Copiar' }));
-    expect(onCopy).toHaveBeenCalledTimes(1);
 
     expect(screen.getByText('src/envio.ts')).toBeInTheDocument();
     expect(screen.getByText(/renombrado desde viejo\.ts/)).toBeInTheDocument();
@@ -101,7 +94,7 @@ describe('DeliveredSummary', () => {
     ).toBeInTheDocument();
   });
 
-  it('muestra el estado de copia y la evidencia de reproducción', () => {
+  it('muestra el fallo al copiar y la evidencia de reproducción', () => {
     render(DeliveredSummary, {
       run: deliveredRun({
         kind: 'bug',
@@ -135,11 +128,8 @@ describe('DeliveredSummary', () => {
         },
       }),
       commandsText,
-      copyMessage: 'Órdenes copiadas.',
       copyError: 'No se pudieron copiar.',
-      onCopy: vi.fn(),
     });
-    expect(screen.getByText('Órdenes copiadas.')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron copiar.');
     expect(
       screen.getByRole('heading', { name: 'La prueba de que está arreglado' }),

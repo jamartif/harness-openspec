@@ -19,17 +19,6 @@
   --mas-f: #e2f3e9;
   --menos: #94452c;
   --menos-f: #f8e9e3;
-
-  /* Alias de las propiedades antiguas mientras queden pantallas sin migrar. */
-  --bg: var(--lienzo);
-  --surface: var(--hoja);
-  --text: var(--tinta);
-  --muted: var(--tenue);
-  --border: var(--linea);
-  --accent: var(--tinta);
-  --accent-text: var(--lienzo);
-  --problem: var(--ojo);
-  --error: var(--ojo);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -144,8 +133,8 @@ button.turn,
 }
 
 button.danger {
-  border-color: var(--error);
-  color: var(--error);
+  border-color: var(--ojo);
+  color: var(--ojo);
 }
 
 button:disabled,
@@ -154,6 +143,12 @@ button:disabled,
   background: transparent;
   color: var(--tenue);
   cursor: not-allowed;
+}
+
+button.primary:disabled,
+button.turn:disabled {
+  border-color: transparent;
+  background: var(--linea);
 }
 
 button:focus-visible,
@@ -196,6 +191,11 @@ select {
   background-repeat: no-repeat;
 }
 
+input[type='radio'],
+input[type='checkbox'] {
+  accent-color: var(--tinta);
+}
+
 input[readonly] {
   background: var(--lienzo);
   color: var(--tenue);
@@ -204,7 +204,7 @@ input[readonly] {
 input[aria-invalid='true'],
 select[aria-invalid='true'],
 textarea[aria-invalid='true'] {
-  border-color: var(--error);
+  border-color: var(--ojo);
 }
 
 textarea {
@@ -230,7 +230,7 @@ textarea {
 
 .field-error {
   margin: 0.15rem 0 0;
-  color: var(--error);
+  color: var(--ojo);
   font-size: 0.9rem;
   font-weight: 600;
 }
@@ -247,10 +247,9 @@ textarea {
 
 .notice {
   margin: 0 0 1rem;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--linea);
-  border-radius: 8px;
-  background: var(--hoja);
+  padding: 2px 0 2px 14px;
+  border-left: 3px solid var(--linea);
+  max-width: 72ch;
   color: var(--tinta);
 }
 
@@ -259,13 +258,12 @@ textarea {
 }
 
 .notice.error {
-  border-color: var(--error);
-  color: var(--error);
+  border-color: var(--ojo);
+  color: var(--ojo);
 }
 
 .notice.warning {
-  border-color: var(--problem);
-  color: var(--problem);
+  border-color: var(--ojo);
 }
 
 .notice ul {
@@ -298,6 +296,8 @@ textarea {
   grid-row: 1;
   height: 28px;
   user-select: none;
+  /* Prolonga hasta arriba la línea de la barra lateral. */
+  background: linear-gradient(var(--linea), var(--linea)) 219px 0 / 1px 100% no-repeat;
 }
 
 .sidebar {
@@ -337,12 +337,17 @@ textarea {
     grid-row: 2;
   }
 
+  .titlebar {
+    background: none;
+  }
+
   .sidebar {
     position: fixed;
     top: 28px;
     bottom: 0;
     left: 0;
     z-index: 30;
+    height: auto;
     width: min(280px, 86vw);
     border-right: 1px solid var(--linea);
     background: var(--lienzo);

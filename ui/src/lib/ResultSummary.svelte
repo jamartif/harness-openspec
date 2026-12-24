@@ -19,7 +19,8 @@
 </script>
 
 <script lang="ts">
-  import type { ApprovalView, ChangedFile } from './api';
+  import type { ApprovalView } from './api';
+  import FileList from './FileList.svelte';
   import Markdown from './Markdown.svelte';
   import ReproductionEvidence from './ReproductionEvidence.svelte';
   import { latestFindings } from './Reviews.svelte';
@@ -31,13 +32,6 @@
   };
 
   let { view, onOpenFile }: Props = $props();
-
-  const STATUS_LABELS: Record<ChangedFile['status'], string> = {
-    added: 'añadido',
-    modified: 'modificado',
-    deleted: 'eliminado',
-    renamed: 'renombrado',
-  };
 
   const run = $derived(view.run);
   const result = $derived(run.result);
@@ -110,13 +104,6 @@
           }`;
     return `La revisión ha encontrado ${reviewFindings.length} problemas, ${blockingText}.`;
   });
-
-  function statFor(file: ChangedFile) {
-    return (
-      stats.get(file.path) ??
-      (file.oldPath ? stats.get(file.oldPath) : undefined)
-    );
-  }
 </script>
 
 <div class="result-summary">
@@ -171,41 +158,7 @@
     {:else if files.length === 0}
       <p class="muted">Sin archivos cambiados.</p>
     {:else}
-      <ul class="file-list">
-        {#each files as file, index (index)}
-          {@const stat = statFor(file)}
-          <li>
-            <button
-              type="button"
-              class="file-row"
-              onclick={() => onOpenFile?.(file.path)}
-            >
-              <code class="file-path">{file.path}</code>
-              {#if file.status === 'renamed' && file.oldPath}
-                <span class="file-status">
-                  renombrado desde {file.oldPath}
-                </span>
-              {:else if file.status !== 'modified'}
-                <span class="file-status">
-                  {STATUS_LABELS[file.status] ?? file.status}
-                </span>
-              {/if}
-              {#if file.onlyAdditions}
-                <span class="file-note">solo añade líneas</span>
-              {/if}
-              {#if file.binary}
-                <span class="file-note">binario</span>
-              {/if}
-              {#if stat && stat.addedLines > 0}
-                <span class="line-count mas">+{stat.addedLines}</span>
-              {/if}
-              {#if stat && stat.removedLines > 0}
-                <span class="line-count menos">−{stat.removedLines}</span>
-              {/if}
-            </button>
-          </li>
-        {/each}
-      </ul>
+      <FileList {files} {stats} onOpen={onOpenFile} />
     {/if}
     {#if extendedTests.length > 0}
       <p class="muted extended-tests">
@@ -239,7 +192,7 @@
 
   .summary-sentence code {
     font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-    padding: 1px 4px;
+    padding: 1px 3px;
     border-radius: 4px;
     background: var(--cod);
     overflow-wrap: anywhere;
@@ -264,76 +217,6 @@
 
   .adjustments li {
     min-width: 0;
-  }
-
-  .file-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-    margin: 6px 0 0;
-    padding: 0;
-    list-style: none;
-    font-size: 13px;
-  }
-
-  .file-list li {
-    min-width: 0;
-    border-top: 1px solid var(--linea);
-  }
-
-  .file-list li:first-child {
-    border-top: 0;
-  }
-
-  .file-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: flex-start;
-    gap: 4px 10px;
-    width: 100%;
-    padding: 7px 0;
-    border: 0;
-    border-radius: 0;
-    background: none;
-    color: var(--tinta);
-    font: inherit;
-    font-weight: 400;
-    text-align: left;
-  }
-
-  .file-row:hover:not(:disabled) {
-    filter: none;
-    background: var(--lienzo);
-  }
-
-  .file-path {
-    flex: 1 1 12rem;
-    min-width: 0;
-    padding: 0;
-    background: none;
-    font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
-
-  .file-status,
-  .file-note {
-    color: var(--tenue);
-    font-size: 12.5px;
-    overflow-wrap: anywhere;
-  }
-
-  .line-count {
-    font: 600 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-
-  .mas {
-    color: var(--mas);
-  }
-
-  .menos {
-    color: var(--menos);
   }
 
   .extended-tests {

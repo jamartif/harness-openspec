@@ -239,7 +239,7 @@ describe('ResultSummary', () => {
     expect(screen.getByText('−1')).toBeInTheDocument();
     expect(screen.getByText('renombrado desde viejo.ts')).toBeInTheDocument();
     expect(screen.getByText('solo añade líneas')).toBeInTheDocument();
-    expect(screen.getByText('binario')).toBeInTheDocument();
+    expect(screen.getByText(/^binario/)).toBeInTheDocument();
     expect(screen.queryByText(/→/)).not.toBeInTheDocument();
 
     const extended = screen.getByText(/tests\/tienda\.test\.ts/);

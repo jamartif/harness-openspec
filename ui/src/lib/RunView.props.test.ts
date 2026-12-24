@@ -77,7 +77,6 @@ describe('RunView propiedades nuevas', () => {
       runId: 'r1',
       projectName: 'Tienda',
       onRunChanged,
-      onBack: vi.fn(),
       onOpenProjectSettings: vi.fn(),
     });
     await flushMicrotasks();
@@ -105,26 +104,5 @@ describe('RunView propiedades nuevas', () => {
     await flushMicrotasks();
     expect(getRunMock).toHaveBeenCalledTimes(4);
     expect(onRunChanged).toHaveBeenCalledTimes(2);
-  });
-
-  it('muestra Volver a <proyecto> para la barra lateral oculta', async () => {
-    getRunMock.mockResolvedValue(
-      makeRunDetails({
-        run: makeRun({
-          id: 'r1',
-          phase: { name: 'preparing' },
-        }),
-        working: false,
-      }),
-    );
-    const onBack = vi.fn();
-    render(RunView, {
-      runId: 'r1',
-      projectName: 'Ariadna',
-      onBack,
-    });
-    expect(
-      await screen.findByRole('button', { name: 'Volver a Ariadna' }),
-    ).toBeInTheDocument();
   });
 });

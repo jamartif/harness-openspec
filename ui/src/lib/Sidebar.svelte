@@ -98,7 +98,7 @@
                         taskCount={run.taskCount}
                         stopped={run.stopped}
                       />
-                      <span class="run-title">{titleFor(run)}</span>
+                      <span class="run-title" title={titleFor(run)}>{titleFor(run)}</span>
                       <span class="visually-hidden">
                         {kindLabel(run)}, {runLine(run)}
                       </span>
@@ -137,7 +137,6 @@
   .sidebar {
     display: flex;
     flex-direction: column;
-    height: 100%;
     min-width: 0;
     min-height: 0;
     overflow-y: auto;

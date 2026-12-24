@@ -19,7 +19,11 @@
           <code class="document-path">{document.path}</code>
         </summary>
         <div class="document-content">
-          <Markdown source={document.content} />
+          {#if document.path.endsWith('.md')}
+            <Markdown source={document.content} />
+          {:else}
+            <pre>{document.content}</pre>
+          {/if}
         </div>
       </details>
     {/each}
@@ -27,6 +31,13 @@
 {/if}
 
 <style>
+  pre {
+    margin: 0;
+    font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   .documents {
     display: flex;
     flex-direction: column;

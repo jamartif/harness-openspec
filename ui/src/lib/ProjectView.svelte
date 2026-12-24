@@ -158,7 +158,7 @@
   <header class="project-head">
     <div class="project-heading">
       <h1 id="project-title" tabindex="-1">{project.name}</h1>
-      <p class="repo-path">{project.config.repo}</p>
+      <p class="repo-path" title={project.config.repo}>{project.config.repo}</p>
       <p class="project-summary">
         Parte de la rama {project.config.baseBranch}, con {project.config.checks
           .length}
@@ -279,9 +279,9 @@
                 />
                 <span class="run-text">
                   <span class="run-title">{run.title || run.request}</span>
-                  <span class="run-line">{runLine(run)}</span>
                   <span class="run-meta">
-                    {kindLabel(run)}, pedido {relativeTime(run.createdAt)}
+                    <span class="run-line">{runLine(run)}</span>
+                    <span>{kindLabel(run)}, pedido {relativeTime(run.createdAt)}</span>
                   </span>
                 </span>
               </button>
@@ -355,6 +355,10 @@
 
   .repo-path {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .project-summary {
@@ -426,6 +430,7 @@
   }
 
   .kind-option {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -445,14 +450,12 @@
   }
 
   .kind-option input {
-    width: auto;
-    min-width: 0;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
     margin: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    accent-color: var(--tinta);
+    opacity: 0;
   }
 
   .kind-option:has(input:focus-visible) {
@@ -545,6 +548,14 @@
     font-weight: 400;
   }
 
+  .run-open :global(.run-dot) {
+    margin-top: 7px;
+  }
+
+  .run-line {
+    color: var(--tinta);
+  }
+
   .run-open:hover:not(:disabled) {
     background: transparent;
   }
@@ -569,9 +580,10 @@
     overflow-wrap: anywhere;
   }
 
-  .run-line,
   .run-meta {
-    display: block;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 14px;
     min-width: 0;
     color: var(--tenue);
     font-size: 12.5px;

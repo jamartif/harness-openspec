@@ -55,20 +55,10 @@ describe('sistema visual en app.css', () => {
     }
   });
 
-  it('conserva las propiedades antiguas como alias', () => {
-    for (const alias of [
-      '--bg: var(--lienzo);',
-      '--surface: var(--hoja);',
-      '--text: var(--tinta);',
-      '--muted: var(--tenue);',
-      '--border: var(--linea);',
-      '--accent: var(--tinta);',
-      '--accent-text: var(--lienzo);',
-      '--problem: var(--ojo);',
-      '--error: var(--ojo);',
-    ]) {
-      expect(css).toContain(alias);
-    }
+  it('no conserva los alias de las propiedades antiguas', () => {
+    expect(css).not.toMatch(
+      /--(bg|surface|text|muted|border|accent|accent-text|problem|error)\b/,
+    );
   });
 
   it('define los botones normal, primary y turn con alto mínimo de 32px', () => {

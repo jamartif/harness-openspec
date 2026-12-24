@@ -65,7 +65,7 @@ function baseReports(): AgentReport[] {
 }
 
 function entryFor(name: string): HTMLElement {
-  const heading = screen.getByRole('heading', { name, level: 3 });
+  const heading = screen.getByRole('heading', { name, level: 2 });
   const entry = heading.closest('li');
   if (!entry) throw new Error(`No se encontró la entrada de ${name}`);
   return entry;
@@ -87,7 +87,7 @@ describe('AgentPanel', () => {
     render(AgentPanel);
 
     expect(
-      screen.getByRole('heading', { name: 'Agentes', level: 2 }),
+      screen.getByRole('region', { name: 'Agentes' }),
     ).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent(
       'Comprobando agentes…',
@@ -105,7 +105,7 @@ describe('AgentPanel', () => {
 
     render(AgentPanel);
 
-    await screen.findByRole('heading', { name: 'Claude', level: 3 });
+    await screen.findByRole('heading', { name: 'Claude', level: 2 });
 
     const claude = entryFor('Claude');
     expect(within(claude).getByText('/usr/local/bin/claude')).toBeInTheDocument();
@@ -136,9 +136,9 @@ describe('AgentPanel', () => {
 
     render(AgentPanel);
 
-    await screen.findByRole('heading', { name: 'Claude', level: 3 });
+    await screen.findByRole('heading', { name: 'Claude', level: 2 });
 
-    const headings = screen.getAllByRole('heading', { level: 3 });
+    const headings = screen.getAllByRole('heading', { level: 2 });
     expect(headings.map((heading) => heading.textContent)).toEqual([
       'Claude',
       'Codex',
@@ -155,11 +155,11 @@ describe('AgentPanel', () => {
 
     render(AgentPanel);
 
-    await screen.findByRole('heading', { name: 'OpenCode', level: 3 });
+    await screen.findByRole('heading', { name: 'OpenCode', level: 2 });
 
     const opencode = entryFor('OpenCode');
     expect(
-      within(opencode).getByRole('heading', { name: 'OpenCode', level: 3 }),
+      within(opencode).getByRole('heading', { name: 'OpenCode', level: 2 }),
     ).toBeInTheDocument();
     expect(within(opencode).getByText('No encontrado')).toBeInTheDocument();
     expect(within(opencode).queryByText(/^Versión/)).not.toBeInTheDocument();
@@ -226,7 +226,7 @@ describe('AgentPanel', () => {
     detectAgentsMock.mockResolvedValueOnce(first);
     render(AgentPanel);
 
-    await screen.findByRole('heading', { name: 'OpenCode', level: 3 });
+    await screen.findByRole('heading', { name: 'OpenCode', level: 2 });
     expect(within(entryFor('OpenCode')).getByText('No encontrado')).toBeInTheDocument();
 
     detectAgentsMock.mockResolvedValueOnce(second);
@@ -259,7 +259,7 @@ describe('AgentPanel', () => {
     detectAgentsMock.mockResolvedValueOnce(first);
     render(AgentPanel);
 
-    await screen.findByRole('heading', { name: 'Claude', level: 3 });
+    await screen.findByRole('heading', { name: 'Claude', level: 2 });
     expect(within(entryFor('Claude')).getByText('Versión 0.179.0')).toBeInTheDocument();
 
     detectAgentsMock.mockReturnValueOnce(pending.promise);
@@ -305,7 +305,7 @@ describe('AgentPanel', () => {
     detectAgentsMock.mockResolvedValueOnce(first);
     render(AgentPanel);
 
-    await screen.findByRole('heading', { name: 'Claude', level: 3 });
+    await screen.findByRole('heading', { name: 'Claude', level: 2 });
 
     detectAgentsMock.mockRejectedValueOnce(new Error('fallo interno'));
     await user.click(
@@ -361,7 +361,7 @@ describe('AgentPanel', () => {
     ).toBeDisabled();
 
     pending.resolve(baseReports());
-    await screen.findByRole('heading', { name: 'Claude', level: 3 });
+    await screen.findByRole('heading', { name: 'Claude', level: 2 });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

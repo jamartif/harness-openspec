@@ -4,6 +4,7 @@
 
 <script lang="ts">
   import type { CheckResult, Reproduction } from './api';
+  import { failureLines } from './output';
 
   type Props = {
     reproduction: Reproduction;
@@ -25,14 +26,6 @@
 
   function finalState(name: string): CheckResult | null {
     return resultChecks.find((check) => check.name === name) ?? null;
-  }
-
-  function lastLines(text: string | undefined | null): string[] {
-    const normalized = (text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    if (normalized === '') return [];
-    const lines = normalized.split('\n');
-    if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-    return lines.slice(-6);
   }
 
   const allPass = $derived(
@@ -66,7 +59,7 @@
       <div class="proof before">
         <h3 class="proof-title">Antes fallaba</h3>
         {#each checks as check, index (index)}
-          {@const lines = lastLines(check.outputTail)}
+          {@const lines = failureLines(check.outputTail)}
           <div class="proof-check">
             <code class="check-name">{check.name}</code>
             {#if lines.length > 0}
@@ -137,6 +130,7 @@
   .proof-columns {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
     gap: 12px;
     min-width: 0;
   }

@@ -399,6 +399,11 @@
         >
           Menú
         </button>
+        {#if view.kind === 'run'}
+          <button type="button" onclick={handleBackFromRun}>
+            Volver a {currentProject?.name ?? 'tu proyecto'}
+          </button>
+        {/if}
       </div>
     {/if}
 
@@ -436,7 +441,6 @@
           runId={view.runId}
           projectName={currentProject?.name ?? ''}
           onRunChanged={handleRunChanged}
-          onBack={handleBackFromRun}
           onOpenProjectSettings={handleOpenProjectSettings}
         />
       {:else if view.kind === 'project' && currentProject}
@@ -463,15 +467,14 @@
             Cambia tus proyectos sin usar la terminal
           </h1>
           <p class="welcome-lead">
-            Harness OpenSpec añade un repositorio git de tu ordenador y te deja
-            pedir un cambio con tus palabras. Los agentes redactan la propuesta
-            e implementan las tareas en una copia aparte, y la app ejecuta tus
-            comprobaciones.
+            Pide un cambio o cuenta un fallo con tus palabras. Los agentes lo
+            preparan en una copia aparte y tú decides antes de que llegue nada a
+            tu repositorio.
           </p>
           <ol class="welcome-steps">
-            <li>Pides un cambio.</li>
-            <li>Apruebas el plan.</li>
-            <li>Recibes una rama.</li>
+            <li>Añades un proyecto git y pides lo que necesitas.</li>
+            <li>Lees el plan, en lenguaje llano, y lo apruebas o pides cambios.</li>
+            <li>Revisas el resultado y recibes una rama nueva, sin push ni merge.</li>
           </ol>
           <button
             type="button"
@@ -518,6 +521,7 @@
 
   .mobile-bar {
     display: flex;
+    gap: 8px;
     flex: none;
     align-items: center;
     padding: 8px 12px 0;

@@ -175,8 +175,10 @@
 {/snippet}
 
 <DecisionBar
-  title="¿Seguimos con este plan?"
-  note="Nadie ha tocado tu código todavía."
+  title={formOpen ? 'Pedir cambios' : '¿Seguimos con este plan?'}
+  note={formOpen
+    ? undefined
+    : 'Nadie ha tocado tu código todavía.'}
   tone="turn"
   {noticeCount}
   {notices}

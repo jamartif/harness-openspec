@@ -276,13 +276,11 @@
   .diff-line.add {
     border-left: 3px solid var(--mas);
     background: var(--mas-f);
-    color: var(--mas);
   }
 
   .diff-line.del {
     border-left: 3px solid var(--menos);
     background: var(--menos-f);
-    color: var(--menos);
   }
 
   .diff-line.header,

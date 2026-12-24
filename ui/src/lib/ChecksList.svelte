@@ -55,6 +55,10 @@
   {/if}
 
   {#if source === 'baseline' && failing.length > 0}
+    <p class="baseline-note">
+      Las que ya fallaban no detectarán errores nuevos. Si su comando está mal,
+      corrígelo en la configuración, descarta esta ejecución y pídelo de nuevo.
+    </p>
     <button
       type="button"
       class="config-button"
@@ -66,6 +70,12 @@
 </section>
 
 <style>
+  .baseline-note {
+    margin: 0;
+    max-width: 62ch;
+    color: var(--tenue);
+  }
+
   .checks-list {
     display: flex;
     flex-direction: column;

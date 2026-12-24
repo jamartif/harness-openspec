@@ -45,9 +45,9 @@
   });
 </script>
 
-<section class="agent-panel" aria-labelledby="agent-panel-title">
+<section class="agent-panel" aria-label="Agentes">
   <div class="panel-header">
-    <h2 id="agent-panel-title">Agentes</h2>
+    <p>La app usa estas herramientas con la sesión que ya tienes abierta en cada una.</p>
     <button type="button" onclick={retry} disabled={checking}>
       Volver a comprobar
     </button>
@@ -67,7 +67,7 @@
     <ul class="agents">
       {#each reports as report (report.id)}
         <li class="agent" class:missing={!report.installed}>
-          <h3>{report.name}</h3>
+          <h2>{report.name}</h2>
           {#if report.installed}
             <p class="version">
               {report.version
@@ -107,12 +107,10 @@
     min-width: 0;
   }
 
-  h2 {
+  .panel-header p {
+    flex: 1 1 16rem;
     margin: 0;
-    font-size: 21px;
-    font-weight: 650;
-    letter-spacing: -0.018em;
-    line-height: 1.25;
+    color: var(--tenue);
   }
 
   .agents {
@@ -133,7 +131,7 @@
     border-top: 1px solid var(--linea);
   }
 
-  .agent h3 {
+  .agent h2 {
     margin: 0 0 3px;
     font-size: 14px;
     font-weight: 600;

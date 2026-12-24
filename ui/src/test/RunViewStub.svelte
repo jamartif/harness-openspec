@@ -3,7 +3,6 @@
     runId: string;
     projectName?: string;
     onRunChanged?: () => void;
-    onBack?: () => void;
     onOpenProjectSettings?: () => void;
   };
 
@@ -11,7 +10,6 @@
     runId,
     projectName = '',
     onRunChanged,
-    onBack,
     onOpenProjectSettings,
   }: Props = $props();
 </script>
@@ -22,9 +20,6 @@
   <p>Proyecto {projectName}</p>
   <button type="button" onclick={() => onRunChanged?.()}>
     Avisar cambio
-  </button>
-  <button type="button" onclick={() => onBack?.()}>
-    Volver al proyecto
   </button>
   <button type="button" onclick={() => onOpenProjectSettings?.()}>
     Abrir configuración del proyecto

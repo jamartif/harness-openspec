@@ -46,7 +46,6 @@
     runId: string;
     projectName?: string;
     onRunChanged?: () => void;
-    onBack?: () => void;
     onOpenProjectSettings?: () => void;
   };
 
@@ -72,7 +71,6 @@
     runId,
     projectName,
     onRunChanged,
-    onBack,
     onOpenProjectSettings,
   }: Props = $props();
 
@@ -347,7 +345,8 @@
     if (role && run.models?.[role.role]) {
       const choice = run.models[role.role];
       const cli = CLI_LABELS[choice.cli] ?? choice.cli;
-      modelPart = `${choice.model} con ${cli}`;
+      // El proveedor que antepone OpenCode no ayuda a reconocer el modelo.
+      modelPart = `${choice.model.split('/').pop()} con ${cli}`;
     }
     if (modelPart && elapsed) return `${modelPart}, ${elapsed}`;
     return modelPart ?? elapsed ?? undefined;
@@ -408,7 +407,9 @@
             list.push({
               key: 'baseline',
               tone: 'warning',
-              text: `Estas comprobaciones ya fallaban antes de empezar, así que no detectarán errores nuevos: ${names}. Si el comando está mal, corrígelo en la configuración, descarta esta ejecución y pídelo de nuevo.`,
+              text: failingBaseline.length === 1
+                ? `La comprobación «${names}» ya fallaba antes de empezar: no detectará errores nuevos.`
+                : `Estas comprobaciones ya fallaban antes de empezar y no detectarán errores nuevos: ${names}.`,
               action: { tab: 'comprobaciones' },
               role: 'status',
             });
@@ -1169,7 +1170,7 @@
         throw new Error('sin portapapeles');
       }
       await clipboard.writeText(commandsText);
-      copyMessage = 'Órdenes copiadas.';
+      copyMessage = 'Órdenes copiadas';
     } catch {
       copyError =
         'No se pudieron copiar las órdenes. Selecciona el texto y cópialo manualmente.';
@@ -1252,7 +1253,7 @@
     {pausing ? 'Pausando…' : 'Pausar'}
   </button>
   <span id="pause-note" class="pause-note">
-    Se conservan las tareas terminadas; el paso actual empezará de nuevo
+    Al continuar se repite el paso actual.
   </span>
 {/snippet}
 
@@ -1280,8 +1281,9 @@
 
 {#snippet deliveredActions()}
   <button type="button" onclick={() => void copyCommands()}>
-    Copiar órdenes
+    {copyMessage ?? 'Copiar órdenes'}
   </button>
+  <span class="visually-hidden" role="status">{copyMessage ?? ''}</span>
 {/snippet}
 
 {#snippet summaryPanel()}
@@ -1300,9 +1302,7 @@
       <DeliveredSummary
         run={run}
         {commandsText}
-        {copyMessage}
         {copyError}
-        onCopy={() => void copyCommands()}
       />
     {:else if discarded}
       <div class="discarded-summary">
@@ -1335,15 +1335,6 @@
     </div>
   {:else if run}
     <header class="run-header">
-      {#if onBack}
-        <button
-          type="button"
-          class="back-mobile"
-          onclick={() => onBack?.()}
-        >
-          Volver a {projectName ?? 'tu proyecto'}
-        </button>
-      {/if}
       <div class="title-row">
         <div class="title-block">
           <h1 id="run-view-title">{pageTitle}</h1>
@@ -1569,11 +1560,6 @@
     padding: 18px 24px 0;
   }
 
-  .back-mobile {
-    display: none;
-    margin-bottom: 10px;
-  }
-
   .title-row {
     display: flex;
     align-items: flex-start;
@@ -1633,9 +1619,9 @@
 
   .run-body {
     display: flex;
-    flex: 1 1 auto;
+    flex: 1 1 0;
     flex-direction: column;
-    min-height: 0;
+    min-height: 40px;
     min-width: 0;
     overflow-y: auto;
     padding: 18px 24px 24px;
@@ -1789,17 +1775,11 @@
   }
 
   .pause-note {
-    flex: 1 1 12rem;
-    max-width: 30rem;
     color: var(--tenue);
     font-size: 12.5px;
   }
 
   @media (max-width: 759.98px) {
-    .back-mobile {
-      display: inline-flex;
-    }
-
     .run-header {
       padding: 14px 16px 0;
     }
@@ -1816,6 +1796,31 @@
 
     .run-state {
       padding: 14px 16px;
+    }
+  }
+
+  /* Ventana baja: la decisión y su contenido ganan sitio a la cabecera. */
+  @media (max-height: 600px) {
+    .run-header {
+      padding-top: 6px;
+    }
+
+    h1 {
+      font-size: 17px;
+      -webkit-line-clamp: 1;
+      line-clamp: 1;
+    }
+
+    .run-header :global(.track) {
+      margin-top: 10px;
+    }
+
+    .run-tabs :global(.tabs) {
+      margin-top: 4px;
+    }
+
+    .run-body {
+      padding-top: 10px;
     }
   }
 </style>

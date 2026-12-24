@@ -69,8 +69,9 @@
 <style>
   .decision-bar {
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
     flex-direction: column;
+    min-height: 0;
     max-height: 55vh;
     max-height: 55dvh;
     border-top: 1px solid var(--linea);
@@ -140,6 +141,13 @@
     min-height: 0;
     padding: 12px 24px 0;
     overflow-y: auto;
+  }
+
+  @media (max-height: 600px) {
+    .decision-head {
+      padding-top: 9px;
+      padding-bottom: 9px;
+    }
   }
 
   .decision-scroll.has-more {

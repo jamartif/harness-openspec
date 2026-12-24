@@ -492,15 +492,15 @@
       <section class="settings-section" aria-labelledby="settings-prep-title">
         <h2 id="settings-prep-title">Preparación</h2>
         <fieldset class="group">
-          <legend>Comandos de preparación</legend>
+          <legend class="visually-hidden">Comandos de preparación</legend>
           {#if form.setup.length === 0}
             <p class="hint">No hay comandos de preparación.</p>
           {/if}
           {#each form.setup as _, index (index)}
             {@const key = `setup.${index}`}
             <div class="row">
-              <div class="field grow">
-                <label for={`settings-setup-${index}`}>
+              <div class="field">
+                <label class="visually-hidden" for={`settings-setup-${index}`}>
                   Comando de preparación {index + 1}
                 </label>
                 <input
@@ -516,7 +516,6 @@
               </div>
               <button
                 type="button"
-                class="danger"
                 onclick={() => removeSetup(index)}
                 aria-label={`Quitar comando de preparación ${index + 1}`}
               >
@@ -569,13 +568,22 @@
           </p>
         {/if}
         <fieldset class="group">
-          <legend>Comprobaciones</legend>
+          <legend class="visually-hidden">Comprobaciones</legend>
+          {#if form.checks.length > 0}
+            <div class="check-row column-names" aria-hidden="true">
+              <span>Nombre</span>
+              <span>Comando</span>
+            </div>
+          {/if}
           {#each form.checks as _, index (index)}
             {@const nameKey = `checks.${index}.name`}
             {@const commandKey = `checks.${index}.command`}
             <div class="check-row">
               <div class="field">
-                <label for={`settings-check-${index}-name`}>
+                <label
+                  class="visually-hidden"
+                  for={`settings-check-${index}-name`}
+                >
                   Nombre de la comprobación {index + 1}
                 </label>
                 <input
@@ -592,7 +600,10 @@
                 {/if}
               </div>
               <div class="field">
-                <label for={`settings-check-${index}-command`}>
+                <label
+                  class="visually-hidden"
+                  for={`settings-check-${index}-command`}
+                >
                   Comando de la comprobación {index + 1}
                 </label>
                 <input
@@ -610,7 +621,6 @@
               </div>
               <button
                 type="button"
-                class="danger"
                 onclick={() => removeCheck(index)}
                 aria-label={`Quitar comprobación ${index + 1}`}
               >
@@ -654,7 +664,7 @@
           </p>
         </div>
         <fieldset class="group">
-          <legend>Modelos por función</legend>
+          <legend class="visually-hidden">Modelos por función</legend>
           {#each MODEL_ROLES as role (role.key)}
             {@const key = `models.${role.key}`}
             <div class="model-row">
@@ -662,7 +672,10 @@
                 <legend>{role.label}</legend>
                 <div class="model-fields">
                   <div class="field">
-                    <label for={`settings-cli-${role.key}`}>
+                    <label
+                      class="visually-hidden"
+                      for={`settings-cli-${role.key}`}
+                    >
                       CLI para {role.label.toLowerCase()}
                     </label>
                     <select
@@ -676,8 +689,11 @@
                       <option value="opencode">OpenCode</option>
                     </select>
                   </div>
-                  <div class="field grow">
-                    <label for={`settings-model-${role.key}`}>
+                  <div class="field">
+                    <label
+                      class="visually-hidden"
+                      for={`settings-model-${role.key}`}
+                    >
                       Modelo para {role.label.toLowerCase()}
                     </label>
                     <input
@@ -710,7 +726,6 @@
       </p>
       <button
         type="button"
-        class="danger"
         onclick={openRemoveDialog}
         disabled={removing}
       >
@@ -769,7 +784,8 @@
   }
 
   .settings-scroll {
-    flex: 1 1 auto;
+    /* Base 0: si no, el contenido largo encoge la barra de guardar. */
+    flex: 1 1 0;
     min-width: 0;
     min-height: 0;
     overflow-y: auto;
@@ -800,6 +816,11 @@
     max-width: 100%;
     text-align: left;
     overflow-wrap: anywhere;
+  }
+
+  .settings-form,
+  .danger-zone {
+    max-width: 720px;
   }
 
   .settings-form {
@@ -839,6 +860,10 @@
     border: 0;
   }
 
+  .group > :global(button) {
+    align-self: flex-start;
+  }
+
   .group > legend {
     margin-bottom: 2px;
     padding: 0;
@@ -848,11 +873,33 @@
   .row,
   .check-row,
   .model-fields {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
+    display: grid;
+    align-items: start;
     gap: 10px;
     min-width: 0;
+  }
+
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .check-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr) 76px;
+  }
+
+  .model-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
+  }
+
+  .row > button,
+  .check-row > button {
+    min-height: 38px;
+  }
+
+  .column-names {
+    margin-bottom: -6px;
+    color: var(--tenue);
+    font-size: 13px;
   }
 
   .model-row {
@@ -874,10 +921,6 @@
     padding: 0;
     margin-bottom: 4px;
     font-weight: 600;
-  }
-
-  .grow {
-    flex: 1 1 14rem;
   }
 
   .narrow {

@@ -1,35 +1,25 @@
 <script lang="ts">
-  import type { CallRecord, ChangedFile, Role, Run } from './api';
+  import type { CallRecord, Role, Run } from './api';
   import { cost, duration } from './format';
+  import FileList from './FileList.svelte';
   import ReproductionEvidence from './ReproductionEvidence.svelte';
 
   type Props = {
     run: Run;
     commandsText: string;
-    copyMessage?: string | null;
     copyError?: string | null;
-    onCopy: () => void;
   };
 
   let {
     run,
     commandsText,
-    copyMessage = null,
     copyError = null,
-    onCopy,
   }: Props = $props();
 
   const ROLE_LABELS: Record<Role, string> = {
     drafter: 'Redactar',
     reviewer: 'Revisar',
     implementer: 'Implementar',
-  };
-
-  const FILE_STATUS_LABELS: Record<ChangedFile['status'], string> = {
-    added: 'añadido',
-    modified: 'modificado',
-    deleted: 'eliminado',
-    renamed: 'renombrado',
   };
 
   const calls = $derived(run.calls ?? []);
@@ -71,15 +61,9 @@
   <section class="delivery-section" aria-labelledby="delivery-commands-title">
     <h3 id="delivery-commands-title">Órdenes para verla y compararla</h3>
     <pre class="commands">{commandsText}</pre>
-    <div class="copy-row">
-      <button type="button" onclick={() => onCopy()}>Copiar</button>
-      {#if copyMessage}
-        <span class="copy-message" role="status">{copyMessage}</span>
-      {/if}
-      {#if copyError}
-        <span class="copy-error" role="alert">{copyError}</span>
-      {/if}
-    </div>
+    {#if copyError}
+      <p class="copy-error" role="alert">{copyError}</p>
+    {/if}
   </section>
 
   {#if reproduction}
@@ -96,21 +80,7 @@
     {#if files.length === 0}
       <p class="muted">Sin archivos cambiados.</p>
     {:else}
-      <ul class="delivery-files">
-        {#each files as file, index (index)}
-          <li>
-            {#if file.status === 'renamed' && file.oldPath}
-              <code>{file.path}</code> (renombrado desde {file.oldPath})
-            {:else}
-              <code>{file.path}</code>
-            {/if}
-            ({FILE_STATUS_LABELS[file.status] ?? file.status})
-            {#if file.binary}
-              <span class="binary-note">binario: el contenido no se puede mostrar</span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
+      <FileList {files} />
     {/if}
   </section>
 
@@ -209,36 +179,9 @@
     user-select: text;
   }
 
-  .copy-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .copy-message {
-    color: var(--tenue);
-  }
-
   .copy-error {
     color: var(--ojo);
     overflow-wrap: anywhere;
-  }
-
-  .delivery-files {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin: 0;
-    padding-left: 1.25em;
-  }
-
-  .delivery-files li {
-    overflow-wrap: anywhere;
-  }
-
-  .binary-note {
-    color: var(--ojo);
   }
 
   .table-wrap {

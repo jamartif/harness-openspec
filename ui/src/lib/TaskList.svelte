@@ -6,9 +6,11 @@
     tasks: Task[];
     phase?: Phase | null;
     resumePhase?: Phase | null;
+    /** Solo título y estado. */
+    compact?: boolean;
   };
 
-  let { tasks, phase = null, resumePhase = null }: Props = $props();
+  let { tasks, phase = null, resumePhase = null, compact = false }: Props = $props();
 
   const activeIndex = $derived.by(() => {
     const effective =
@@ -38,15 +40,15 @@
             {status}
           </span>
         </div>
-        {#if (task.files ?? []).length > 0}
+        {#if !compact && (task.files ?? []).length > 0}
           <p class="task-files">
             <span class="label">Archivos:</span>
             {#each task.files as file, fileIndex (fileIndex)}
-              {#if fileIndex > 0}, {/if}<code>{file}</code>
+              {#if fileIndex > 0}{', '}{/if}<code>{file}</code>
             {/each}
           </p>
         {/if}
-        {#if (task.instructions ?? '').trim() !== ''}
+        {#if !compact && (task.instructions ?? '').trim() !== ''}
           <div class="task-instructions">
             <Markdown source={task.instructions} headingOffset={3} />
           </div>

@@ -45,10 +45,14 @@
 </script>
 
 <section class="work-summary" aria-label="Resumen">
-  <p class="request">{run.request}</p>
+  <div>
+    <h2>Lo que pediste</h2>
+    <p class="request">{run.request}</p>
+  </div>
 
   {#if tasks.length > 0}
     <TaskList
+      compact
       tasks={tasks}
       phase={run.phase}
       resumePhase={run.help?.resumePhase ?? null}
@@ -71,6 +75,13 @@
     flex-direction: column;
     gap: 14px;
     min-width: 0;
+  }
+
+  h2 {
+    margin: 0 0 4px;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.4;
   }
 
   .request {

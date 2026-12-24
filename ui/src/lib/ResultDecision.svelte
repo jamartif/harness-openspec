@@ -237,8 +237,10 @@
 {/snippet}
 
 <DecisionBar
-  title="¿Lo entregamos?"
-  note={`Se crea la rama harness/${view.run.id} en tu repositorio. Sin push ni merge.`}
+  title={formOpen ? 'Pedir cambios' : '¿Lo entregamos?'}
+  note={formOpen
+    ? undefined
+    : `Se crea la rama harness/${view.run.id} en tu repositorio. Sin push ni merge.`}
   tone="turn"
   {noticeCount}
   {notices}

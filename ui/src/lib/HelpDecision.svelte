@@ -321,7 +321,7 @@
 {/snippet}
 
 <DecisionBar
-  title="Necesita tu ayuda"
+  title={formOpen === 'revise' ? 'Corregir la propuesta' : 'Necesita tu ayuda'}
   note={modelsDirty ? 'Se usarán los modelos que has cambiado.' : undefined}
   tone="turn"
   {noticeCount}

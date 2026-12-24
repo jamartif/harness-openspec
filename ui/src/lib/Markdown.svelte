@@ -182,9 +182,9 @@
   }
 
   .md-code-inline {
-    padding: 1px 4px;
+    padding: 1px 3px;
     border-radius: 4px;
-    background: var(--cod);
+    background: color-mix(in srgb, var(--tinta) 7%, transparent);
     font: 12.5px/1.5 ui-monospace, Menlo, monospace;
     overflow-wrap: anywhere;
   }
