@@ -1,0 +1,550 @@
+//! Comandos de Tauri: capa fina sobre `RunManager` y el selector de carpetas nativo.
+
+use harness_core::{ApprovalView, Models};
+use tauri::State;
+
+use crate::error::AppError;
+use crate::projects::{AddProjectResult, Project, ProjectBranches};
+use crate::runs::{DecisionInput, RunDetails, RunEvents, RunList, RunManager};
+
+// ---------------------------------------------------------------------------
+// Capa de comandos sin Tauri (para probar el recorrido completo sin ventana)
+// ---------------------------------------------------------------------------
+
+pub async fn list_projects(manager: &RunManager) -> Result<Vec<Project>, AppError> {
+    manager.list_projects().await
+}
+
+pub async fn add_project(manager: &RunManager, path: &str) -> Result<AddProjectResult, AppError> {
+    manager.add_project(path).await
+}
+
+pub async fn project_branches(manager: &RunManager, id: &str) -> Result<ProjectBranches, AppError> {
+    manager.project_branches(id).await
+}
+
+pub async fn update_project(manager: &RunManager, project: Project) -> Result<Project, AppError> {
+    manager.update_project(project).await
+}
+
+pub async fn remove_project(manager: &RunManager, id: &str) -> Result<(), AppError> {
+    manager.remove_project(id).await
+}
+
+pub async fn list_runs(manager: &RunManager, project_id: &str) -> Result<RunList, AppError> {
+    manager.list_runs(project_id).await
+}
+
+pub async fn get_run(manager: &RunManager, id: &str) -> Result<RunDetails, AppError> {
+    manager.get_run(id).await
+}
+
+pub async fn run_events(
+    manager: &RunManager,
+    id: &str,
+    after: usize,
+) -> Result<RunEvents, AppError> {
+    manager.run_events(id, after).await
+}
+
+pub async fn approval_view(manager: &RunManager, id: &str) -> Result<ApprovalView, AppError> {
+    manager.approval_view(id).await
+}
+
+pub async fn start_run(
+    manager: &RunManager,
+    project_id: &str,
+    request: &str,
+) -> Result<String, AppError> {
+    manager.start_run(project_id, request).await
+}
+
+pub async fn resume_run(manager: &RunManager, id: &str) -> Result<(), AppError> {
+    manager.resume_run(id).await
+}
+
+pub async fn pause_run(manager: &RunManager, id: &str) -> Result<(), AppError> {
+    manager.pause_run(id).await
+}
+
+pub async fn decide_run(
+    manager: &RunManager,
+    id: &str,
+    decision: DecisionInput,
+) -> Result<(), AppError> {
+    manager.decide_run(id, decision).await
+}
+
+pub async fn retry_run(
+    manager: &RunManager,
+    id: &str,
+    models: Option<Models>,
+) -> Result<(), AppError> {
+    manager.retry_run(id, models).await
+}
+
+pub async fn discard_run(manager: &RunManager, id: &str) -> Result<(), AppError> {
+    manager.discard_run(id).await
+}
+
+// ---------------------------------------------------------------------------
+// Comandos de Tauri
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename = "list_projects")]
+pub async fn tauri_list_projects(manager: State<'_, RunManager>) -> Result<Vec<Project>, AppError> {
+    list_projects(manager.inner()).await
+}
+
+#[tauri::command(rename = "pick_folder")]
+pub async fn tauri_pick_folder(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |path| {
+        let value = path
+            .and_then(|file| file.into_path().ok())
+            .map(|path| path.to_string_lossy().into_owned());
+        let _ = sender.send(value);
+    });
+    match receiver.await {
+        Ok(value) => Ok(value),
+        Err(_) => Err(AppError::other(
+            "No se pudo obtener la carpeta elegida en el selector.",
+        )),
+    }
+}
+
+#[tauri::command(rename = "add_project")]
+pub async fn tauri_add_project(
+    manager: State<'_, RunManager>,
+    path: String,
+) -> Result<AddProjectResult, AppError> {
+    add_project(manager.inner(), &path).await
+}
+
+#[tauri::command(rename = "project_branches")]
+pub async fn tauri_project_branches(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<ProjectBranches, AppError> {
+    project_branches(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "update_project")]
+pub async fn tauri_update_project(
+    manager: State<'_, RunManager>,
+    project: Project,
+) -> Result<Project, AppError> {
+    update_project(manager.inner(), project).await
+}
+
+#[tauri::command(rename = "remove_project")]
+pub async fn tauri_remove_project(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<(), AppError> {
+    remove_project(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "list_runs")]
+pub async fn tauri_list_runs(
+    manager: State<'_, RunManager>,
+    project_id: String,
+) -> Result<RunList, AppError> {
+    list_runs(manager.inner(), &project_id).await
+}
+
+#[tauri::command(rename = "get_run")]
+pub async fn tauri_get_run(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<RunDetails, AppError> {
+    get_run(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "run_events")]
+pub async fn tauri_run_events(
+    manager: State<'_, RunManager>,
+    id: String,
+    after: usize,
+) -> Result<RunEvents, AppError> {
+    run_events(manager.inner(), &id, after).await
+}
+
+#[tauri::command(rename = "approval_view")]
+pub async fn tauri_approval_view(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<ApprovalView, AppError> {
+    approval_view(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "start_run")]
+pub async fn tauri_start_run(
+    manager: State<'_, RunManager>,
+    project_id: String,
+    request: String,
+) -> Result<String, AppError> {
+    start_run(manager.inner(), &project_id, &request).await
+}
+
+#[tauri::command(rename = "resume_run")]
+pub async fn tauri_resume_run(manager: State<'_, RunManager>, id: String) -> Result<(), AppError> {
+    resume_run(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "pause_run")]
+pub async fn tauri_pause_run(manager: State<'_, RunManager>, id: String) -> Result<(), AppError> {
+    pause_run(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "decide_run")]
+pub async fn tauri_decide_run(
+    manager: State<'_, RunManager>,
+    id: String,
+    decision: DecisionInput,
+) -> Result<(), AppError> {
+    decide_run(manager.inner(), &id, decision).await
+}
+
+#[tauri::command(rename = "retry_run")]
+pub async fn tauri_retry_run(
+    manager: State<'_, RunManager>,
+    id: String,
+    models: Option<Models>,
+) -> Result<(), AppError> {
+    retry_run(manager.inner(), &id, models).await
+}
+
+#[tauri::command(rename = "discard_run")]
+pub async fn tauri_discard_run(manager: State<'_, RunManager>, id: String) -> Result<(), AppError> {
+    discard_run(manager.inner(), &id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use crate::commands;
+    use harness_agents::AgentError;
+    use harness_core::{CoreError, Decision, Models, Phase, Scope};
+    use serde_json::{json, Value};
+    use tokio::sync::Notify;
+
+    use crate::error::{AppError, ErrorCode};
+    use crate::runs::DecisionInput;
+    use crate::test_support::{FakeStep, TestEnv};
+
+    fn keys(value: &Value) -> BTreeSet<String> {
+        value.as_object().unwrap().keys().cloned().collect()
+    }
+
+    fn assert_keys(value: &Value, expected: &[&str]) {
+        let expected: BTreeSet<String> = expected.iter().map(|key| (*key).to_owned()).collect();
+        assert_eq!(keys(value), expected, "{}", value);
+    }
+
+    #[test]
+    fn argumentos_decision_y_models_como_en_api_ts() {
+        let approve: DecisionInput =
+            serde_json::from_value(json!({"kind": "approve", "tree": "abc"})).unwrap();
+        assert_eq!(
+            approve.into_core().unwrap(),
+            Decision::Approve {
+                tree: "abc".to_owned()
+            }
+        );
+
+        let code: DecisionInput = serde_json::from_value(json!({
+            "kind": "requestChanges",
+            "tree": "def",
+            "comment": "Ajusta el código",
+            "scope": "code"
+        }))
+        .unwrap();
+        assert_eq!(
+            code.into_core().unwrap(),
+            Decision::RequestChanges {
+                tree: "def".to_owned(),
+                comment: "Ajusta el código".to_owned(),
+                scope: Scope::Code,
+            }
+        );
+
+        let spec: DecisionInput = serde_json::from_value(json!({
+            "kind": "requestChanges",
+            "tree": "ghi",
+            "comment": "Cambia lo especificado",
+            "scope": "spec"
+        }))
+        .unwrap();
+        assert_eq!(
+            spec.into_core().unwrap(),
+            Decision::RequestChanges {
+                tree: "ghi".to_owned(),
+                comment: "Cambia lo especificado".to_owned(),
+                scope: Scope::Spec,
+            }
+        );
+
+        let blank: DecisionInput = serde_json::from_value(json!({
+            "kind": "requestChanges",
+            "tree": "ghi",
+            "comment": "   ",
+            "scope": "spec"
+        }))
+        .unwrap();
+        assert_eq!(blank.into_core().unwrap_err().code, ErrorCode::Invalid);
+
+        let null_models: Option<Models> = serde_json::from_value(Value::Null).unwrap();
+        assert_eq!(null_models, None);
+        let models_json = serde_json::to_value(Models::default()).unwrap();
+        let parsed: Option<Models> = serde_json::from_value(models_json).unwrap();
+        assert_eq!(parsed, Some(Models::default()));
+    }
+
+    #[test]
+    fn errores_tienen_codigo_mensaje_y_campos_opcionales() {
+        assert_eq!(AppError::from(CoreError::Busy).code, ErrorCode::Busy);
+        assert_eq!(
+            AppError::from(CoreError::StaleApproval).code,
+            ErrorCode::Stale
+        );
+        assert_eq!(
+            AppError::from(CoreError::WrongPhase).code,
+            ErrorCode::WrongPhase
+        );
+        assert_eq!(
+            AppError::from(CoreError::NotFound("20261224-101112-a1b2".to_owned())).code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            AppError::from(CoreError::OpenSpec("detalle".to_owned())).code,
+            ErrorCode::Other
+        );
+        let busy = serde_json::to_value(AppError::from(CoreError::Busy)).unwrap();
+        assert_keys(&busy, &["code", "message"]);
+        assert_eq!(busy["code"], "busy");
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert("name".to_owned(), "Falta.".to_owned());
+        let invalid = serde_json::to_value(AppError::invalid("Revisa.", fields)).unwrap();
+        assert_keys(&invalid, &["code", "fields", "message"]);
+        assert_eq!(invalid["code"], "invalid");
+        assert_eq!(invalid["fields"]["name"], "Falta.");
+    }
+
+    #[tokio::test]
+    async fn formas_json_exactas_de_todas_las_respuestas() {
+        let env = TestEnv::new();
+        let added = commands::add_project(&env.manager, env.repo.to_str().unwrap())
+            .await
+            .unwrap();
+        let added_json = serde_json::to_value(&added).unwrap();
+        assert_keys(&added_json, &["existing", "project"]);
+        assert_keys(&added_json["project"], &["config", "id", "models", "name"]);
+        assert_keys(
+            &added_json["project"]["config"],
+            &["baseBranch", "checkTimeoutSecs", "checks", "repo", "setup"],
+        );
+        assert_keys(
+            &added_json["project"]["models"],
+            &["drafter", "implementer", "reviewer"],
+        );
+        assert_keys(
+            &added_json["project"]["models"]["drafter"],
+            &["cli", "model"],
+        );
+        let project_id = added.project.id.clone();
+
+        let branches = commands::project_branches(&env.manager, &project_id)
+            .await
+            .unwrap();
+        let branches_json = serde_json::to_value(&branches).unwrap();
+        assert_keys(&branches_json, &["branches", "current"]);
+        assert_eq!(branches_json["branches"], json!(["main"]));
+        assert_eq!(branches_json["current"], "main");
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let id = commands::start_run(&env.manager, &project_id, "Petición")
+            .await
+            .unwrap();
+        started.notified().await;
+
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        let details_json = serde_json::to_value(&details).unwrap();
+        assert_keys(
+            &details_json,
+            &["lastError", "run", "working", "workingSince"],
+        );
+        assert_eq!(details_json["working"], true);
+        assert!(details_json["workingSince"].is_string());
+        assert_eq!(details_json["lastError"], Value::Null);
+        assert_keys(
+            &details_json["run"],
+            &[
+                "archived",
+                "baseCommit",
+                "baseline",
+                "calls",
+                "change",
+                "createdAt",
+                "diffFixed",
+                "diffReviews",
+                "head",
+                "help",
+                "id",
+                "models",
+                "phase",
+                "project",
+                "redrafted",
+                "request",
+                "result",
+                "specFeedback",
+                "specReviews",
+            ],
+        );
+
+        let list = commands::list_runs(&env.manager, &project_id)
+            .await
+            .unwrap();
+        let list_json = serde_json::to_value(&list).unwrap();
+        assert_keys(&list_json, &["items", "warnings"]);
+        assert_keys(
+            &list_json["items"][0],
+            &["createdAt", "id", "phase", "request", "title", "working"],
+        );
+        assert_eq!(list_json["items"][0]["title"], Value::Null);
+        assert_eq!(list_json["items"][0]["working"], true);
+        assert_eq!(list_json["warnings"], json!([]));
+
+        let events = commands::run_events(&env.manager, &id, 0).await.unwrap();
+        let events_json = serde_json::to_value(&events).unwrap();
+        assert_keys(&events_json, &["events", "total"]);
+        assert_keys(&events_json["events"][0], &["at", "kind", "message"]);
+
+        let events_beyond = commands::run_events(&env.manager, &id, 9999).await.unwrap();
+        let beyond_json = serde_json::to_value(&events_beyond).unwrap();
+        assert_eq!(beyond_json["events"], json!([]));
+        assert_eq!(beyond_json["total"], events_json["total"]);
+
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        let paused = commands::get_run(&env.manager, &id).await.unwrap();
+        let paused_json = serde_json::to_value(&paused).unwrap();
+        assert_eq!(paused_json["working"], false);
+        assert_eq!(paused_json["workingSince"], Value::Null);
+        assert_eq!(paused_json["lastError"], Value::Null);
+        commands::discard_run(&env.manager, &id).await.unwrap();
+
+        env.runner.reply_json(
+            "drafter",
+            crate::test_support::draft_json(
+                "mejora",
+                "Mejora",
+                vec![crate::test_support::task_json(
+                    "Tarea",
+                    "Hazla.",
+                    &["src/app.js"],
+                )],
+            ),
+        );
+        env.push_happy_reviews();
+        let id2 = commands::start_run(&env.manager, &project_id, "Otra")
+            .await
+            .unwrap();
+        env.manager.wait_idle_for_test(&id2).await;
+        let view = commands::approval_view(&env.manager, &id2).await.unwrap();
+        let view_json = serde_json::to_value(&view).unwrap();
+        assert_keys(&view_json, &["documents", "patch", "run", "tree"]);
+        assert_eq!(view_json["patch"], Value::Null);
+        assert_keys(&view_json["documents"][0], &["content", "path"]);
+
+        let result_summary = json!({
+            "files": [crate::test_support::changed_file("src/app.js")],
+            "modifiedTests": [],
+            "extendedTests": ["tests/app.test.js"],
+            "checks": []
+        });
+        assert_keys(
+            &result_summary,
+            &["checks", "extendedTests", "files", "modifiedTests"],
+        );
+        assert_keys(
+            &result_summary["files"][0],
+            &["binary", "oldPath", "onlyAdditions", "path", "status"],
+        );
+        let summary: harness_core::ResultSummary = serde_json::from_value(result_summary).unwrap();
+        assert_eq!(summary.extended_tests, vec!["tests/app.test.js"]);
+
+        let pick_none: Option<String> = None;
+        assert_eq!(serde_json::to_value(pick_none).unwrap(), Value::Null);
+        let pick_some = Some("/tmp/proyecto".to_owned());
+        assert_eq!(serde_json::to_value(pick_some).unwrap(), "/tmp/proyecto");
+
+        let list2 = commands::list_runs(&env.manager, &project_id)
+            .await
+            .unwrap();
+        let list2_json = serde_json::to_value(&list2).unwrap();
+        assert_eq!(list2_json["items"][0]["title"], "Mejora");
+
+        commands::discard_run(&env.manager, &id2).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recorrido_con_agentes_reales_falsos_y_error_de_agente() {
+        let env = TestEnv::new();
+        let added = commands::add_project(&env.manager, env.repo.to_str().unwrap())
+            .await
+            .unwrap();
+        env.runner.reply_error(
+            "drafter",
+            AgentError::ModelUnavailable("sin cupo".to_owned()),
+        );
+        env.runner.reply_error(
+            "drafter",
+            AgentError::ModelUnavailable("sin cupo".to_owned()),
+        );
+        let id = commands::start_run(&env.manager, &added.project.id, "Petición")
+            .await
+            .unwrap();
+        env.manager.wait_idle_for_test(&id).await;
+        let run = env.manager.store().load(&id).unwrap();
+        assert_eq!(run.phase, Phase::NeedsHelp);
+        assert_eq!(run.help.as_ref().unwrap().resume_phase, Phase::Drafting);
+        let err = commands::retry_run(
+            &env.manager,
+            &id,
+            Some(Models {
+                drafter: harness_agents::ModelChoice {
+                    cli: harness_agents::ExecCli::Claude,
+                    model: "   ".to_owned(),
+                },
+                ..Models::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert!(err.fields.unwrap().contains_key("models.drafter"));
+
+        let err = commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::RequestChanges {
+                tree: "x".to_owned(),
+                comment: " ".to_owned(),
+                scope: crate::runs::ScopeInput::Code,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+    }
+}

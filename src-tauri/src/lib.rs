@@ -1,0 +1,9 @@
+//! Núcleo de la aplicación: proyectos, ejecuciones y comandos.
+
+pub mod commands;
+pub mod error;
+pub mod projects;
+pub mod runs;
+
+#[cfg(test)]
+mod test_support;
