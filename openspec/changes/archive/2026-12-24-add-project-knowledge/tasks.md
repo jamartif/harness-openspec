@@ -8,4 +8,4 @@ Dependencias: 1.1 primero; 1.2 y 1.3 pueden ir a la vez después; 2.1, al final.
 
 ## 2. Cierre
 
-- [ ] 2.1 (Orquestador) Evaluación con los documentos de Ariadna; en la ventana, una ejecución con documentos y otra con una contradicción; actualizar `README.md` y `docs/PLAN.md`
+- [x] 2.1 (Orquestador) Evaluación con los documentos de Ariadna; en la ventana, una ejecución con documentos y otra con una contradicción; actualizar `README.md` y `docs/PLAN.md`
