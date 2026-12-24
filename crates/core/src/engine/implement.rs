@@ -1,24 +1,36 @@
 //! Fase de implementación: una tarea por vez, con un reintento correctivo.
 
+use std::fs;
 use std::path::Path;
 
 use harness_agents::{Access, AgentError};
-use harness_workspace::Workspace;
+use harness_workspace::{ChangeStatus, Workspace};
 use tokio_util::sync::CancellationToken;
 
 use crate::checks::{failure_text, regressions, run_checks, tail_chars, OUTPUT_TAIL_CHARS};
-use crate::findings::{extended_tests, modified_tests};
-use crate::model::{CheckResult, CoreError, EventKind, Phase, ResultSummary, Run};
+use crate::findings::{extended_tests, is_test_path, modified_tests};
+use crate::model::{
+    CheckResult, CoreError, EventKind, Finding, Phase, Reproduction, ResultSummary, Run, Task,
+};
 use crate::openspec::OpenSpec;
-use crate::prompts::implement;
+use crate::prompts::{
+    implement, reproduce, reproduction_note, review_reproduction as review_reproduction_prompt,
+};
 
 use super::calls::{agent_help, CallReply};
+use super::review_common::{
+    collect_change_files, collect_reproduction_code_files, prepare_folder, run_reviewer,
+    write_review_file,
+};
+use super::review_diff::strip_env_sections;
 use super::{reset_worktree, ws_help, Engine, PhaseError, PhaseResult};
 
 pub(super) async fn build_result(
     ws: &Workspace,
     base: &str,
+    head: &str,
     checks: Vec<CheckResult>,
+    reproduction: Option<&Reproduction>,
 ) -> PhaseResult<ResultSummary> {
     let diff = ws
         .diff(base)
@@ -26,10 +38,28 @@ pub(super) async fn build_result(
         .map_err(|err| ws_help("No se pudo leer el resultado desde git", err))?;
     let tests = modified_tests(&diff.files);
     let extended = extended_tests(&diff.files);
+    let mut reproduction_changed = false;
+    if let Some(reproduction) = reproduction {
+        for path in &reproduction.test_files {
+            let before = ws
+                .blob_at(&reproduction.commit, path)
+                .await
+                .map_err(|err| ws_help("No se pudo comparar el test de la reproducción", err))?;
+            let after = ws
+                .blob_at(head, path)
+                .await
+                .map_err(|err| ws_help("No se pudo comparar el test de la reproducción", err))?;
+            if before != after {
+                reproduction_changed = true;
+                break;
+            }
+        }
+    }
     Ok(ResultSummary {
         files: diff.files,
         modified_tests: tests,
         extended_tests: extended,
+        reproduction_changed,
         checks,
     })
 }
@@ -38,6 +68,7 @@ enum AttemptOutcome {
     Success {
         commit: String,
         checks: Vec<CheckResult>,
+        reproduction: Option<Reproduction>,
     },
     Failed(String),
 }
@@ -55,6 +86,130 @@ fn task_failure(run: &Run, task_index: usize) -> PhaseResult<()> {
         ));
     }
     Ok(())
+}
+
+fn blocking_findings_text(findings: &[Finding]) -> String {
+    let mut text = String::new();
+    for finding in findings {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&format!(
+            "Cita: «{}»\nProblema: {}\nSugerencia: {}",
+            finding.quote, finding.problem, finding.suggestion
+        ));
+    }
+    text
+}
+
+async fn review_reproduction(
+    engine: &Engine,
+    run: &mut Run,
+    ws: &Workspace,
+    task: &Task,
+    results: &[CheckResult],
+    cancel: &CancellationToken,
+) -> PhaseResult<Option<String>> {
+    let Some(base) = run.base_commit.clone() else {
+        return Err(PhaseError::help(
+            "Falta el commit de partida",
+            "la ejecución no tiene base_commit guardado",
+        ));
+    };
+    let Some(change_id) = run.change.as_ref().map(|change| change.id.clone()) else {
+        return Err(PhaseError::help(
+            "Falta el cambio redactado",
+            "la ejecución no tiene propuesta que revisar",
+        ));
+    };
+
+    let change_entries = collect_change_files(engine, &run.id, ws, &base, &change_id).await?;
+    let staged = ws
+        .staged_diff()
+        .await
+        .map_err(|err| ws_help("No se pudo leer el test desde git", err))?;
+    let patch = strip_env_sections(&staged.patch);
+    let indicated: Vec<&CheckResult> = results
+        .iter()
+        .filter(|result| task.reproduces.contains(&result.name))
+        .collect();
+    let salida = indicated
+        .iter()
+        .map(|result| format!("{}:\n{}", result.name, result.output_tail))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let staged_candidates: Vec<String> = staged
+        .files
+        .iter()
+        .filter(|file| file.status != ChangeStatus::Deleted)
+        .map(|file| file.path.clone())
+        .collect();
+    let head_candidates: Vec<String> = run
+        .change
+        .as_ref()
+        .and_then(|change| change.tasks.get(1))
+        .map(|task| task.files.clone())
+        .unwrap_or_default();
+    let code_entries =
+        collect_reproduction_code_files(engine, &run.id, ws, &staged_candidates, &head_candidates)
+            .await?;
+
+    let reviews_root = engine
+        .store
+        .reviews_dir(&run.id)
+        .map_err(PhaseError::Store)?;
+    let existing = fs::read_dir(&reviews_root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    entry.path().is_dir()
+                        && entry
+                            .file_name()
+                            .to_string_lossy()
+                            .ends_with("-reproduccion")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let folder = reviews_root.join(format!("{}-reproduccion", existing + 1));
+    prepare_folder(&folder)?;
+    for (rel, bytes) in &change_entries {
+        write_review_file(&folder, rel, bytes)?;
+    }
+    write_review_file(&folder, Path::new("reproduccion.diff"), patch.as_bytes())?;
+    write_review_file(&folder, Path::new("salida.txt"), salida.as_bytes())?;
+    for (rel, bytes) in &code_entries {
+        write_review_file(&folder, &Path::new("codigo").join(rel), bytes)?;
+    }
+
+    let prompt = review_reproduction_prompt().map_err(|err| {
+        PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
+    })?;
+    let reviewer = run_reviewer(
+        engine,
+        &run.id,
+        "Revisor de reproducción",
+        &folder,
+        &prompt,
+        run.models.reviewer.clone(),
+        cancel,
+    )
+    .await;
+    run.calls.extend(reviewer.records);
+    let output = reviewer.outcome?;
+
+    let blocking: Vec<Finding> = output
+        .findings
+        .iter()
+        .filter(|finding| finding.blocking)
+        .cloned()
+        .collect();
+    if blocking.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(blocking_findings_text(&blocking)))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -80,14 +235,21 @@ async fn attempt_task(
     } else {
         None
     };
-    let prompt = implement(
-        change,
-        task_index + 1,
-        change.tasks.len(),
-        &task,
-        &run.project.checks,
-        failure,
-    )
+    let is_reproduction = !task.reproduces.is_empty();
+    let prompt = if is_reproduction {
+        reproduce(change, &task, &run.project.checks, failure)
+    } else {
+        let note = reproduction_note(run, &task);
+        implement(
+            change,
+            task_index + 1,
+            change.tasks.len(),
+            &task,
+            &run.project.checks,
+            failure,
+            &note,
+        )
+    }
     .map_err(|err| {
         PhaseError::help(
             "No se pudo preparar el prompt del implementador",
@@ -168,6 +330,49 @@ async fn attempt_task(
         .await
         .map_err(|err| ws_help("No se pudo preparar la copia para las comprobaciones", err))?;
 
+    if !is_reproduction && !task.may_edit_reproduction {
+        if let Some(test_files) = run
+            .reproduction
+            .as_ref()
+            .map(|reproduction| reproduction.test_files.clone())
+        {
+            if !test_files.is_empty() {
+                let staged = ws
+                    .staged_diff()
+                    .await
+                    .map_err(|err| ws_help("No se pudo comprobar el test protegido", err))?;
+                let mut touched = Vec::new();
+                for file in &staged.files {
+                    let old_matches = file
+                        .old_path
+                        .as_deref()
+                        .is_some_and(|old| test_files.iter().any(|path| path == old));
+                    let matches = test_files.contains(&file.path) || old_matches;
+                    if !matches {
+                        continue;
+                    }
+                    if !touched.contains(&file.path) {
+                        touched.push(file.path.clone());
+                    }
+                    if let Some(old_path) = &file.old_path {
+                        if !touched.contains(old_path) {
+                            touched.push(old_path.clone());
+                        }
+                    }
+                }
+                if !touched.is_empty() {
+                    ws.restore_paths(&touched).await.map_err(|err| {
+                        ws_help("No se pudo restaurar el test de la reproducción", err)
+                    })?;
+                    return Ok(AttemptOutcome::Failed(format!(
+                        "El arreglo no puede cambiar el test que reproduce el bug: {}. Ya se ha restaurado.",
+                        touched.join(", ")
+                    )));
+                }
+            }
+        }
+    }
+
     let timeout = std::time::Duration::from_secs(run.project.check_timeout_secs);
     let search_path = engine.search_path()?;
     let results = match run_checks(
@@ -201,9 +406,54 @@ async fn attempt_task(
         return Err(PhaseError::Cancelled);
     }
 
-    let failed = regressions(&results);
-    if !failed.is_empty() {
-        return Ok(AttemptOutcome::Failed(failure_text(&failed)));
+    if is_reproduction {
+        let unexpected: Vec<&CheckResult> = results
+            .iter()
+            .filter(|result| {
+                !result.passed && !result.failed_before && !task.reproduces.contains(&result.name)
+            })
+            .collect();
+        if !unexpected.is_empty() {
+            return Ok(AttemptOutcome::Failed(failure_text(&unexpected)));
+        }
+        if let Some(passed) = results
+            .iter()
+            .find(|result| task.reproduces.contains(&result.name) && result.passed)
+        {
+            return Ok(AttemptOutcome::Failed(format!(
+                "El test nuevo pasa con el código actual en «{}»: no reproduce el bug.",
+                passed.name
+            )));
+        }
+        let timed_out: Vec<&CheckResult> = results
+            .iter()
+            .filter(|result| task.reproduces.contains(&result.name) && result.timed_out)
+            .collect();
+        if !timed_out.is_empty() {
+            return Ok(AttemptOutcome::Failed(failure_text(&timed_out)));
+        }
+        let missing: Vec<&str> = task
+            .reproduces
+            .iter()
+            .filter(|name| !results.iter().any(|result| &&result.name == name))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Ok(AttemptOutcome::Failed(format!(
+                "No se ejecutó la comprobación indicada: {}.",
+                missing.join(", ")
+            )));
+        }
+        if let Some(rejected) =
+            review_reproduction(engine, run, ws, &task, &results, cancel).await?
+        {
+            return Ok(AttemptOutcome::Failed(rejected));
+        }
+    } else {
+        let failed = regressions(&results);
+        if !failed.is_empty() {
+            return Ok(AttemptOutcome::Failed(failure_text(&failed)));
+        }
     }
 
     if cancel.is_cancelled() {
@@ -228,9 +478,47 @@ async fn attempt_task(
     if cancel.is_cancelled() {
         return Err(PhaseError::Cancelled);
     }
+
+    let reproduction = if is_reproduction {
+        let diff = ws
+            .commit_diff(&commit)
+            .await
+            .map_err(|err| ws_help("No se pudo leer el commit de la reproducción", err))?;
+        let mut files = Vec::new();
+        let mut test_files = Vec::new();
+        for file in &diff.files {
+            // `openspec/` lo escribe el motor (casilla de la tarea): no forma parte del test.
+            if file.status == ChangeStatus::Deleted || file.path.starts_with("openspec/") {
+                continue;
+            }
+            if !files.contains(&file.path) {
+                files.push(file.path.clone());
+            }
+            if (is_test_path(&file.path) || file.status == ChangeStatus::Added)
+                && !test_files.contains(&file.path)
+            {
+                test_files.push(file.path.clone());
+            }
+        }
+        let checks: Vec<CheckResult> = results
+            .iter()
+            .filter(|result| task.reproduces.contains(&result.name))
+            .cloned()
+            .collect();
+        Some(Reproduction {
+            checks,
+            commit: commit.clone(),
+            test_files,
+            files,
+        })
+    } else {
+        None
+    };
+
     Ok(AttemptOutcome::Success {
         commit,
         checks: results,
+        reproduction,
     })
 }
 
@@ -280,14 +568,19 @@ pub(super) async fn implementing(
 
     let outcome = attempt_task(engine, run, &ws, task_index, attempt, cancel, procs).await?;
     match outcome {
-        AttemptOutcome::Success { commit, checks } => {
+        AttemptOutcome::Success {
+            commit,
+            checks,
+            reproduction,
+        } => {
             let Some(base) = run.base_commit.clone() else {
                 return Err(PhaseError::help(
                     "Falta el commit de partida",
                     "la ejecución no tiene base_commit guardado",
                 ));
             };
-            let result = build_result(&ws, &base, checks).await?;
+            let result =
+                build_result(&ws, &base, &commit, checks, run.reproduction.as_ref()).await?;
             {
                 let Some(change) = run.change.as_mut() else {
                     return Err(PhaseError::help(
@@ -306,6 +599,9 @@ pub(super) async fn implementing(
             }
             run.head = Some(commit);
             run.result = Some(result);
+            if let Some(reproduction) = reproduction {
+                run.reproduction = Some(reproduction);
+            }
             let total = run
                 .change
                 .as_ref()

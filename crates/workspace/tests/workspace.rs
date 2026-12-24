@@ -2084,3 +2084,334 @@ async fn create_cancelado_child() {
         .unwrap();
     assert!(!alive.success(), "el proceso del clon {pid} sigue vivo");
 }
+
+#[tokio::test]
+async fn staged_diff_indice_sin_cambios_y_cambios_con_rutas_especiales() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "a.txt", "uno\n");
+    write_file(&repo, "borrar.txt", "borrar\n");
+    write_file(&repo, "raro [x]*.txt", "glob\n");
+    fs::write(repo.join("bin.dat"), b"antes\x00\x01\x02").unwrap();
+    write_file(&repo, "dir/archivo.txt", "dir\n");
+    commit_all(&repo, "inicial");
+    let initial = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let empty = ws.staged_diff().await.unwrap();
+    assert_eq!(empty.commit, initial);
+    assert!(empty.patch.is_empty());
+    assert!(empty.files.is_empty());
+
+    let work = ws.work();
+    write_file(&work, "a.txt", "dos\n");
+    fs::remove_file(work.join("borrar.txt")).unwrap();
+    fs::rename(work.join("raro [x]*.txt"), work.join("renombrado [y]*.txt")).unwrap();
+    write_file(&work, "nuevo [z].txt", "nuevo\n");
+    fs::write(work.join("bin.dat"), b"despues\x00\x09").unwrap();
+    ws.stage_all().await.unwrap();
+
+    let staged = ws.staged_diff().await.unwrap();
+    assert_eq!(staged.commit, initial);
+    let map: BTreeMap<String, ChangeStatus> = staged
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.status))
+        .collect();
+    assert_eq!(map.get("a.txt"), Some(&ChangeStatus::Modified));
+    assert_eq!(map.get("borrar.txt"), Some(&ChangeStatus::Deleted));
+    assert_eq!(map.get("renombrado [y]*.txt"), Some(&ChangeStatus::Renamed));
+    assert_eq!(map.get("nuevo [z].txt"), Some(&ChangeStatus::Added));
+    assert_eq!(map.get("bin.dat"), Some(&ChangeStatus::Modified));
+    assert_eq!(map.len(), 5);
+    assert!(staged.patch.contains("+dos"), "{}", staged.patch);
+    assert!(staged.patch.contains("+nuevo"));
+    let bin = staged
+        .files
+        .iter()
+        .find(|file| file.path == "bin.dat")
+        .unwrap();
+    assert!(bin.binary);
+    let renamed = staged
+        .files
+        .iter()
+        .find(|file| file.path == "renombrado [y]*.txt")
+        .unwrap();
+    assert_eq!(renamed.old_path.as_deref(), Some("raro [x]*.txt"));
+
+    assert_eq!(
+        ws.read_staged("a.txt").await.unwrap(),
+        Some(b"dos\n".to_vec())
+    );
+    assert_eq!(ws.read_staged("borrar.txt").await.unwrap(), None);
+    assert_eq!(
+        ws.read_staged("nuevo [z].txt").await.unwrap(),
+        Some(b"nuevo\n".to_vec())
+    );
+    assert_eq!(
+        ws.read_staged("renombrado [y]*.txt").await.unwrap(),
+        Some(b"glob\n".to_vec())
+    );
+    assert_eq!(
+        ws.read_staged("bin.dat").await.unwrap(),
+        Some(b"despues\x00\x09".to_vec())
+    );
+    assert_eq!(ws.read_staged("noexiste.txt").await.unwrap(), None);
+    assert_eq!(
+        ws.read_staged("a.txt").await.unwrap(),
+        Some(b"dos\n".to_vec()),
+        "el índice conserva el contenido preparado"
+    );
+
+    // Restaurar a HEAD (inicial): texto, binario, borrado, renombrado y nuevo.
+    assert!(!ws.staged_diff().await.unwrap().files.is_empty());
+
+    ws.restore_paths(&[
+        "a.txt".to_owned(),
+        "bin.dat".to_owned(),
+        "borrar.txt".to_owned(),
+        "nuevo [z].txt".to_owned(),
+        "renombrado [y]*.txt".to_owned(),
+        "raro [x]*.txt".to_owned(),
+    ])
+    .await
+    .unwrap();
+
+    assert!(ws.staged_diff().await.unwrap().files.is_empty());
+    assert_eq!(fs::read_to_string(work.join("a.txt")).unwrap(), "uno\n");
+    assert_eq!(
+        fs::read(work.join("bin.dat")).unwrap(),
+        b"antes\x00\x01\x02"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("borrar.txt")).unwrap(),
+        "borrar\n"
+    );
+    assert!(!work.join("nuevo [z].txt").exists());
+    assert!(!work.join("renombrado [y]*.txt").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("raro [x]*.txt")).unwrap(),
+        "glob\n"
+    );
+
+    // Rehacer los cambios y guardarlos para probar commit_diff y blob_at.
+    write_file(&work, "a.txt", "dos\n");
+    fs::remove_file(work.join("borrar.txt")).unwrap();
+    fs::rename(work.join("raro [x]*.txt"), work.join("renombrado [y]*.txt")).unwrap();
+    write_file(&work, "nuevo [z].txt", "nuevo\n");
+    fs::write(work.join("bin.dat"), b"despues\x00\x09").unwrap();
+    let committed = ws.commit("cambio").await.unwrap();
+    assert_eq!(ws.staged_diff().await.unwrap().files.len(), 0);
+    let diff = ws.commit_diff(&committed).await.unwrap();
+    assert_eq!(diff.commit, committed);
+    let commit_map: BTreeMap<String, ChangeStatus> = diff
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.status))
+        .collect();
+    assert_eq!(commit_map.get("a.txt"), Some(&ChangeStatus::Modified));
+    assert_eq!(commit_map.get("borrar.txt"), Some(&ChangeStatus::Deleted));
+    assert_eq!(
+        commit_map.get("renombrado [y]*.txt"),
+        Some(&ChangeStatus::Renamed)
+    );
+    assert_eq!(commit_map.get("nuevo [z].txt"), Some(&ChangeStatus::Added));
+    assert_eq!(commit_map.get("bin.dat"), Some(&ChangeStatus::Modified));
+    assert!(
+        diff.patch.contains("Binary files") || diff.patch.contains("bin.dat"),
+        "{}",
+        diff.patch
+    );
+    let committed_bin = diff
+        .files
+        .iter()
+        .find(|file| file.path == "bin.dat")
+        .unwrap();
+    assert!(committed_bin.binary);
+
+    assert_ne!(
+        ws.blob_at(&initial, "a.txt").await.unwrap(),
+        ws.blob_at(&committed, "a.txt").await.unwrap()
+    );
+    assert_eq!(
+        ws.blob_at(&initial, "dir/archivo.txt").await.unwrap(),
+        ws.blob_at(&committed, "dir/archivo.txt").await.unwrap()
+    );
+    assert_eq!(ws.blob_at(&initial, "nuevo [z].txt").await.unwrap(), None);
+    assert!(ws.blob_at(&committed, "bin.dat").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn restore_paths_no_sigue_enlaces_ni_sale_de_la_copia() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "dir/archivo.txt", "original\n");
+    write_file(&repo, "suelto.txt", "suelto\n");
+    commit_all(&repo, "inicial");
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+    let outside = tmp.path().join("outside");
+    write_file(&outside, "archivo.txt", "afuera\n");
+    write_file(&outside, "otro.txt", "afuera-otro\n");
+
+    // El agente sustituye la carpeta por un enlace a fuera y borra el archivo.
+    fs::remove_dir_all(work.join("dir")).unwrap();
+    symlink(&outside, work.join("dir")).unwrap();
+    ws.stage_all().await.unwrap();
+    ws.restore_paths(&["dir/archivo.txt".to_owned()])
+        .await
+        .unwrap();
+    let meta = fs::symlink_metadata(work.join("dir")).unwrap();
+    assert!(meta.file_type().is_dir() && !meta.file_type().is_symlink());
+    assert_eq!(
+        fs::read_to_string(work.join("dir/archivo.txt")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("archivo.txt")).unwrap(),
+        "afuera\n"
+    );
+
+    // Ruta que intenta salir de la copia: error y nada tocado fuera.
+    let error = ws
+        .restore_paths(&["../outside/otro.txt".to_owned()])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WorkspaceError::Git(_)), "{error}");
+    assert_eq!(
+        fs::read_to_string(outside.join("otro.txt")).unwrap(),
+        "afuera-otro\n"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("archivo.txt")).unwrap(),
+        "afuera\n"
+    );
+    let error = ws
+        .restore_paths(&[outside.join("otro.txt").to_string_lossy().into_owned()])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WorkspaceError::Git(_)), "{error}");
+
+    // Restaurar una ruta que no existe en HEAD borra el archivo nuevo sin seguir enlaces.
+    write_file(&work, "suelto.txt", "modificado\n");
+    ws.stage_all().await.unwrap();
+    ws.restore_paths(&["suelto.txt".to_owned()]).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join("suelto.txt")).unwrap(),
+        "suelto\n"
+    );
+    let existing = work.join("enlace-nuevo");
+    symlink(outside.join("otro.txt"), &existing).unwrap();
+    // `enlace-nuevo` no está en HEAD: se elimina el enlace, no su destino.
+    ws.restore_paths(&["enlace-nuevo".to_owned()])
+        .await
+        .unwrap();
+    assert!(fs::symlink_metadata(&existing).is_err());
+    assert_eq!(
+        fs::read_to_string(outside.join("otro.txt")).unwrap(),
+        "afuera-otro\n"
+    );
+}
+
+#[tokio::test]
+async fn diff_ignora_gitattributes_que_ocultan_o_convierten() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(
+        &repo,
+        ".gitattributes",
+        "*.txt -diff\n*.latin text eol=crlf\n*.bin binary\n",
+    );
+    write_file(&repo, "a.txt", "uno\nlinea\n");
+    write_file(&repo, "b.latin", "uno\nlinea\n");
+    commit_all(&repo, "inicial");
+    let initial = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    write_file(&ws.work(), "a.txt", "dos\nlinea\n");
+    write_file(&ws.work(), "b.latin", "dos\nlinea\n");
+    ws.stage_all().await.unwrap();
+
+    let staged = ws.staged_diff().await.unwrap();
+    let names: Vec<&str> = staged.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(names.contains(&"a.txt"), "{names:?}");
+    assert!(names.contains(&"b.latin"), "{names:?}");
+    assert!(staged.patch.contains("+dos"), "{}", staged.patch);
+    assert!(staged.patch.contains("-uno"), "{}", staged.patch);
+    assert!(
+        !staged.patch.contains("Binary files"),
+        "el diff no debe ocultar el cambio: {}",
+        staged.patch
+    );
+
+    let committed = ws.commit("cambio").await.unwrap();
+    let diff = ws.commit_diff(&committed).await.unwrap();
+    assert!(diff.patch.contains("+dos"), "{}", diff.patch);
+    assert!(diff.patch.contains("-uno"), "{}", diff.patch);
+    assert!(diff
+        .files
+        .iter()
+        .any(|file| file.path == "a.txt" && file.status == ChangeStatus::Modified));
+    assert!(diff
+        .files
+        .iter()
+        .any(|file| file.path == "b.latin" && file.status == ChangeStatus::Modified));
+
+    let root = ws.commit_diff(&initial).await.unwrap();
+    assert!(root.files.iter().any(|f| f.path == ".gitattributes"));
+    assert!(root.patch.contains("+*.txt -diff"), "{}", root.patch);
+}
+
+#[tokio::test]
+async fn commit_diff_sin_padre_y_blob_at_modo() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "a.txt", "uno\n");
+    write_file(&repo, "script.sh", "#!/bin/sh\nexit 0\n");
+    fs::set_permissions(repo.join("script.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    commit_all(&repo, "inicial");
+    let root = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let diff = ws.commit_diff(&root).await.unwrap();
+    assert_eq!(diff.commit, root);
+    assert_eq!(diff.files.len(), 2);
+    assert!(diff
+        .files
+        .iter()
+        .all(|file| file.status == ChangeStatus::Added));
+    assert!(diff.patch.contains("+uno"));
+    assert!(diff.patch.contains("+#!/bin/sh"));
+    let before_mode = ws.blob_at(&root, "script.sh").await.unwrap().unwrap();
+    let before_missing = ws.blob_at(&root, "noexiste.txt").await.unwrap();
+    assert_eq!(before_missing, None);
+    assert!(before_mode.starts_with("100755 "), "{before_mode}");
+    assert!(before_mode.contains(' '));
+
+    fs::set_permissions(
+        ws.work().join("script.sh"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    write_file(&ws.work(), "a.txt", "dos\n");
+    let changed = ws.commit("cambio").await.unwrap();
+    let after_mode = ws.blob_at(&changed, "script.sh").await.unwrap().unwrap();
+    assert!(after_mode.starts_with("100644 "), "{after_mode}");
+    assert_ne!(before_mode, after_mode);
+    let a_before = ws.blob_at(&root, "a.txt").await.unwrap().unwrap();
+    let a_after = ws.blob_at(&changed, "a.txt").await.unwrap().unwrap();
+    assert_eq!(a_before.split(' ').next(), a_after.split(' ').next());
+    assert_ne!(a_before, a_after);
+
+    let parent_diff = ws.commit_diff(&changed).await.unwrap();
+    assert_eq!(parent_diff.files.len(), 2);
+    assert!(parent_diff
+        .files
+        .iter()
+        .all(|file| file.status == ChangeStatus::Modified));
+}

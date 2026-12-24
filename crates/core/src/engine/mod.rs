@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::model::{
     new_id, now_rfc3339, CoreError, EventKind, Feedback, Help, Models, Phase, ProjectConfig, Run,
-    Task,
+    RunKind, Task,
 };
 use crate::store::Store;
 
@@ -53,6 +53,7 @@ pub struct NewRun {
     pub request: String,
     pub project: ProjectConfig,
     pub models: Models,
+    pub kind: RunKind,
 }
 
 /// Decisión del usuario en una aprobación.
@@ -131,6 +132,7 @@ impl Engine {
             request: new.request,
             project: new.project,
             models: new.models,
+            kind: new.kind,
             phase: Phase::Preparing,
             base_commit: None,
             head: None,
@@ -142,6 +144,7 @@ impl Engine {
             spec_feedback: None,
             redrafted: false,
             diff_fixed: false,
+            reproduction: None,
             result: None,
             calls: Vec::new(),
             help: None,
@@ -330,6 +333,8 @@ impl Engine {
                         files,
                         commit: None,
                         last_failure: None,
+                        reproduces: Vec::new(),
+                        may_edit_reproduction: true,
                     });
                     run.diff_fixed = false;
                     run.phase = Phase::Implementing {
@@ -403,6 +408,42 @@ impl Engine {
         self.store.save(&run)?;
         self.store
             .append_event(id, EventKind::Info, "Reintento solicitado")?;
+        Ok(run)
+    }
+
+    /// Vuelve a redactar la propuesta tras un fallo de implementación.
+    pub async fn revise(&self, id: &str, comment: &str) -> Result<Run, CoreError> {
+        let _lock = self.store.lock(id)?;
+        let mut run = self.store.load(id)?;
+        if run.phase != Phase::NeedsHelp {
+            return Err(CoreError::WrongPhase);
+        }
+        let Some(help) = run.help.clone() else {
+            return Err(CoreError::WrongPhase);
+        };
+        if !matches!(help.resume_phase, Phase::Implementing { .. }) {
+            return Err(CoreError::WrongPhase);
+        }
+        let stopped = format!(
+            "La implementación se detuvo: {}\n{}",
+            help.reason, help.detail
+        );
+        let text = if comment.trim().is_empty() {
+            stopped
+        } else {
+            format!("{comment}\n\n{stopped}")
+        };
+        run.spec_feedback = Some(Feedback {
+            comment: text,
+            after_code: run.result.is_some(),
+        });
+        run.redrafted = false;
+        run.diff_fixed = false;
+        run.help = None;
+        run.phase = Phase::Drafting;
+        self.store.save(&run)?;
+        self.store
+            .append_event(id, EventKind::Info, "Corrección de la propuesta solicitada")?;
         Ok(run)
     }
 

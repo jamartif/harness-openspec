@@ -11,6 +11,15 @@ use thiserror::Error;
 /// Tiempo límite por omisión de cada comprobación o comando de preparación.
 pub const DEFAULT_CHECK_TIMEOUT_SECS: u64 = 1800;
 
+/// Tipo de petición.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RunKind {
+    #[default]
+    Change,
+    Bug,
+}
+
 /// Ejecución completa, tal como se guarda en `run.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +29,8 @@ pub struct Run {
     pub request: String,
     pub project: ProjectConfig,
     pub models: Models,
+    #[serde(default)]
+    pub kind: RunKind,
     pub phase: Phase,
     #[serde(default)]
     pub base_commit: Option<String>,
@@ -42,11 +53,39 @@ pub struct Run {
     #[serde(default)]
     pub diff_fixed: bool,
     #[serde(default)]
+    pub reproduction: Option<Reproduction>,
+    #[serde(default)]
     pub result: Option<ResultSummary>,
     #[serde(default)]
     pub calls: Vec<CallRecord>,
     #[serde(default)]
     pub help: Option<Help>,
+}
+
+/// Diagnóstico de un bug.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnosis {
+    #[serde(default)]
+    pub expected: String,
+    #[serde(default)]
+    pub observed: String,
+    #[serde(default)]
+    pub cause: String,
+}
+
+/// Evidencia de la reproducción de un bug.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reproduction {
+    #[serde(default)]
+    pub checks: Vec<CheckResult>,
+    #[serde(default)]
+    pub commit: String,
+    #[serde(default)]
+    pub test_files: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 /// Configuración del proyecto sobre el que se ejecuta el cambio.
@@ -141,6 +180,10 @@ pub struct Change {
     #[serde(default)]
     pub open_questions: Vec<String>,
     #[serde(default)]
+    pub diagnosis: Option<Diagnosis>,
+    #[serde(default)]
+    pub no_reproduction_reason: Option<String>,
+    #[serde(default)]
     pub tasks: Vec<Task>,
 }
 
@@ -156,6 +199,10 @@ pub struct Task {
     pub commit: Option<String>,
     #[serde(default)]
     pub last_failure: Option<String>,
+    #[serde(default)]
+    pub reproduces: Vec<String>,
+    #[serde(default)]
+    pub may_edit_reproduction: bool,
 }
 
 /// Resultado de una comprobación.
@@ -165,6 +212,8 @@ pub struct CheckResult {
     pub name: String,
     pub passed: bool,
     pub failed_before: bool,
+    #[serde(default)]
+    pub timed_out: bool,
     pub output_tail: String,
     pub duration_ms: u64,
 }
@@ -208,6 +257,8 @@ pub struct ResultSummary {
     pub modified_tests: Vec<String>,
     #[serde(default)]
     pub extended_tests: Vec<String>,
+    #[serde(default)]
+    pub reproduction_changed: bool,
     #[serde(default)]
     pub checks: Vec<CheckResult>,
 }
@@ -374,6 +425,7 @@ mod tests {
                 check_timeout_secs: 900,
             },
             models: Models::default(),
+            kind: RunKind::Bug,
             phase: Phase::Implementing {
                 task: 1,
                 attempt: 2,
@@ -385,6 +437,7 @@ mod tests {
                 name: "tests".to_owned(),
                 passed: true,
                 failed_before: false,
+                timed_out: false,
                 output_tail: "ok".to_owned(),
                 duration_ms: 120,
             }],
@@ -393,12 +446,20 @@ mod tests {
                 title: "Envío gratis".to_owned(),
                 skip_specs: false,
                 open_questions: vec!["¿Umbral?".to_owned()],
+                diagnosis: Some(Diagnosis {
+                    expected: "Envío gratis".to_owned(),
+                    observed: "Cobra envío".to_owned(),
+                    cause: "Falta la regla".to_owned(),
+                }),
+                no_reproduction_reason: None,
                 tasks: vec![Task {
                     title: "Implementar".to_owned(),
                     instructions: "Hazlo.".to_owned(),
                     files: vec!["src/carrito.js".to_owned()],
                     commit: Some("aaa111".to_owned()),
                     last_failure: Some("falló".to_owned()),
+                    reproduces: vec!["tests".to_owned()],
+                    may_edit_reproduction: true,
                 }],
             }),
             spec_reviews: vec![Review {
@@ -424,6 +485,22 @@ mod tests {
             }),
             redrafted: true,
             diff_fixed: false,
+            reproduction: Some(Reproduction {
+                checks: vec![CheckResult {
+                    name: "tests".to_owned(),
+                    passed: false,
+                    failed_before: false,
+                    timed_out: false,
+                    output_tail: "falla".to_owned(),
+                    duration_ms: 80,
+                }],
+                commit: "bbb222".to_owned(),
+                test_files: vec!["tests/carrito.test.js".to_owned()],
+                files: vec![
+                    "tests/carrito.test.js".to_owned(),
+                    "openspec/changes/envio-gratis/tasks.md".to_owned(),
+                ],
+            }),
             result: Some(ResultSummary {
                 files: vec![ChangedFile {
                     path: "src/carrito.js".to_owned(),
@@ -434,10 +511,12 @@ mod tests {
                 }],
                 modified_tests: vec!["test/carrito.test.js".to_owned()],
                 extended_tests: vec!["test/nuevo.test.js".to_owned()],
+                reproduction_changed: true,
                 checks: vec![CheckResult {
                     name: "tests".to_owned(),
                     passed: true,
                     failed_before: false,
+                    timed_out: false,
                     output_tail: "ok".to_owned(),
                     duration_ms: 100,
                 }],
@@ -479,26 +558,38 @@ mod tests {
             r#""models":{"drafter":{"cli":"claude","model":"claude-opus-5-6"},"#,
             r#""reviewer":{"cli":"claude","model":"claude-opus-5-6"},"#,
             r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"}},"#,
+            r#""kind":"bug","#,
             r#""phase":{"name":"implementing","task":1,"attempt":2},"#,
             r#""baseCommit":"abc123","head":"def456","archived":true,"#,
             r#""baseline":[{"name":"tests","passed":true,"failedBefore":false,"#,
-            r#""outputTail":"ok","durationMs":120}],"#,
+            r#""timedOut":false,"outputTail":"ok","durationMs":120}],"#,
             r#""change":{"id":"envio-gratis","title":"Envío gratis","skipSpecs":false,"#,
-            r#""openQuestions":["¿Umbral?"],"tasks":[{"title":"Implementar","#,
+            r#""openQuestions":["¿Umbral?"],"diagnosis":{"expected":"Envío gratis","#,
+            r#""observed":"Cobra envío","cause":"Falta la regla"},"#,
+            r#""noReproductionReason":null,"#,
+            r#""tasks":[{"title":"Implementar","#,
             r#""instructions":"Hazlo.","files":["src/carrito.js"],"commit":"aaa111","#,
-            r#""lastFailure":"falló"}]},"#,
+            r#""lastFailure":"falló","reproduces":["tests"],"#,
+            r#""mayEditReproduction":true}]},"#,
             r#""specReviews":[{"kind":"comprehension","round":1,"summary":"Se entiende","#,
             r#""findings":[{"blocking":true,"quote":"total negativo","problem":"Falla","#,
             r#""suggestion":"Corrígelo"}]}],"#,
             r#""diffReviews":[{"kind":"diff","round":2,"summary":"Bien","findings":[]}],"#,
             r#""specFeedback":{"comment":"Más simple","afterCode":true},"#,
             r#""redrafted":true,"diffFixed":false,"#,
+            r#""reproduction":{"checks":[{"name":"tests","passed":false,"#,
+            r#""failedBefore":false,"timedOut":false,"outputTail":"falla","#,
+            r#""durationMs":80}],"commit":"bbb222","#,
+            r#""testFiles":["tests/carrito.test.js"],"#,
+            r#""files":["tests/carrito.test.js","#,
+            r#""openspec/changes/envio-gratis/tasks.md"]},"#,
             r#""result":{"files":[{"path":"src/carrito.js","status":"modified","#,
             r#""oldPath":null,"onlyAdditions":false,"binary":false}],"#,
             r#""modifiedTests":["test/carrito.test.js"],"#,
             r#""extendedTests":["test/nuevo.test.js"],"#,
+            r#""reproductionChanged":true,"#,
             r#""checks":[{"name":"tests","passed":true,"failedBefore":false,"#,
-            r#""outputTail":"ok","durationMs":100}]},"#,
+            r#""timedOut":false,"outputTail":"ok","durationMs":100}]},"#,
             r#""calls":[{"role":"implementer","choice":{"cli":"opencode","#,
             r#""model":"opencode-go/deepseek-v4.1-flash"},"#,
             r#""usage":{"costUsd":0.01,"inputTokens":100,"outputTokens":20},"#,
@@ -538,6 +629,35 @@ mod tests {
             let parsed: Phase = serde_json::from_str(expected).unwrap();
             assert_eq!(parsed, phase);
         }
+    }
+
+    #[test]
+    fn run_kind_usa_minusculas_y_por_omision_es_change() {
+        assert_eq!(
+            serde_json::to_value(RunKind::Change).unwrap(),
+            json!("change")
+        );
+        assert_eq!(serde_json::to_value(RunKind::Bug).unwrap(), json!("bug"));
+        assert_eq!(RunKind::default(), RunKind::Change);
+    }
+
+    #[test]
+    fn resultado_antiguo_sin_reproduction_changed_se_lee() {
+        let result: ResultSummary = serde_json::from_value(json!({
+            "files": [],
+            "checks": []
+        }))
+        .unwrap();
+        assert!(!result.reproduction_changed);
+        let check: CheckResult = serde_json::from_value(json!({
+            "name": "tests",
+            "passed": true,
+            "failedBefore": false,
+            "outputTail": "ok",
+            "durationMs": 1
+        }))
+        .unwrap();
+        assert!(!check.timed_out);
     }
 
     #[test]
@@ -614,6 +734,8 @@ mod tests {
         assert_eq!(run.result, None);
         assert!(run.calls.is_empty());
         assert_eq!(run.help, None);
+        assert_eq!(run.kind, RunKind::Change);
+        assert_eq!(run.reproduction, None);
         assert_eq!(run.phase, Phase::AwaitingSpec);
 
         let change: Change = serde_json::from_value(json!({
@@ -623,6 +745,8 @@ mod tests {
         .unwrap();
         assert!(!change.skip_specs);
         assert!(change.open_questions.is_empty());
+        assert_eq!(change.diagnosis, None);
+        assert_eq!(change.no_reproduction_reason, None);
         assert!(change.tasks.is_empty());
 
         let task: Task = serde_json::from_value(json!({
@@ -633,6 +757,8 @@ mod tests {
         assert!(task.files.is_empty());
         assert_eq!(task.commit, None);
         assert_eq!(task.last_failure, None);
+        assert!(task.reproduces.is_empty());
+        assert!(!task.may_edit_reproduction);
 
         let review: Review = serde_json::from_value(json!({
             "kind": "design",

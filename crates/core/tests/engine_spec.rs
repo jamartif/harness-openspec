@@ -1913,6 +1913,7 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
             request: "Limita el descuento al importe del carrito".to_owned(),
             project,
             models: harness_core::Models::default(),
+            kind: harness_core::RunKind::Change,
         })
         .unwrap();
     let id = run.id.clone();
@@ -1954,6 +1955,9 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
             files: vec!["src/app.js".to_owned()],
         }],
         open_questions: Vec::new(),
+        diagnosis: None,
+        reproduction: None,
+        no_reproduction_reason: None,
     };
     runner.reply_json("drafter", serde_json::to_value(draft).unwrap());
     runner.reply_json(

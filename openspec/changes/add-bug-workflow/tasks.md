@@ -1,7 +1,7 @@
 ## 1. Motor (en serie)
 
-- [ ] 1.1 `crates/workspace`: las cinco funciones de la decisión 4, con tests (texto, binario, archivo borrado y renombrado, `.gitattributes` que oculta cambios o convierte finales de línea, commit sin padre, índice sin cambios)
-- [ ] 1.2 `crates/core`: modelo, borrador, plantillas, tarea de reproducción, `revise`, protección del test, revisión del diff y recorte de la salida (decisiones 2 a 6), y el programa de terminal; probar con agentes falsos cada escenario de `change-run`, la reanudación tras un corte en cada paso nuevo y la lectura de ejecuciones guardadas sin los campos nuevos
+- [x] 1.1 `crates/workspace`: las cinco funciones de la decisión 4, con tests (texto, binario, archivo borrado y renombrado, `.gitattributes` que oculta cambios o convierte finales de línea, commit sin padre, índice sin cambios)
+- [x] 1.2 `crates/core`: modelo, borrador, plantillas, tarea de reproducción, `revise`, protección del test, revisión del diff y recorte de la salida (decisiones 2 a 6), y el programa de terminal; probar con agentes falsos cada escenario de `change-run`, la reanudación tras un corte en cada paso nuevo y la lectura de ejecuciones guardadas sin los campos nuevos
 
 ## 2. Ventana
 

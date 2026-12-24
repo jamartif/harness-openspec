@@ -5,6 +5,7 @@ Comprueba:
 2. ¿Hay errores con entradas límite, valores vacíos, errores o concurrencia?
 3. ¿Cambia algo que la especificación no pide?
 4. ¿Los tests nuevos fallarían si el código estuviera mal? ¿Se ha debilitado o borrado algún test?
+5. Si hay reproduccion.diff: ¿sigue ese test comprobando lo mismo y ejecutándose (configuración de tests, scripts, exclusiones)? Si no, es bloqueante.
 
 En summary, di en 2 a 5 frases si se puede entregar.
 

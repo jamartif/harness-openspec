@@ -340,6 +340,7 @@ mod tests {
                 check_timeout_secs: 1800,
             },
             models: Models::default(),
+            kind: crate::model::RunKind::Change,
             phase: Phase::Preparing,
             base_commit: None,
             head: None,
@@ -351,6 +352,7 @@ mod tests {
             spec_feedback: None,
             redrafted: false,
             diff_fixed: false,
+            reproduction: None,
             result: None,
             calls: Vec::new(),
             help: None,
@@ -619,5 +621,52 @@ mod tests {
 
         let missing = "20261224-101112-ffff";
         assert!(matches!(store.lock(missing), Err(CoreError::NotFound(_))));
+    }
+
+    #[test]
+    fn run_json_antiguo_sin_campos_nuevos_se_lee() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let id = "20261224-101112-a1b2";
+        let run_dir = store.run_dir(id).unwrap();
+        create_dir_0700(&run_dir).unwrap();
+        let literal = r#"{
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición antigua",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "awaitingResult"},
+            "baseline": [{"name": "tests", "passed": true, "failedBefore": false, "outputTail": "ok", "durationMs": 3}],
+            "change": {
+                "id": "cambio",
+                "title": "Cambio",
+                "skipSpecs": true,
+                "tasks": [{"title": "Uno", "instructions": "Hazlo.", "files": ["src/app.js"], "commit": "abc"}]
+            },
+            "result": {
+                "files": [{"path": "src/app.js", "status": "modified"}],
+                "modifiedTests": [],
+                "extendedTests": [],
+                "checks": [{"name": "tests", "passed": true, "failedBefore": false, "outputTail": "ok", "durationMs": 5}]
+            }
+        }"#;
+        fs::write(run_dir.join("run.json"), literal).unwrap();
+        let run = store.load(id).unwrap();
+        assert_eq!(run.kind, crate::model::RunKind::Change);
+        assert!(run.reproduction.is_none());
+        assert!(!run.baseline[0].timed_out);
+        let change = run.change.unwrap();
+        assert!(change.diagnosis.is_none());
+        assert!(change.no_reproduction_reason.is_none());
+        assert!(change.tasks[0].reproduces.is_empty());
+        assert!(!change.tasks[0].may_edit_reproduction);
+        let result = run.result.unwrap();
+        assert!(!result.reproduction_changed);
+        assert!(!result.checks[0].timed_out);
     }
 }

@@ -52,16 +52,6 @@ pub async fn run_command(
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let mut combined = String::new();
-    if !stdout.is_empty() {
-        combined.push_str(&stdout);
-    }
-    if !stderr.is_empty() {
-        if !stdout.is_empty() && !stdout.ends_with('\n') {
-            combined.push('\n');
-        }
-        combined.push_str(&stderr);
-    }
 
     let timed_out = output.ending == Ending::TimedOut;
     let passed = output.ending == Ending::Exited(Some(0));
@@ -74,7 +64,7 @@ pub async fn run_command(
         String::new()
     };
     let tail_budget = OUTPUT_TAIL_CHARS.saturating_sub(note.chars().count());
-    let mut output_tail = tail_chars(&combined, tail_budget);
+    let mut output_tail = combine_output(&stdout, &stderr, tail_budget);
     if timed_out {
         if !output_tail.is_empty() && !output_tail.ends_with('\n') {
             output_tail.push('\n');
@@ -112,6 +102,7 @@ pub async fn run_checks(
             name: check.name.clone(),
             passed: outcome.passed,
             failed_before,
+            timed_out: outcome.timed_out,
             output_tail: outcome.output_tail,
             duration_ms: outcome.duration_ms,
         });
@@ -170,6 +161,59 @@ pub fn failure_text(results: &[&CheckResult]) -> String {
     text
 }
 
+/// Junta salida estándar y de error conservando el final de cada una.
+///
+/// Si no caben en `budget`, la salida de error se limita a sus últimos 1500
+/// caracteres y la estándar ocupa el resto; si una sobra, la otra aprovecha el
+/// espacio. El orden sigue siendo estándar y luego error.
+fn combine_output(stdout: &str, stderr: &str, budget: usize) -> String {
+    const STDERR_LIMIT: usize = 1500;
+    let separator = !stdout.is_empty() && !stderr.is_empty() && !stdout.ends_with('\n');
+    let sep = usize::from(separator);
+    let stdout_chars = stdout.chars().count();
+    let stderr_chars = stderr.chars().count();
+    if stdout_chars + sep + stderr_chars <= budget {
+        let mut combined = String::new();
+        if !stdout.is_empty() {
+            combined.push_str(stdout);
+        }
+        if !stderr.is_empty() {
+            if separator {
+                combined.push('\n');
+            }
+            combined.push_str(stderr);
+        }
+        return combined;
+    }
+
+    let stderr_cap = stderr_chars.min(STDERR_LIMIT).min(budget);
+    let remaining_for_stdout = budget.saturating_sub(stderr_cap).saturating_sub(sep);
+    let (stdout_take, stderr_take) = if stdout_chars <= remaining_for_stdout {
+        let stdout_take = stdout_chars;
+        let stderr_take = stderr_chars.min(budget.saturating_sub(stdout_take).saturating_sub(sep));
+        (stdout_take, stderr_take)
+    } else {
+        let stderr_take = stderr_cap;
+        let stdout_take = budget
+            .saturating_sub(stderr_take)
+            .saturating_sub(sep)
+            .min(stdout_chars);
+        (stdout_take, stderr_take)
+    };
+
+    let mut combined = String::new();
+    if stdout_take > 0 {
+        combined.push_str(&tail_chars(stdout, stdout_take));
+    }
+    if separator && stdout_take > 0 && stderr_take > 0 {
+        combined.push('\n');
+    }
+    if stderr_take > 0 {
+        combined.push_str(&tail_chars(stderr, stderr_take));
+    }
+    combined
+}
+
 fn format_duration(duration: Duration) -> String {
     if duration.subsec_millis() == 0 && duration.as_secs() > 0 {
         format!("{} segundos", duration.as_secs())
@@ -213,6 +257,7 @@ mod tests {
             name: name.to_owned(),
             passed,
             failed_before,
+            timed_out: false,
             output_tail: tail.to_owned(),
             duration_ms: 1,
         }
@@ -474,6 +519,80 @@ mod tests {
         let text = failure_text(&failed);
         assert!(text.contains("roto:"));
         assert!(text.contains("salida rota"));
+    }
+
+    #[test]
+    fn combine_output_conserva_final_de_stdout_y_limita_stderr() {
+        let stdout = format!("inicio-estandar {} final-test-nombre\n", "x".repeat(6000));
+        let stderr = format!("{} aviso-final\n", "e".repeat(9000));
+        let combined = combine_output(&stdout, &stderr, OUTPUT_TAIL_CHARS);
+        assert!(combined.chars().count() <= OUTPUT_TAIL_CHARS);
+        assert!(
+            combined.contains("final-test-nombre"),
+            "se pierde el final de stdout: {}",
+            combined.chars().take(200).collect::<String>()
+        );
+        assert!(combined.ends_with("aviso-final\n"));
+        assert!(!combined.contains(&"e".repeat(1600)));
+        assert!(
+            combined.find("final-test-nombre").unwrap() < combined.find("aviso-final").unwrap()
+        );
+
+        let short_stdout = "solo-final\n";
+        let long_stderr = format!("{} cola-error", "e".repeat(9000));
+        let combined = combine_output(short_stdout, &long_stderr, OUTPUT_TAIL_CHARS);
+        assert!(combined.starts_with("solo-final\n"));
+        assert!(combined.ends_with("cola-error"));
+        assert_eq!(combined.chars().count(), OUTPUT_TAIL_CHARS);
+        assert!(
+            combined.matches('e').count() > 1500,
+            "stderr debe aprovechar el espacio que sobra"
+        );
+
+        let short_stderr = "error-corto\n";
+        let long_stdout = format!("{} cola-estandar", "s".repeat(9000));
+        let combined = combine_output(&long_stdout, short_stderr, OUTPUT_TAIL_CHARS);
+        assert!(combined.ends_with("error-corto\n"));
+        assert!(combined.contains("cola-estandar"));
+        assert!(combined.chars().count() <= OUTPUT_TAIL_CHARS);
+        assert!(combined.matches('s').count() > 4000);
+
+        assert_eq!(
+            combine_output("hola\n", "aviso\n", OUTPUT_TAIL_CHARS),
+            "hola\naviso\n"
+        );
+        assert_eq!(
+            combine_output("sin-salto", "aviso", OUTPUT_TAIL_CHARS),
+            "sin-salto\naviso"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_command_conserva_stdout_con_mucho_stderr() {
+        let temp = tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        let outcome = run_command(
+            temp.path(),
+            "printf 'linea-estandar-final\n'; i=0; while [ $i -lt 12000 ]; do printf 'e'; i=$((i+1)); done >&2; printf '\nerror-final\n' >&2; exit 1",
+            Duration::from_secs(10),
+            search_path(),
+            &cancel,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.passed);
+        assert!(outcome.output_tail.chars().count() <= OUTPUT_TAIL_CHARS);
+        assert!(
+            outcome.output_tail.contains("linea-estandar-final"),
+            "{}",
+            outcome.output_tail
+        );
+        assert!(outcome.output_tail.contains("error-final"));
+        assert!(
+            outcome.output_tail.find("linea-estandar-final").unwrap()
+                < outcome.output_tail.find("error-final").unwrap()
+        );
     }
 
     #[tokio::test]

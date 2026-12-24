@@ -162,7 +162,7 @@ fn section_paths(section: &str) -> Vec<String> {
     out
 }
 
-fn strip_env_sections(patch: &str) -> String {
+pub(super) fn strip_env_sections(patch: &str) -> String {
     let mut kept = String::new();
     let mut current = String::new();
     let flush = |section: &mut String, kept: &mut String| {
@@ -252,6 +252,16 @@ pub(super) async fn reviewing_diff(
         .collect();
     let code_entries = collect_code_files(engine, &run.id, &ws, &candidates).await?;
     let patch = strip_env_sections(&diff.patch);
+    let reproduction_patch = match &run.reproduction {
+        Some(reproduction) => {
+            let reproduction_diff = ws
+                .commit_diff(&reproduction.commit)
+                .await
+                .map_err(|err| ws_help("No se pudo leer el commit de la reproducción", err))?;
+            Some(strip_env_sections(&reproduction_diff.patch))
+        }
+        None => None,
+    };
 
     let reviews_root = engine
         .store
@@ -266,9 +276,19 @@ pub(super) async fn reviewing_diff(
         write_review_file(&folder, &Path::new("codigo").join(rel), bytes)?;
     }
     write_review_file(&folder, Path::new("cambios.diff"), patch.as_bytes())?;
+    if let Some(reproduction_patch) = &reproduction_patch {
+        write_review_file(
+            &folder,
+            Path::new("reproduccion.diff"),
+            reproduction_patch.as_bytes(),
+        )?;
+    }
 
     let mut validation = validation_files(&change_entries, None);
     validation.push(("cambios.diff".to_owned(), patch));
+    if let Some(reproduction_patch) = &reproduction_patch {
+        validation.push(("reproduccion.diff".to_owned(), reproduction_patch.clone()));
+    }
     validation.extend(validation_files(&code_entries, Some("codigo")));
 
     let prompt = review_prompt(ReviewKind::Diff).map_err(|err| {
@@ -316,6 +336,8 @@ pub(super) async fn reviewing_diff(
             files,
             commit: None,
             last_failure: None,
+            reproduces: Vec::new(),
+            may_edit_reproduction: false,
         });
         run.diff_fixed = true;
         run.phase = Phase::Implementing {
@@ -333,7 +355,14 @@ pub(super) async fn reviewing_diff(
             .as_ref()
             .map(|result| result.checks.clone())
             .unwrap_or_default();
-        run.result = Some(build_result(&ws, &base, checks).await?);
+        let Some(head) = run.head.clone() else {
+            return Err(PhaseError::help(
+                "Falta el commit de la implementación",
+                "la ejecución no tiene head guardado",
+            ));
+        };
+        let reproduction = run.reproduction.clone();
+        run.result = Some(build_result(&ws, &base, &head, checks, reproduction.as_ref()).await?);
         run.phase = Phase::AwaitingResult;
     }
     Ok(())

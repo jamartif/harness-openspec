@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_core::{
     now_rfc3339, ApprovalView, CoreError, Decision, Engine, Event, Models, NewRun, Phase, Run,
-    Scope, Store,
+    RunKind, Scope, Store,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -583,6 +583,7 @@ impl RunManager {
             request: request.to_owned(),
             project: project.config.clone(),
             models: project.models.clone(),
+            kind: RunKind::Change,
         })?;
         let id = run.id;
         let mut guard = guard;
@@ -1594,6 +1595,7 @@ mod tests {
                 request: "Uno".to_owned(),
                 project: project.clone(),
                 models: Models::default(),
+                kind: harness_core::RunKind::Change,
             })
             .unwrap();
         let id1 = run1.id.clone();
@@ -1605,6 +1607,7 @@ mod tests {
                 request: "Dos".to_owned(),
                 project,
                 models: Models::default(),
+                kind: harness_core::RunKind::Change,
             })
             .unwrap();
         let id2 = run2.id.clone();

@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use harness_agents::{
     Access, AgentError, AgentReply, AgentRequest, AgentRunner, ModelChoice, SearchDirs, Usage,
 };
-use harness_core::{Engine, NewRun, ProjectConfig, Run, Store};
+use harness_core::{Engine, NewRun, ProjectConfig, Run, RunKind, Store};
 use serde_json::{json, Value};
 use tempfile::tempdir;
 use tokio::sync::{Barrier, Notify};
@@ -237,6 +237,8 @@ pub fn function_name(req: &AgentRequest) -> String {
         "comprehension".to_owned()
     } else if folder.ends_with("-design") {
         "design".to_owned()
+    } else if folder.ends_with("-reproduccion") {
+        "reproduction".to_owned()
     } else if folder.ends_with("-diff") {
         "diff".to_owned()
     } else if req
@@ -486,11 +488,20 @@ impl Fixture {
     }
 
     pub fn start(&self, request: &str, project: ProjectConfig) -> Run {
+        self.start_with_kind(request, project, RunKind::Change)
+    }
+
+    pub fn start_bug(&self, request: &str, project: ProjectConfig) -> Run {
+        self.start_with_kind(request, project, RunKind::Bug)
+    }
+
+    pub fn start_with_kind(&self, request: &str, project: ProjectConfig, kind: RunKind) -> Run {
         self.engine
             .start(NewRun {
                 request: request.to_owned(),
                 project,
                 models: harness_core::Models::default(),
+                kind,
             })
             .unwrap()
     }

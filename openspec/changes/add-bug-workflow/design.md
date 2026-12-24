@@ -20,7 +20,7 @@ Todo en camelCase y con `#[serde(default)]`: las ejecuciones guardadas se siguen
 - `Change.diagnosis: Option<Diagnosis>`, con `Diagnosis { expected, observed, cause }`.
 - `Change.noReproductionReason: Option<String>`.
 - `Task.reproduces: Vec<String>` y `Task.mayEditReproduction: bool`.
-- `Run.reproduction: Option<Reproduction>`, con `Reproduction { checks: Vec<CheckResult>, commit: String, testFiles: Vec<String>, files: Vec<String> }`. `checks` son los resultados en rojo de las comprobaciones indicadas; `files`, las rutas que existen tras el commit y que este cambió; `testFiles`, las de `files` que `is_test_path` reconoce o que el commit añadió. Lo rellena solo el motor, en el mismo `store.save` que avanza de tarea.
+- `Run.reproduction: Option<Reproduction>`, con `Reproduction { checks: Vec<CheckResult>, commit: String, testFiles: Vec<String>, files: Vec<String> }`. `checks` son los resultados en rojo de las comprobaciones indicadas; `files`, las rutas que existen tras el commit y que este cambió, sin contar `openspec/`, que escribe el motor; `testFiles`, las de `files` que `is_test_path` reconoce o que el commit añadió. Lo rellena solo el motor, en el mismo `store.save` que avanza de tarea.
 - `ResultSummary.reproductionChanged: bool`: algún `testFiles` falta o tiene otro contenido que en `reproduction.commit`. Lo calcula `build_result` comparando los identificadores de git en `run.head`.
 - `CheckResult.timedOut: bool`.
 

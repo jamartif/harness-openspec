@@ -8,6 +8,8 @@ TAREA {{number}} DE {{total}}: {{taskTitle}}
 
 Archivos relacionados: {{files}}
 
+{{reproduction}}
+
 COMPROBACIONES QUE SE EJECUTARÁN
 {{checks}}
 

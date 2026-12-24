@@ -167,6 +167,86 @@ pub(super) async fn collect_code_files(
     Ok(entries)
 }
 
+/// Archivos para el revisor de reproducción: primero los tocados en el índice
+/// y después los de la primera tarea del arreglo en `HEAD`.
+pub(super) async fn collect_reproduction_code_files(
+    engine: &Engine,
+    run_id: &str,
+    ws: &Workspace,
+    staged_candidates: &[String],
+    head_candidates: &[String],
+) -> PhaseResult<Vec<(PathBuf, Vec<u8>)>> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    let mut count = 0usize;
+    let mut items: Vec<(String, bool)> = Vec::new();
+    for raw in staged_candidates {
+        items.push((raw.clone(), true));
+    }
+    for raw in head_candidates {
+        items.push((raw.clone(), false));
+    }
+    for (raw, staged) in items {
+        if !seen.insert(raw.clone()) {
+            continue;
+        }
+        if is_env_file(&raw) {
+            engine.event(
+                run_id,
+                EventKind::Warning,
+                &format!("Archivo de entorno excluido de la revisión: {raw}"),
+            )?;
+            continue;
+        }
+        let Some(rel_path) = safe_relative(&raw) else {
+            engine.event(
+                run_id,
+                EventKind::Warning,
+                &format!("Ruta fuera del repositorio excluida de la revisión: {raw}"),
+            )?;
+            continue;
+        };
+        if count >= MAX_CODE_FILES {
+            engine.event(
+                run_id,
+                EventKind::Warning,
+                &format!("Archivo excluido por el límite de {MAX_CODE_FILES}: {raw}"),
+            )?;
+            continue;
+        }
+        let read = if staged {
+            ws.read_staged(&raw).await
+        } else {
+            ws.read_tracked(&raw).await
+        };
+        let Some(bytes) =
+            read.map_err(|err| ws_help("No se pudo leer un archivo desde git", err))?
+        else {
+            let origin = if staged { "el índice" } else { "git" };
+            engine.event(
+                run_id,
+                EventKind::Warning,
+                &format!("Archivo no encontrado en {origin}; se excluye de la revisión: {raw}"),
+            )?;
+            continue;
+        };
+        if bytes.len() > MAX_CODE_FILE_BYTES {
+            engine.event(
+                run_id,
+                EventKind::Warning,
+                &format!(
+                    "Archivo demasiado grande para la revisión ({} bytes): {raw}",
+                    bytes.len()
+                ),
+            )?;
+            continue;
+        }
+        entries.push((rel_path, bytes));
+        count += 1;
+    }
+    Ok(entries)
+}
+
 pub(super) fn prepare_folder(folder: &Path) -> PhaseResult<()> {
     match fs::remove_dir_all(folder) {
         Ok(()) => {}
