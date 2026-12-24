@@ -5,6 +5,7 @@ use std::path::{Component, Path};
 use harness_workspace::Workspace;
 
 use crate::model::{ApprovalView, CoreError, Document, Phase, Run};
+use crate::spec_changes::SpecChange;
 
 use super::Engine;
 
@@ -67,6 +68,36 @@ async fn read_documents(ws: &Workspace, run: &Run, head: &str) -> Result<Vec<Doc
     Ok(documents)
 }
 
+async fn read_spec_changes(
+    ws: &Workspace,
+    head: &str,
+    documents: &[Document],
+) -> Result<Vec<SpecChange>, CoreError> {
+    let mut changes = Vec::new();
+    for document in documents {
+        let Some(rest) = document.path.strip_prefix("specs/") else {
+            continue;
+        };
+        let Some(capability) = rest.strip_suffix("/spec.md") else {
+            continue;
+        };
+        if capability.is_empty() || capability.contains('/') {
+            continue;
+        }
+        let path = format!("openspec/specs/{capability}/spec.md");
+        let current = match ws.read_at(head, &path).await? {
+            Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            None => String::new(),
+        };
+        changes.extend(crate::spec_changes::spec_changes(
+            capability,
+            &current,
+            &document.content,
+        ));
+    }
+    Ok(changes)
+}
+
 impl Engine {
     /// Ofrece todo lo que hay que mostrar en una aprobación, leído del commit
     /// de la ejecución. No toma el bloqueo de la ejecución.
@@ -86,6 +117,7 @@ impl Engine {
         }
         let tree = ws.tree_at(&expected_head).await?;
         let documents = read_documents(&ws, &run, &expected_head).await?;
+        let spec_changes = read_spec_changes(&ws, &expected_head, &documents).await?;
 
         let patch = if run.phase == Phase::AwaitingResult {
             let base = run.base_commit.clone().ok_or_else(|| {
@@ -110,6 +142,7 @@ impl Engine {
             tree,
             documents,
             patch,
+            spec_changes,
         })
     }
 }

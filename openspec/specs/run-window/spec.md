@@ -138,7 +138,7 @@ The system SHALL permitir elegir entre cambio y bug al escribir la petición, co
 - **THEN** se conservan el texto y el tipo elegidos
 
 ### Requirement: Evidencia de un bug
-The system SHALL mostrar el diagnóstico al aprobar la propuesta de un bug, y al aprobar el resultado la salida del test que fallaba antes del arreglo junto a su estado final.
+The system SHALL mostrar el diagnóstico al aprobar la propuesta de un bug, y al aprobar el resultado la salida del test que fallaba antes del arreglo junto a su estado final. Si ese test cambió después, SHALL avisar de que la salida guardada ya no demuestra el arreglo, en lugar de mostrarla.
 
 #### Scenario: Aprobar el diagnóstico
 - **WHEN** la propuesta de un bug está lista
@@ -222,3 +222,18 @@ The system SHALL permitir marcar hallazgos de la última revisión al pedir camb
 #### Scenario: Sin hallazgos
 - **WHEN** la última revisión no tiene hallazgos
 - **THEN** solo se ofrece el comentario
+
+### Requirement: Ver qué cambia en las especificaciones
+The system SHALL mostrar, al aprobar la propuesta y el resultado, las líneas que se quitan y se añaden en cada requisito que el cambio modifica o retira, calculadas sin intervención de un agente.
+
+#### Scenario: Se quita una regla
+- **WHEN** la propuesta modifica un requisito y elimina una de sus líneas
+- **THEN** esa línea se ve como quitada, sin tener que abrir nada
+
+#### Scenario: Requisito retirado
+- **WHEN** la propuesta retira un requisito
+- **THEN** se indica que se quita entero y se ve su texto
+
+#### Scenario: Solo se añaden requisitos
+- **WHEN** el cambio no modifica ni retira ningún requisito
+- **THEN** no se muestra este apartado

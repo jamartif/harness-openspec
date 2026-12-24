@@ -7,12 +7,12 @@ Limitar lo que un agente puede leer y modificar mientras trabaja, para que un er
 ## Requirements
 
 ### Requirement: Agentes sin terminal
-The system SHALL lanzar a los agentes sin herramientas para ejecutar comandos. Si una CLI solo puede leer archivos mediante comandos, SHALL ejecutarlos dentro de un sandbox del sistema operativo que impida leer los datos del usuario fuera de la copia, escribir fuera de ella y usar la red. Solo el implementador SHALL poder editar archivos.
+The system SHALL lanzar a los agentes sin herramientas para ejecutar comandos. Si una CLI solo puede leer archivos mediante comandos, SHALL ejecutarlos dentro de un sandbox del sistema operativo que impida leer los datos del usuario fuera de la copia, escribir fuera de ella, salvo en una carpeta temporal de la llamada que se borra al terminar, y usar la red. Solo el implementador SHALL poder editar archivos.
 
 #### Scenario: Función de lectura
 - **WHEN** trabaja el redactor o un revisor
 - **THEN** no dispone de herramientas de escritura
-- **AND** no dispone de terminal o, con Codex, sus comandos no pueden escribir
+- **AND** no dispone de terminal o, con Codex, sus comandos no pueden escribir en la copia
 
 #### Scenario: Codex intenta salir de la copia
 - **WHEN** Codex ejecuta un comando que lee la carpeta del usuario, un archivo `.env` o sus credenciales, o que usa la red
@@ -35,7 +35,7 @@ The system SHALL retirar de la copia, mientras trabaja un agente, `.git`, los ar
 - **THEN** se restauran al reanudar
 
 ### Requirement: Archivos protegidos
-The system SHALL descartar los cambios del implementador dentro de `openspec/`, así como los enlaces simbólicos que cree.
+The system SHALL descartar los cambios del implementador dentro de `openspec/`, así como los enlaces simbólicos que cree. Los archivos que git ignora pueden quedar en la copia, pero SHALL NOT llegar a la rama.
 
 #### Scenario: Secreto en un archivo de entorno
 - **WHEN** la copia contiene un archivo `.env` y el agente lo lee o busca texto en la carpeta
@@ -78,7 +78,7 @@ The system SHALL terminar, al acabar o cancelar cada llamada, los procesos que h
 - **AND** la salida ya escrita se conserva
 
 ### Requirement: Sin configuración personal
-The system SHALL lanzar a los agentes sin las instrucciones, extensiones, *hooks* ni servidores que el usuario tenga configurados en cada CLI, y sin los que incluya el repositorio.
+The system SHALL lanzar a los agentes sin las instrucciones, extensiones, *hooks* ni servidores que el usuario tenga configurados en cada CLI, y sin las extensiones, *hooks* ni servidores que incluya el repositorio. Las normas que el repositorio da en `AGENTS.md` o `CLAUDE.md` sí se siguen como reglas de código del proyecto: SHALL NOT dar a un agente más permisos que los de su función.
 
 #### Scenario: Hook del repositorio
 - **WHEN** el repositorio incluye *hooks* o servidores de Copilot o de Codex

@@ -80,26 +80,10 @@ pub struct DriftProgress {
 
 /// Nombres de los `### Requirement: ` que no están en un bloque de código.
 pub fn parse_requirements(spec: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut fence: Option<&str> = None;
-    for line in spec.lines() {
-        let trimmed = line.trim_start();
-        if let Some(open) = fence {
-            if trimmed.starts_with(open) {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some(mark) = ["```", "~~~"]
-            .into_iter()
-            .find(|mark| trimmed.starts_with(mark))
-        {
-            fence = Some(mark);
-        } else if let Some(name) = line.strip_prefix("### Requirement: ") {
-            names.push(name.trim().to_owned());
-        }
-    }
-    names
+    crate::spec_changes::requirement_blocks(spec)
+        .into_iter()
+        .map(|block| block.name)
+        .collect()
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   diffFileStatsByPath,
+  lineDiff,
   orderDiffFiles,
   parseDiff,
   reconstructPatch,
@@ -407,6 +408,55 @@ describe('parseDiff', () => {
       'src/a.ts',
       'openspec/a.md',
       'openspec/z.md',
+    ]);
+  });
+});
+
+describe('lineDiff', () => {
+  it('líneas iguales quedan sin marca', () => {
+    expect(lineDiff('uno\ndos', 'uno\ndos')).toEqual([
+      { kind: 'same', text: 'uno' },
+      { kind: 'same', text: 'dos' },
+    ]);
+  });
+
+  it('si se quita todo, todas las líneas son quitadas', () => {
+    expect(lineDiff('uno\ndos', '')).toEqual([
+      { kind: 'del', text: 'uno' },
+      { kind: 'del', text: 'dos' },
+    ]);
+  });
+
+  it('si se añade todo, todas las líneas son añadidas', () => {
+    expect(lineDiff('', 'uno\ndos')).toEqual([
+      { kind: 'add', text: 'uno' },
+      { kind: 'add', text: 'dos' },
+    ]);
+  });
+
+  it('respeta líneas repetidas con la subsecuencia común más larga', () => {
+    expect(lineDiff('a\nb\na', 'a\nc\na')).toEqual([
+      { kind: 'same', text: 'a' },
+      { kind: 'del', text: 'b' },
+      { kind: 'add', text: 'c' },
+      { kind: 'same', text: 'a' },
+    ]);
+    expect(lineDiff('a\na', 'a')).toEqual([
+      { kind: 'same', text: 'a' },
+      { kind: 'del', text: 'a' },
+    ]);
+  });
+
+  it('con textos vacíos no devuelve líneas', () => {
+    expect(lineDiff('', '')).toEqual([]);
+  });
+
+  it('conserva las líneas en blanco internas y no inventa una última vacía', () => {
+    expect(lineDiff('uno\n\ndos\n', 'uno\n\ntres\n')).toEqual([
+      { kind: 'same', text: 'uno' },
+      { kind: 'same', text: '' },
+      { kind: 'del', text: 'dos' },
+      { kind: 'add', text: 'tres' },
     ]);
   });
 });

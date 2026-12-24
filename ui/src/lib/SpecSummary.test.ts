@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/svelte';
 import SpecSummary from './SpecSummary.svelte';
 import { makeRun } from '../test/fixtures';
-import type { Change, Knowledge } from './api';
+import type { Change, Knowledge, SpecChange } from './api';
 
 function makeChange(overrides: Partial<Change> = {}): Change {
   return {
@@ -516,5 +516,48 @@ describe('SpecSummary', () => {
         'Se ha consultado 1 documento y no afecta a esta petición.',
       ),
     ).toBeInTheDocument();
+  });
+
+  it('muestra qué cambia en las especificaciones después de Qué se va a hacer y no aparece si faltan', () => {
+    const specChanges: SpecChange[] = [
+      {
+        capability: 'cesta',
+        requirement: 'Envío gratis',
+        kind: 'modified',
+        before: 'El envío es gratis desde 50 €.',
+        after: 'El envío es gratis desde 40 €.',
+      },
+    ];
+    const first = render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        change: makeChange({
+          overview: { why: 'Motivo.', what: 'Plan.' },
+        }),
+      }),
+      specChanges,
+    });
+
+    const what = screen.getByRole('heading', { name: 'Qué se va a hacer' });
+    const changesHeading = screen.getByRole('heading', {
+      name: 'Qué cambia en las especificaciones',
+    });
+    expect(isBefore(what, changesHeading)).toBe(true);
+    expect(screen.getByText('Envío gratis')).toBeInTheDocument();
+    first.unmount();
+
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        change: makeChange({
+          overview: { why: 'Motivo.', what: 'Plan.' },
+        }),
+      }),
+    });
+    expect(
+      screen.queryByRole('heading', {
+        name: 'Qué cambia en las especificaciones',
+      }),
+    ).not.toBeInTheDocument();
   });
 });

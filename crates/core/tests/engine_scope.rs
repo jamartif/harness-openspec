@@ -15,6 +15,27 @@ use serde_json::{json, Value};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+const VIGENTE_SPEC: &str = "## Requirements\n\n### Requirement: Envío\n\nSolo la regla vigente SHALL desaparecer.\n\n#### Scenario: Pedido\n\n- **WHEN** se pide\n- **THEN** se aplica\n";
+
+const DELTA_SPEC: &str = "## MODIFIED Requirements\n\n### Requirement: Envío\n\nSHALL aplicar algo distinto.\n\n#### Scenario: Nuevo\n\n- **WHEN** se usa\n- **THEN** funciona\n";
+
+fn fixture_with_vigente() -> Fixture {
+    Fixture::new(&[
+        ("openspec/config.yaml", "schema: spec-driven\n"),
+        ("openspec/specs/mejora/spec.md", VIGENTE_SPEC),
+    ])
+}
+
+fn draft_with_spec(capability: &str, content: &str) -> Value {
+    let mut draft = draft_json(
+        "envio-gratis",
+        "Envío gratis",
+        vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+    );
+    draft["specs"] = json!([{"capability": capability, "content": content}]);
+    draft
+}
+
 fn scope_json(goal: &str) -> Value {
     json!({
         "goal": goal,
@@ -558,6 +579,117 @@ async fn un_bug_pedido_como_completo_es_rapido() {
     let fixture = Fixture::with_config();
     let run = start_full(&fixture, RunKind::Bug);
     assert_eq!(run.depth, Depth::Quick);
+}
+
+#[tokio::test]
+async fn la_revision_rapida_recibe_vigente_y_su_cita_vale() {
+    let fixture = fixture_with_vigente();
+    let run = fixture.start("Añade envío gratis", fixture.project());
+    let draft = draft_with_spec("mejora", DELTA_SPEC);
+    fixture.runner.reply_json("drafter", draft.clone());
+    fixture
+        .runner
+        .reply_json("comprehension", review_json("Bien.", vec![]));
+    fixture.runner.reply_json(
+        "design",
+        review_json(
+            "Se pierde una regla.",
+            vec![finding_json(
+                true,
+                "Solo la regla vigente SHALL desaparecer.",
+            )],
+        ),
+    );
+    fixture.runner.reply_json("drafter", draft);
+    fixture.push_happy_reviews();
+
+    let done = advance_ok(&fixture.engine, &run.id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let round1_design = done
+        .spec_reviews
+        .iter()
+        .find(|review| review.round == 1 && review.kind == ReviewKind::Design)
+        .unwrap();
+    assert!(round1_design.findings[0].blocking);
+    let reviews_root = fixture.store.reviews_dir(&run.id).unwrap();
+    let design_files = list_files(&reviews_root.join("1-design"));
+    assert!(
+        design_files.contains(&"vigente/mejora.md".to_owned()),
+        "{design_files:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(reviews_root.join("1-design/vigente/mejora.md")).unwrap(),
+        VIGENTE_SPEC
+    );
+    let comp_files = list_files(&reviews_root.join("1-comprehension"));
+    assert!(
+        comp_files.iter().all(|path| !path.starts_with("vigente/")),
+        "{comp_files:?}"
+    );
+}
+
+#[tokio::test]
+async fn la_revision_completa_da_vigente_solo_a_quienes_leen_codigo() {
+    let fixture = fixture_with_vigente();
+    let run = awaiting_scope(&fixture).await;
+    fixture
+        .engine
+        .decide_scope(&run.id, approve(1, 0, &["", ""]))
+        .await
+        .unwrap();
+    fixture
+        .runner
+        .reply_json("drafter", draft_with_spec("mejora", DELTA_SPEC));
+    let seen = Seen::default();
+    for function in ["comprehension", "simplicity", "design", "readiness"] {
+        watch_review(&fixture, function, &seen);
+    }
+    let done = advance_ok(&fixture.engine, &run.id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+
+    let files = |name| without_openspec_yaml(files_of(&seen, name));
+    assert_eq!(files("comprehension"), with_change_files(&[]));
+    assert_eq!(
+        files("design"),
+        with_change_files(&["alcance.md", "codigo/src/app.js", "vigente/mejora.md"])
+    );
+    assert_eq!(
+        files("simplicity"),
+        with_change_files(&[
+            "alcance.md",
+            "codigo/src/app.js",
+            "peticion.md",
+            "vigente/mejora.md",
+        ])
+    );
+    assert_eq!(
+        files("readiness"),
+        with_change_files(&["codigo/src/app.js", "vigente/mejora.md"])
+    );
+}
+
+#[tokio::test]
+async fn capacidad_nueva_no_recibe_vigente() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Añade envío gratis", fixture.project());
+    fixture.runner.reply_json(
+        "drafter",
+        draft_with_spec(
+            "nueva",
+            "## ADDED Requirements\n\n### Requirement: Nueva\n\nEl sistema SHALL hacer algo nuevo.\n\n#### Scenario: Uso\n\n- **WHEN** se usa\n- **THEN** funciona\n",
+        ),
+    );
+    fixture.push_happy_reviews();
+    let done = advance_ok(&fixture.engine, &run.id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+
+    let reviews_root = fixture.store.reviews_dir(&run.id).unwrap();
+    let design_files = list_files(&reviews_root.join("1-design"));
+    assert!(
+        design_files.iter().all(|path| !path.starts_with("vigente")),
+        "{design_files:?}"
+    );
+    assert!(!reviews_root.join("1-design/vigente").exists());
 }
 
 #[tokio::test]

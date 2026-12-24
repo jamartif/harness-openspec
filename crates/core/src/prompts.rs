@@ -856,6 +856,34 @@ mod tests {
     }
 
     #[test]
+    fn prompts_piden_comparar_con_la_especificacion_vigente() {
+        let folder = "y, en vigente/, las especificaciones actuales de las capacidades que cambia";
+        let comparison = "Un requisito de «## MODIFIED Requirements» sustituye entero al vigente. Compáralo con vigente/: si desaparece una regla, una condición o un escenario y la propuesta no dice que se quite, es bloqueante; cita el texto nuevo y di en problem qué se pierde.";
+        for text in [
+            review(ReviewKind::Design).unwrap(),
+            review_design_full().unwrap(),
+        ] {
+            assert!(text.contains(folder));
+            assert!(text.contains(comparison));
+        }
+        for text in [
+            review(ReviewKind::Simplicity).unwrap(),
+            review(ReviewKind::Readiness).unwrap(),
+        ] {
+            assert!(text.contains(folder));
+            assert!(!text.contains(comparison));
+        }
+        assert!(!review(ReviewKind::Comprehension)
+            .unwrap()
+            .contains("vigente/"));
+        let sentence = "Cambia solo lo que pide la petición: no resumas ni reescribas el resto.";
+        assert!(draft("Petición", "").unwrap().contains(sentence));
+        assert!(draft_bug("Petición", &[], DraftStage::Fresh, "")
+            .unwrap()
+            .contains(sentence));
+    }
+
+    #[test]
     fn plantillas_de_bug_se_renderizan_y_usan_textos_por_etapa() {
         let checks = vec![Check {
             name: "tests".to_owned(),

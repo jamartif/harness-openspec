@@ -1,14 +1,16 @@
 <script lang="ts">
-  import type { Document, Run } from './api';
+  import type { Document, Run, SpecChange } from './api';
   import Markdown from './Markdown.svelte';
+  import SpecChanges from './SpecChanges.svelte';
   import { unreadableReasonText } from './knowledge';
 
   type Props = {
     run: Run;
     documents?: Document[];
+    specChanges?: SpecChange[];
   };
 
-  let { run, documents = [] }: Props = $props();
+  let { run, documents = [], specChanges = [] }: Props = $props();
 
   const change = $derived(run.change ?? null);
   const isBug = $derived(run.kind === 'bug');
@@ -157,6 +159,7 @@
       {:else}
         <p class="muted">La propuesta no tiene datos guardados.</p>
       {/if}
+      <SpecChanges {specChanges} />
     </div>
   {:else if hasProposal}
     <div class="summary">

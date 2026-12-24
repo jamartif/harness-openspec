@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event';
 import ResultSummary from './ResultSummary.svelte';
 import ReproductionEvidence from './ReproductionEvidence.svelte';
 import { makeRun } from '../test/fixtures';
-import type { ApprovalView, ResultSummary as Result } from './api';
+import type {
+  ApprovalView,
+  ResultSummary as Result,
+  SpecChange,
+} from './api';
 
 function makeChange(overrides: Partial<NonNullable<ApprovalView['run']['change']>> = {}) {
   return {
@@ -50,8 +54,12 @@ function makeView(options: {
   kind?: ApprovalView['run']['kind'];
   reproduction?: ApprovalView['run']['reproduction'];
   diffReviews?: ApprovalView['run']['diffReviews'];
+  specChanges?: SpecChange[];
 } = {}): ApprovalView {
   return {
+    ...(options.specChanges !== undefined
+      ? { specChanges: options.specChanges }
+      : {}),
     run: makeRun({
       id: 'r1',
       phase: { name: 'awaitingResult' },
@@ -407,6 +415,46 @@ describe('ResultSummary', () => {
     expect(screen.queryByText('Ahora pasa')).not.toBeInTheDocument();
     expect(screen.getByText('Alguna comprobación no pasa.')).toBeInTheDocument();
     expect(screen.getByText('Fallida')).toBeInTheDocument();
+  });
+
+  it('muestra qué cambia en las especificaciones después de Qué se aprobó', () => {
+    const view = makeView({
+      change: makeChange({
+        overview: { why: 'Mejorar', what: 'Se acepta el envío gratis.' },
+      }),
+      specChanges: [
+        {
+          capability: 'cesta',
+          requirement: 'Envío gratis',
+          kind: 'modified',
+          before: 'El envío es gratis desde 50 €.',
+          after: 'El envío es gratis desde 40 €.',
+        },
+      ],
+    });
+    render(ResultSummary, { view });
+
+    const approved = screen.getByRole('heading', { name: 'Qué se aprobó' });
+    const changesHeading = screen.getByRole('heading', {
+      name: 'Qué cambia en las especificaciones',
+    });
+    expect(
+      (approved.compareDocumentPosition(changesHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+    ).toBe(true);
+    expect(screen.getByText('Envío gratis')).toBeInTheDocument();
+  });
+
+  it('una respuesta sin specChanges no muestra qué cambia en las especificaciones', () => {
+    const view = makeView();
+    expect('specChanges' in view).toBe(false);
+    render(ResultSummary, { view });
+    expect(
+      screen.queryByRole('heading', {
+        name: 'Qué cambia en las especificaciones',
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it('pinta el HTML de los archivos y de lo aprobado como texto', () => {

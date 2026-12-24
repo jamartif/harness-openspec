@@ -56,7 +56,7 @@ The system SHALL mostrar la sesión como iniciada o no iniciada solo cuando la C
 - **THEN** su sesión aparece como desconocida, sin aviso de error
 
 ### Requirement: Fallos aislados
-The system SHALL limitar cada consulta a una CLI a 10 segundos. El fallo o bloqueo de una CLI SHALL NOT impedir que se muestren los resultados de las demás.
+The system SHALL limitar cada consulta de versión o sesión a una CLI a 10 segundos, y la de sus modelos a 15. El fallo o bloqueo de una CLI SHALL NOT impedir que se muestren los resultados de las demás.
 
 #### Scenario: Una CLI se bloquea
 - **WHEN** la consulta de sesión de OpenCode no termina en 10 segundos
@@ -79,7 +79,7 @@ The system SHALL NOT mostrar, registrar ni enviar a la interfaz correos, organiz
 - **THEN** el resultado solo contiene el estado de la sesión
 
 ### Requirement: Repetir la comprobación
-The system SHALL comprobar los agentes al abrir la app y permitir repetir la comprobación bajo petición. Mientras hay una comprobación en curso SHALL indicarlo e impedir iniciar otra.
+The system SHALL comprobar los agentes al entrar en «Agentes y cuentas» y permitir repetir la comprobación bajo petición. Mientras hay una comprobación en curso SHALL indicarlo e impedir iniciar otra.
 
 #### Scenario: El usuario instala un agente con la app abierta
 - **WHEN** el usuario instala OpenCode y pulsa «Volver a comprobar»
@@ -92,7 +92,7 @@ The system SHALL comprobar los agentes al abrir la app y permitir repetir la com
 #### Scenario: Falla la comprobación completa
 - **WHEN** la app no puede completar la comprobación
 - **THEN** se muestra un mensaje de error sin detalles técnicos y el botón vuelve a estar disponible
-- **AND** se conservan los últimos resultados, si los había
+- **AND** se conservan los últimos resultados, si los había, mientras no se salga de la pantalla
 
 ### Requirement: Modelos disponibles
 The system SHALL obtener los modelos de cada CLI con la que puede trabajar preguntando al mismo ejecutable que usará para trabajar, sin enviar mensajes a ningún modelo ni datos del proyecto. El fallo de una CLI SHALL NOT impedir ver los modelos de las demás.

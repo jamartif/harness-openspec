@@ -316,9 +316,9 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 
 **Comprobación de especificaciones** (`add-drift-report`, 24-12-2026, en la ventana con Claude Sonnet 5.6):
 
-- Sobre este repositorio dio 22 diferencias en 7 capacidades, contrastadas a mano: todas son ciertas. Cinco venían de cambios sin archivar; ahora se pide al agente que no informe de lo que ya recoge un cambio en curso. Las otras 17 se resuelven en `settle-spec-drift`.
+- Sobre este repositorio dio 22 diferencias en 7 capacidades, contrastadas a mano: todas son ciertas. Cuatro venían de cambios sin archivar; ahora se pide al agente que no informe de lo que ya recoge un cambio en curso. Las otras 18 se han resuelto en `settle-spec-drift`: 16 en el texto y 2 en el código.
 - En un proyecto pequeño con dos desviaciones preparadas, encontró la que nadie recogía, no informó de la que ya estaba en un cambio en curso y vio un test mal corregido.
-- Una petición preparada desde el informe corrigió solo la especificación y se entregó sin tocar el código. **Fallo encontrado:** el redactor resumió el requisito y perdió reglas vigentes. Los revisores no reciben la especificación actual y la ventana no enseña qué se quita. Se corrige en `protect-current-specs`.
+- Una petición preparada desde el informe corrigió solo la especificación y se entregó sin tocar el código. **Fallo encontrado:** el redactor resumió el requisito y perdió reglas vigentes. Los revisores no recibían la especificación actual y la ventana no enseñaba qué se quitaba. Corregido en `protect-current-specs`: al repetir la misma petición, solo cambió la línea pedida, la ventana la mostró y el revisor confirmó que el resto se conservaba.
 - Es cara en proyectos medianos: aquí, 4,7 millones de tokens de entrada (con caché) y 5,14 $ equivalentes en 3 minutos. La pantalla avisa antes de empezar.
 
 ### Futuro — Integraciones
@@ -348,6 +348,6 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 - Ariadna es el primer proyecto real.
 - La app se hace con Tauri 2 + Rust + Svelte 5.
 - Hasta el MVP, las especificaciones y las PR las aprueba Claude tras la revisión EGM y la integración continua. El MVP es: elegir Ariadna, pedir una mejora o un bug, aprobar y recibir una rama verificada.
-- Las tareas de desarrollo las implementan modelos más ligeros: `opencode-go/deepseek-v4.1-flash` hasta la fase 3 y `claude-sonnet-5-6` desde la fase 4; Claude Opus orquesta, verifica y hace los commits.
+- Las tareas de desarrollo las implementan modelos más ligeros: `opencode-go/deepseek-v4.1-flash`, salvo la fase 4 y `add-drift-report`, que hizo `claude-sonnet-5-6`; Claude Opus orquesta, verifica y hace los commits.
 
 **Si algún día se distribuye:** cada persona usaría sus propias CLI y sesiones. Antes habría que revisar las condiciones de cada proveedor; [las de Anthropic](https://code.claude.com/docs/en/legal-and-compliance) restringen que una app de terceros use credenciales de suscripción de sus usuarios.

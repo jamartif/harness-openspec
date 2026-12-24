@@ -7,7 +7,7 @@ Recordar los repositorios del usuario y cómo se prepara, se comprueba y se trab
 ## Requirements
 
 ### Requirement: Alta de un proyecto
-The system SHALL permitir añadir como proyecto una carpeta que sea un repositorio git con al menos un commit. SHALL NOT modificar la carpeta al añadirla.
+The system SHALL permitir añadir como proyecto una carpeta que sea un repositorio git con al menos un commit y una rama local. SHALL NOT modificar la carpeta al añadirla.
 
 #### Scenario: Repositorio válido
 - **WHEN** el usuario elige una carpeta con un repositorio git
@@ -15,7 +15,7 @@ The system SHALL permitir añadir como proyecto una carpeta que sea un repositor
 - **AND** nada cambia en la carpeta
 
 #### Scenario: Carpeta sin repositorio
-- **WHEN** la carpeta elegida no es un repositorio git o no tiene ningún commit
+- **WHEN** la carpeta elegida no es un repositorio git no tiene ningún commit o no tiene ramas locales
 - **THEN** se explica el motivo y no se añade
 
 #### Scenario: Subcarpeta de un repositorio
@@ -27,7 +27,7 @@ The system SHALL permitir añadir como proyecto una carpeta que sea un repositor
 - **THEN** se abre el proyecto existente y no se duplica
 
 ### Requirement: Configuración del proyecto
-The system SHALL guardar por proyecto la rama de partida, los comandos de preparación, las comprobaciones con nombre, su límite de tiempo y la CLI y el modelo de cada función. Los cambios SHALL afectar solo a las peticiones nuevas y a las que se reintenten desde la preparación.
+The system SHALL guardar por proyecto la rama de partida, los comandos de preparación, las comprobaciones con nombre, su límite de tiempo y la CLI y el modelo de cada función. Los cambios SHALL afectar solo a las peticiones nuevas y a las que se reintenten desde la preparación; estas conservan sus modelos, que se cambian en la propia ejecución.
 
 #### Scenario: Se conserva al reiniciar
 - **WHEN** el usuario guarda la configuración, cierra la app y la abre de nuevo
@@ -114,7 +114,7 @@ The system SHALL mostrar la configuración del proyecto en una pantalla propia, 
 - **THEN** el cambio sigue ahí, sin guardar
 
 ### Requirement: Elegir el modelo de una lista
-The system SHALL ofrecer, para cada función, los modelos que declara la CLI elegida, sin que el usuario tenga que escribir su identificador. SHALL NOT cambiar por su cuenta un modelo ya guardado ni elegir uno por el usuario.
+The system SHALL ofrecer, para cada función, los modelos que declara la CLI elegida, sin que el usuario tenga que escribir su identificador. SHALL NOT cambiar por su cuenta un modelo ya guardado ni elegir uno por el usuario, salvo los de partida de un proyecto recién añadido.
 
 #### Scenario: Elegir un modelo
 - **WHEN** el usuario abre la configuración de un proyecto con OpenCode instalado
