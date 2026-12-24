@@ -7,6 +7,7 @@ pub mod model;
 pub mod openspec;
 pub mod prompts;
 pub mod store;
+pub mod suggest;
 
 pub use checks::{failure_text, regressions, run_checks, run_command, CommandResult};
 pub use engine::{Decision, Engine, NewRun, Scope};
@@ -31,3 +32,4 @@ pub use prompts::{
     render, reproduce, reproduction_note, review, review_reproduction,
 };
 pub use store::{RunLock, Store};
+pub use suggest::{suggest, suggest_wants, Suggestion};
