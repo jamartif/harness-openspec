@@ -146,6 +146,7 @@ impl Engine {
             diff_fixed: false,
             reproduction: None,
             result: None,
+            knowledge: None,
             calls: Vec::new(),
             help: None,
         };

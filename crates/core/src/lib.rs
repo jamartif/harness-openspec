@@ -15,11 +15,12 @@ pub use findings::{
     extended_tests, is_env_file, is_test_path, modified_tests, review_schema, validate_findings,
     ReviewOutput,
 };
+pub use harness_knowledge::{Fragment, Unreadable, UnreadableReason};
 pub use model::{
     is_valid_id, new_id, now_rfc3339, ApprovalView, CallRecord, Change, Check, CheckResult,
-    CoreError, Diagnosis, Document, Event, EventKind, Feedback, Finding, Help, Models, Overview,
-    Phase, ProjectConfig, Reproduction, ResultSummary, Review, ReviewKind, Role, Run, RunKind,
-    Task, DEFAULT_CHECK_TIMEOUT_SECS,
+    CoreError, Diagnosis, Document, Event, EventKind, Feedback, Finding, Help, Knowledge,
+    KnowledgeFragment, Models, Overview, Phase, ProjectConfig, Reproduction, ResultSummary, Review,
+    ReviewKind, Role, Run, RunKind, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
@@ -27,9 +28,10 @@ pub use openspec::{
     REPRODUCTION_TASK_TITLE,
 };
 pub use prompts::{
-    draft, draft_bug, draft_feedback_from_comment, draft_feedback_from_findings,
-    draft_feedback_from_validation, format_checks, format_files, implement, implement_failure,
-    render, reproduce, reproduction_note, review, review_reproduction,
+    draft, draft_bug, draft_bug_with_documents, draft_feedback_from_comment,
+    draft_feedback_from_findings, draft_feedback_from_validation, draft_with_documents,
+    format_checks, format_documents, format_files, implement, implement_failure, render, reproduce,
+    reproduction_note, review, review_reproduction, search_documents,
 };
 pub use store::{RunLock, Store};
 pub use suggest::{suggest, suggest_wants, Suggestion};

@@ -4,6 +4,7 @@ use std::io;
 use std::path::PathBuf;
 
 use harness_agents::{AgentError, ExecCli, ModelChoice, Usage};
+use harness_knowledge::{Fragment, Unreadable};
 use harness_workspace::{ChangedFile, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -57,6 +58,8 @@ pub struct Run {
     #[serde(default)]
     pub result: Option<ResultSummary>,
     #[serde(default)]
+    pub knowledge: Option<Knowledge>,
+    #[serde(default)]
     pub calls: Vec<CallRecord>,
     #[serde(default)]
     pub help: Option<Help>,
@@ -100,6 +103,10 @@ pub struct ProjectConfig {
     pub checks: Vec<Check>,
     #[serde(default = "default_check_timeout_secs")]
     pub check_timeout_secs: u64,
+    #[serde(default)]
+    pub documents: Vec<PathBuf>,
+    #[serde(default)]
+    pub document_exclusions: Vec<String>,
 }
 
 const fn default_check_timeout_secs() -> u64 {
@@ -114,6 +121,8 @@ impl Default for ProjectConfig {
             setup: Vec::new(),
             checks: Vec::new(),
             check_timeout_secs: DEFAULT_CHECK_TIMEOUT_SECS,
+            documents: Vec::new(),
+            document_exclusions: Vec::new(),
         }
     }
 }
@@ -221,6 +230,42 @@ pub struct Change {
     pub no_reproduction_reason: Option<String>,
     #[serde(default)]
     pub tasks: Vec<Task>,
+    #[serde(default)]
+    pub sources: Vec<SourceUse>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+}
+
+/// Fuente en la que se apoya la propuesta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceUse {
+    pub id: String,
+    #[serde(rename = "use")]
+    pub purpose: String,
+}
+
+/// Resultado de buscar en los documentos del proyecto durante la redacción.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Knowledge {
+    #[serde(default)]
+    pub feedback: Option<String>,
+    #[serde(default)]
+    pub files: usize,
+    #[serde(default)]
+    pub unreadable: Vec<Unreadable>,
+    #[serde(default)]
+    pub queries: Vec<String>,
+    #[serde(default)]
+    pub fragments: Vec<KnowledgeFragment>,
+}
+
+/// Fragmento de documento con el identificador que usa el redactor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeFragment {
+    pub id: String,
+    #[serde(flatten)]
+    pub fragment: Fragment,
 }
 
 /// Tarea de implementación del cambio.
@@ -459,6 +504,8 @@ mod tests {
                     command: "node --test".to_owned(),
                 }],
                 check_timeout_secs: 900,
+                documents: Vec::new(),
+                document_exclusions: Vec::new(),
             },
             models: Models::default(),
             kind: RunKind::Bug,
@@ -502,6 +549,8 @@ mod tests {
                     reproduces: vec!["tests".to_owned()],
                     may_edit_reproduction: true,
                 }],
+                sources: Vec::new(),
+                conflicts: Vec::new(),
             }),
             spec_reviews: vec![Review {
                 kind: ReviewKind::Comprehension,
@@ -562,6 +611,7 @@ mod tests {
                     duration_ms: 100,
                 }],
             }),
+            knowledge: None,
             calls: vec![CallRecord {
                 role: Role::Implementer,
                 choice: ModelChoice {
@@ -596,7 +646,7 @@ mod tests {
             r#""request":"Añade envío gratis","#,
             r#""project":{"repo":"/tmp/proyecto","baseBranch":"main","#,
             r#""setup":["npm ci"],"checks":[{"name":"tests","command":"node --test"}],"#,
-            r#""checkTimeoutSecs":900},"#,
+            r#""checkTimeoutSecs":900,"documents":[],"documentExclusions":[]},"#,
             r#""models":{"drafter":{"cli":"claude","model":"claude-opus-5-6"},"#,
             r#""reviewer":{"cli":"claude","model":"claude-opus-5-6"},"#,
             r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"}},"#,
@@ -614,7 +664,7 @@ mod tests {
             r#""tasks":[{"title":"Implementar","#,
             r#""instructions":"Hazlo.","files":["src/carrito.js"],"commit":"aaa111","#,
             r#""lastFailure":"falló","reproduces":["tests"],"#,
-            r#""mayEditReproduction":true}]},"#,
+            r#""mayEditReproduction":true}],"sources":[],"conflicts":[]},"#,
             r#""specReviews":[{"kind":"comprehension","round":1,"summary":"Se entiende","#,
             r#""findings":[{"blocking":true,"quote":"total negativo","problem":"Falla","#,
             r#""suggestion":"Corrígelo"}]}],"#,
@@ -634,6 +684,7 @@ mod tests {
             r#""reproductionChanged":true,"#,
             r#""checks":[{"name":"tests","passed":true,"failedBefore":false,"#,
             r#""timedOut":false,"outputTail":"ok","durationMs":100}]},"#,
+            r#""knowledge":null,"#,
             r#""calls":[{"role":"implementer","choice":{"cli":"opencode","#,
             r#""model":"opencode-go/deepseek-v4.1-flash"},"#,
             r#""usage":{"costUsd":0.01,"inputTokens":100,"outputTokens":20,"model":null},"#,
@@ -765,6 +816,8 @@ mod tests {
         assert_eq!(run.project.setup, Vec::<String>::new());
         assert_eq!(run.project.checks, Vec::<Check>::new());
         assert_eq!(run.project.check_timeout_secs, 1800);
+        assert!(run.project.documents.is_empty());
+        assert!(run.project.document_exclusions.is_empty());
         assert_eq!(run.base_commit, None);
         assert_eq!(run.head, None);
         assert!(!run.archived);
@@ -776,6 +829,7 @@ mod tests {
         assert!(!run.redrafted);
         assert!(!run.diff_fixed);
         assert_eq!(run.result, None);
+        assert_eq!(run.knowledge, None);
         assert!(run.calls.is_empty());
         assert_eq!(run.help, None);
         assert_eq!(run.kind, RunKind::Change);
@@ -793,6 +847,8 @@ mod tests {
         assert_eq!(change.overview, None);
         assert_eq!(change.no_reproduction_reason, None);
         assert!(change.tasks.is_empty());
+        assert!(change.sources.is_empty());
+        assert!(change.conflicts.is_empty());
 
         let task: Task = serde_json::from_value(json!({
             "title": "T",
@@ -818,6 +874,56 @@ mod tests {
         }))
         .unwrap();
         assert!(!feedback.after_code);
+    }
+
+    #[test]
+    fn knowledge_y_fuentes_se_serializan_con_la_forma_de_la_interfaz() {
+        let knowledge = Knowledge {
+            feedback: Some("comentario".to_owned()),
+            files: 2,
+            unreadable: vec![Unreadable {
+                path: "docs/escaneado.pdf".to_owned(),
+                reason: harness_knowledge::UnreadableReason::Scanned,
+            }],
+            queries: vec!["ajustes".to_owned()],
+            fragments: vec![KnowledgeFragment {
+                id: "D1".to_owned(),
+                fragment: Fragment {
+                    path: "docs/ipc.md".to_owned(),
+                    section: Some("Ajustes".to_owned()),
+                    page: Some(3),
+                    text: "Texto".to_owned(),
+                },
+            }],
+        };
+        let value = serde_json::to_value(&knowledge).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "feedback": "comentario",
+                "files": 2,
+                "unreadable": [{"path": "docs/escaneado.pdf", "reason": "scanned"}],
+                "queries": ["ajustes"],
+                "fragments": [{
+                    "id": "D1",
+                    "path": "docs/ipc.md",
+                    "section": "Ajustes",
+                    "page": 3,
+                    "text": "Texto"
+                }]
+            })
+        );
+        let parsed: Knowledge = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, knowledge);
+
+        let source = SourceUse {
+            id: "D1".to_owned(),
+            purpose: "Para qué".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&source).unwrap(),
+            json!({"id": "D1", "use": "Para qué"})
+        );
     }
 
     #[test]
@@ -891,7 +997,10 @@ mod tests {
         assert_eq!(models.reviewer.model, "claude-opus-5-6");
         assert_eq!(models.implementer.cli, ExecCli::OpenCode);
         assert_eq!(models.implementer.model, "opencode-go/deepseek-v4.1-flash");
-        assert_eq!(ProjectConfig::default().check_timeout_secs, 1800);
+        let project = ProjectConfig::default();
+        assert_eq!(project.check_timeout_secs, 1800);
+        assert!(project.documents.is_empty());
+        assert!(project.document_exclusions.is_empty());
     }
 
     #[test]

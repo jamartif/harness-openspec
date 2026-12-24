@@ -4,7 +4,9 @@ use harness_core::{ApprovalView, Models, RunKind};
 use tauri::State;
 
 use crate::error::AppError;
-use crate::projects::{AddProjectResult, CommandSuggestion, Project, ProjectBranches};
+use crate::projects::{
+    AddProjectResult, CommandSuggestion, DocumentsReport, Project, ProjectBranches,
+};
 use crate::runs::{DecisionInput, RunDetails, RunEvents, RunList, RunManager};
 
 // ---------------------------------------------------------------------------
@@ -32,6 +34,14 @@ pub async fn suggest_commands(
 
 pub async fn update_project(manager: &RunManager, project: Project) -> Result<Project, AppError> {
     manager.update_project(project).await
+}
+
+pub async fn check_documents(
+    manager: &RunManager,
+    documents: Vec<String>,
+    exclusions: Vec<String>,
+) -> Result<DocumentsReport, AppError> {
+    manager.check_documents(documents, exclusions).await
 }
 
 pub async fn remove_project(manager: &RunManager, id: &str) -> Result<(), AppError> {
@@ -159,6 +169,15 @@ pub async fn tauri_update_project(
     update_project(manager.inner(), project).await
 }
 
+#[tauri::command(rename = "check_documents")]
+pub async fn tauri_check_documents(
+    manager: State<'_, RunManager>,
+    documents: Vec<String>,
+    exclusions: Vec<String>,
+) -> Result<DocumentsReport, AppError> {
+    check_documents(manager.inner(), documents, exclusions).await
+}
+
 #[tauri::command(rename = "remove_project")]
 pub async fn tauri_remove_project(
     manager: State<'_, RunManager>,
@@ -252,6 +271,7 @@ pub async fn tauri_discard_run(manager: State<'_, RunManager>, id: String) -> Re
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::fs;
     use std::sync::Arc;
 
     use crate::commands;
@@ -373,7 +393,20 @@ mod tests {
         assert_keys(&added_json["project"], &["config", "id", "models", "name"]);
         assert_keys(
             &added_json["project"]["config"],
-            &["baseBranch", "checkTimeoutSecs", "checks", "repo", "setup"],
+            &[
+                "baseBranch",
+                "checkTimeoutSecs",
+                "checks",
+                "documentExclusions",
+                "documents",
+                "repo",
+                "setup",
+            ],
+        );
+        assert_eq!(added_json["project"]["config"]["documents"], json!([]));
+        assert_eq!(
+            added_json["project"]["config"]["documentExclusions"],
+            json!([])
         );
         assert_keys(
             &added_json["project"]["models"],
@@ -406,6 +439,30 @@ mod tests {
             })
         );
         assert_keys(&suggestion_json["checks"][0], &["command", "name"]);
+
+        let docs = env.tmp_path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("guia.md"), "# Guía\n\nContenido.\n").unwrap();
+        let missing = env.tmp_path().join("no-existe");
+        let report = commands::check_documents(
+            &env.manager,
+            vec![
+                docs.to_string_lossy().into_owned(),
+                missing.to_string_lossy().into_owned(),
+            ],
+            vec![],
+        )
+        .await
+        .unwrap();
+        let report_json = serde_json::to_value(&report).unwrap();
+        assert_keys(
+            &report_json,
+            &["files", "unmatchedExclusions", "unreadable"],
+        );
+        assert_eq!(report_json["files"], 1);
+        assert_eq!(report_json["unmatchedExclusions"], json!([]));
+        assert_keys(&report_json["unreadable"][0], &["path", "reason"]);
+        assert_eq!(report_json["unreadable"][0]["reason"], "missingFolder");
 
         let started = Arc::new(Notify::new());
         env.runner.push(
@@ -443,6 +500,7 @@ mod tests {
                 "help",
                 "id",
                 "kind",
+                "knowledge",
                 "models",
                 "phase",
                 "project",
@@ -679,6 +737,7 @@ mod tests {
                 "help",
                 "id",
                 "kind",
+                "knowledge",
                 "models",
                 "phase",
                 "project",
@@ -694,12 +753,14 @@ mod tests {
         assert_keys(
             &bug_json["change"],
             &[
+                "conflicts",
                 "diagnosis",
                 "id",
                 "noReproductionReason",
                 "openQuestions",
                 "overview",
                 "skipSpecs",
+                "sources",
                 "tasks",
                 "title",
             ],

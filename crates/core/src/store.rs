@@ -69,6 +69,11 @@ impl Store {
         Ok(self.run_dir(id)?.join("lock"))
     }
 
+    /// Carpeta de la caché de documentos del proyecto.
+    pub fn knowledge_dir(&self) -> PathBuf {
+        self.root.join("knowledge")
+    }
+
     /// Crea la estructura de una ejecución nueva y guarda `run.json`.
     pub fn create(&self, run: &Run) -> Result<(), CoreError> {
         validate_id(&run.id)?;
@@ -338,6 +343,8 @@ mod tests {
                 setup: Vec::new(),
                 checks: Vec::new(),
                 check_timeout_secs: 1800,
+                documents: Vec::new(),
+                document_exclusions: Vec::new(),
             },
             models: Models::default(),
             kind: crate::model::RunKind::Change,
@@ -354,6 +361,7 @@ mod tests {
             diff_fixed: false,
             reproduction: None,
             result: None,
+            knowledge: None,
             calls: Vec::new(),
             help: None,
         }
@@ -390,6 +398,7 @@ mod tests {
             store.lock_path(&run.id).unwrap(),
             store.run_dir(&run.id).unwrap().join("lock")
         );
+        assert_eq!(store.knowledge_dir(), dir.path().join("knowledge"));
         assert!(store.workspace_dir(&run.id).unwrap().is_dir());
         assert!(store.reviews_dir(&run.id).unwrap().is_dir());
         assert!(store.procs_dir(&run.id).unwrap().is_dir());
@@ -659,8 +668,13 @@ mod tests {
         let run = store.load(id).unwrap();
         assert_eq!(run.kind, crate::model::RunKind::Change);
         assert!(run.reproduction.is_none());
+        assert!(run.knowledge.is_none());
+        assert!(run.project.documents.is_empty());
+        assert!(run.project.document_exclusions.is_empty());
         assert!(!run.baseline[0].timed_out);
         let change = run.change.unwrap();
+        assert!(change.sources.is_empty());
+        assert!(change.conflicts.is_empty());
         assert!(change.diagnosis.is_none());
         assert!(change.no_reproduction_reason.is_none());
         assert!(change.tasks[0].reproduces.is_empty());

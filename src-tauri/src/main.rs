@@ -38,6 +38,7 @@ fn main() {
             commands::tauri_project_branches,
             commands::tauri_suggest_commands,
             commands::tauri_update_project,
+            commands::tauri_check_documents,
             commands::tauri_remove_project,
             commands::tauri_list_runs,
             commands::tauri_get_run,

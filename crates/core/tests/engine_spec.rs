@@ -2022,6 +2022,8 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
         setup: Vec::new(),
         checks: Vec::new(),
         check_timeout_secs: 30,
+        documents: Vec::new(),
+        document_exclusions: Vec::new(),
     };
     let run = engine
         .start(NewRun {
@@ -2077,6 +2079,8 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
         diagnosis: None,
         reproduction: None,
         no_reproduction_reason: None,
+        sources: None,
+        conflicts: None,
     };
     runner.reply_json("drafter", serde_json::to_value(draft).unwrap());
     runner.reply_json(

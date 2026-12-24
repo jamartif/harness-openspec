@@ -22,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 const AYUDA: &str = "\
 Uso:
   run <repo> <rama> <petición> [--bug] [--setup CMD]... [--check NOMBRE=CMD]...
-      [--data DIR] [--drafter cli:modelo] [--reviewer cli:modelo]
-      [--implementer cli:modelo]
+      [--docs CARPETA]... [--data DIR] [--drafter cli:modelo]
+      [--reviewer cli:modelo] [--implementer cli:modelo]
   run --resume <id> --data DIR [--drafter cli:modelo]
       [--reviewer cli:modelo] [--implementer cli:modelo]
 
@@ -34,6 +34,7 @@ Opciones:
   --bug                   La petición describe un bug que hay que reproducir.
   --setup CMD             Comando de preparación; se puede repetir.
   --check NOMBRE=CMD      Comprobación del proyecto; se puede repetir.
+  --docs CARPETA          Carpeta de documentos del proyecto; se puede repetir.
   --data DIR              Carpeta de datos. Por omisión:
                           ~/Library/Application Support/harness-openspec-cli
   --drafter cli:modelo    Agente que redacta la propuesta.
@@ -93,6 +94,7 @@ struct Parsed {
     setup: Vec<String>,
     checks: Vec<Check>,
     data: Option<PathBuf>,
+    docs: Vec<PathBuf>,
     overrides: Overrides,
     bug: bool,
 }
@@ -114,6 +116,7 @@ struct Prepared {
     data_dir: PathBuf,
     setup: Vec<String>,
     checks: Vec<Check>,
+    docs: Vec<PathBuf>,
     overrides: Overrides,
 }
 
@@ -175,6 +178,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     let mut setup = Vec::new();
     let mut checks = Vec::new();
     let mut data = None;
+    let mut docs = Vec::new();
     let mut overrides = Overrides::default();
     let mut bug = false;
     let mut options_done = false;
@@ -200,6 +204,13 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             }
             "--data" => {
                 data = Some(PathBuf::from(take_value(&args, &mut index, "--data")?));
+            }
+            "--docs" => {
+                let folder = take_value(&args, &mut index, "--docs")?;
+                if folder.trim().is_empty() {
+                    return Err("--docs requiere una carpeta no vacía".to_owned());
+                }
+                docs.push(PathBuf::from(folder));
             }
             "--bug" => {
                 bug = true;
@@ -267,6 +278,9 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         if !checks.is_empty() {
             return Err("--check no se puede usar con --resume".to_owned());
         }
+        if !docs.is_empty() {
+            return Err("--docs no se puede usar con --resume".to_owned());
+        }
         if bug {
             return Err("--bug no se puede usar con --resume".to_owned());
         }
@@ -294,6 +308,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         setup,
         checks,
         data,
+        docs,
         overrides,
         bug,
     })
@@ -350,11 +365,17 @@ fn prepare(parsed: Parsed) -> Result<Prepared, String> {
         }
     };
 
+    let docs = parsed
+        .docs
+        .iter()
+        .map(|folder| canonical_for_compare(folder))
+        .collect();
     Ok(Prepared {
         purpose,
         data_dir,
         setup: parsed.setup,
         checks: parsed.checks,
+        docs,
         overrides: parsed.overrides,
     })
 }
@@ -466,6 +487,8 @@ async fn run(prepared: Prepared, store: &Store, engine: &Engine) -> Result<u8, S
                         setup: prepared.setup,
                         checks: prepared.checks,
                         check_timeout_secs: harness_core::DEFAULT_CHECK_TIMEOUT_SECS,
+                        documents: prepared.docs,
+                        document_exclusions: Vec::new(),
                     },
                     models,
                     kind,

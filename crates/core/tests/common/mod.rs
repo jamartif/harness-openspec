@@ -248,6 +248,13 @@ pub fn function_name(req: &AgentRequest) -> String {
         .is_some()
     {
         "drafter".to_owned()
+    } else if req
+        .schema
+        .as_ref()
+        .and_then(|schema| schema.pointer("/properties/queries"))
+        .is_some()
+    {
+        "search".to_owned()
     } else if req.schema.is_some() {
         "reviewer".to_owned()
     } else if req.access == Access::EditFiles {
@@ -485,6 +492,8 @@ impl Fixture {
             setup: Vec::new(),
             checks: Vec::new(),
             check_timeout_secs: 30,
+            documents: Vec::new(),
+            document_exclusions: Vec::new(),
         }
     }
 

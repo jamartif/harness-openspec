@@ -4,16 +4,18 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use harness_agents::ModelChoice;
 use harness_core::{
-    new_id, suggest, suggest_wants, Check, Models, ProjectConfig, DEFAULT_CHECK_TIMEOUT_SECS,
+    new_id, suggest, suggest_wants, Check, Models, ProjectConfig, Store, DEFAULT_CHECK_TIMEOUT_SECS,
 };
+use harness_knowledge::{load, Unreadable};
 use harness_workspace::{inspect_source, source_files, WorkspaceError};
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use crate::error::AppError;
 
@@ -48,7 +50,19 @@ pub struct CommandSuggestion {
     pub checks: Vec<Check>,
 }
 
+/// Resultado de comprobar qué documentos se pueden leer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentsReport {
+    pub files: usize,
+    pub unreadable: Vec<Unreadable>,
+    pub unmatched_exclusions: Vec<String>,
+}
+
 const PROJECTS_FILE: &str = "projects.json";
+const FOLDER_ERROR: &str = "La carpeta no existe.";
+const DUPLICATE_FOLDER_ERROR: &str = "Esta carpeta ya está en la lista.";
+const EXCLUSION_ERROR: &str = "Escribe una ruta relativa a la carpeta de documentos.";
 const CHECK_TIMEOUT_MIN_SECS: u64 = 10;
 const CHECK_TIMEOUT_MAX_SECS: u64 = 14_400;
 
@@ -220,6 +234,8 @@ impl ProjectStore {
                 setup: Vec::new(),
                 checks: Vec::new(),
                 check_timeout_secs: DEFAULT_CHECK_TIMEOUT_SECS,
+                documents: Vec::new(),
+                document_exclusions: Vec::new(),
             },
             models: Models::default(),
         };
@@ -255,6 +271,35 @@ impl ProjectStore {
         Ok(CommandSuggestion {
             setup: suggestion.setup,
             checks: suggestion.checks,
+        })
+    }
+
+    /// Comprueba los documentos de las carpetas indicadas sin guardar cambios.
+    pub async fn check_documents(
+        &self,
+        documents: &[String],
+        exclusions: &[String],
+    ) -> Result<DocumentsReport, AppError> {
+        let mut fields = BTreeMap::new();
+        let exclusions = normalize_exclusions(exclusions, &mut fields);
+        if !fields.is_empty() {
+            return Err(AppError::invalid("Revisa los campos marcados.", fields));
+        }
+        let folders: Vec<PathBuf> = documents
+            .iter()
+            .map(|folder| PathBuf::from(folder.trim()))
+            .collect();
+        let cache_dir = Store::new(&self.root).knowledge_dir();
+        let cancel = CancellationToken::new();
+        let corpus = load(&folders, &exclusions, &cache_dir, None, &cancel)
+            .await
+            .map_err(|err| {
+                AppError::other(format!("No se pudieron leer los documentos: {err}."))
+            })?;
+        Ok(DocumentsReport {
+            files: corpus.files.len(),
+            unreadable: corpus.unreadable,
+            unmatched_exclusions: corpus.unmatched_exclusions,
         })
     }
 
@@ -319,6 +364,14 @@ impl ProjectStore {
             });
         }
 
+        let documents = normalize_documents(
+            &input.config.documents,
+            &stored.config.documents,
+            &mut fields,
+        );
+        let document_exclusions =
+            normalize_exclusions(&input.config.document_exclusions, &mut fields);
+
         let check_timeout_secs = input.config.check_timeout_secs;
         if !(CHECK_TIMEOUT_MIN_SECS..=CHECK_TIMEOUT_MAX_SECS).contains(&check_timeout_secs) {
             fields.insert(
@@ -374,6 +427,8 @@ impl ProjectStore {
                 setup,
                 checks,
                 check_timeout_secs,
+                documents,
+                document_exclusions,
             },
             models,
         };
@@ -397,6 +452,90 @@ impl ProjectStore {
             .ok_or_else(|| AppError::not_found("No se encontró el proyecto indicado."))?;
         projects.remove(position);
         self.save_locked(&projects)
+    }
+}
+
+fn normalize_documents(
+    raw: &[PathBuf],
+    stored: &[PathBuf],
+    fields: &mut BTreeMap<String, String>,
+) -> Vec<PathBuf> {
+    let mut documents = Vec::with_capacity(raw.len());
+    let mut seen = HashSet::new();
+    for (index, value) in raw.iter().enumerate() {
+        let text = value.to_string_lossy();
+        let trimmed = text.trim();
+        let already_stored = stored
+            .iter()
+            .find(|saved| saved.as_path() == Path::new(trimmed));
+        let canonical = if let Some(saved) = already_stored {
+            saved.clone()
+        } else {
+            let path = Path::new(trimmed);
+            if trimmed.is_empty() || !path.is_absolute() {
+                fields.insert(format!("documents.{index}"), FOLDER_ERROR.to_owned());
+                continue;
+            }
+            match fs::metadata(path) {
+                Ok(meta) if meta.is_dir() => {}
+                _ => {
+                    fields.insert(format!("documents.{index}"), FOLDER_ERROR.to_owned());
+                    continue;
+                }
+            }
+            match fs::canonicalize(path) {
+                Ok(canonical) => canonical,
+                Err(_) => {
+                    fields.insert(format!("documents.{index}"), FOLDER_ERROR.to_owned());
+                    continue;
+                }
+            }
+        };
+        if !seen.insert(canonical.clone()) {
+            fields.insert(
+                format!("documents.{index}"),
+                DUPLICATE_FOLDER_ERROR.to_owned(),
+            );
+            continue;
+        }
+        documents.push(canonical);
+    }
+    documents
+}
+
+fn normalize_exclusions(raw: &[String], fields: &mut BTreeMap<String, String>) -> Vec<String> {
+    let mut exclusions = Vec::with_capacity(raw.len());
+    for (index, value) in raw.iter().enumerate() {
+        match clean_exclusion(value) {
+            Some(clean) => exclusions.push(clean),
+            None => {
+                fields.insert(
+                    format!("documentExclusions.{index}"),
+                    EXCLUSION_ERROR.to_owned(),
+                );
+            }
+        }
+    }
+    exclusions
+}
+
+fn clean_exclusion(raw: &str) -> Option<String> {
+    let mut text = raw.trim();
+    while let Some(rest) = text.strip_prefix("./") {
+        text = rest;
+    }
+    text = text.trim_end_matches('/');
+    if text.is_empty() {
+        return None;
+    }
+    let path = Path::new(text);
+    if path
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+    {
+        Some(text.to_owned())
+    } else {
+        None
     }
 }
 
@@ -495,6 +634,8 @@ mod tests {
         assert_eq!(project.config.base_branch, "main");
         assert!(project.config.setup.is_empty());
         assert!(project.config.checks.is_empty());
+        assert!(project.config.documents.is_empty());
+        assert!(project.config.document_exclusions.is_empty());
         assert_eq!(
             project.config.check_timeout_secs,
             DEFAULT_CHECK_TIMEOUT_SECS
@@ -987,5 +1128,173 @@ mod tests {
                 .message
         );
         assert_eq!(err.message, "No existe la rama «rama-guardada».");
+    }
+    #[tokio::test]
+    async fn actualizar_valida_carpetas_y_exclusiones_de_documentos() {
+        let env = TestEnv::new();
+        let store = ProjectStore::new(&env.root);
+        let project = store.add(env.repo.to_str().unwrap()).await.unwrap().project;
+        let docs = env.tmp_path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        write_file(&docs, "guia.md", "# Guía\n\nContenido.\n");
+        let file = env.tmp_path().join("archivo.txt");
+        fs::write(&file, "x").unwrap();
+        let link = env.tmp_path().join("enlace-docs");
+        std::os::unix::fs::symlink(&docs, &link).unwrap();
+
+        let mut invalid = project.clone();
+        invalid.config.documents = vec![
+            PathBuf::from(""),
+            PathBuf::from("relativa"),
+            env.tmp_path().join("no-existe"),
+            file,
+            docs.clone(),
+            link,
+        ];
+        invalid.config.document_exclusions = vec![
+            String::new(),
+            "../fuera".to_owned(),
+            "./privado/".to_owned(),
+            "/abs".to_owned(),
+            "a/../b".to_owned(),
+            "privado2".to_owned(),
+        ];
+        let err = store.update(invalid).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        let fields = err.fields.expect("campos");
+        for index in [0, 1, 2, 3] {
+            assert_eq!(
+                fields
+                    .get(&format!("documents.{index}"))
+                    .map(String::as_str),
+                Some("La carpeta no existe."),
+                "{fields:?}"
+            );
+        }
+        assert_eq!(
+            fields.get("documents.5").map(String::as_str),
+            Some("Esta carpeta ya está en la lista.")
+        );
+        for index in [0, 1, 3, 4] {
+            assert_eq!(
+                fields
+                    .get(&format!("documentExclusions.{index}"))
+                    .map(String::as_str),
+                Some("Escribe una ruta relativa a la carpeta de documentos."),
+                "{fields:?}"
+            );
+        }
+        assert_eq!(fields.len(), 9, "{fields:?}");
+        assert_eq!(store.get(&project.id).unwrap(), project);
+
+        let mut valid = project.clone();
+        valid.config.documents = vec![docs.clone()];
+        valid.config.document_exclusions = vec!["./privado/".to_owned(), "privado2".to_owned()];
+        let updated = store.update(valid).await.unwrap();
+        assert_eq!(
+            updated.config.documents,
+            vec![fs::canonicalize(&docs).unwrap()]
+        );
+        assert_eq!(updated.config.document_exclusions, ["privado", "privado2"]);
+        assert_eq!(store.get(&project.id).unwrap(), updated);
+
+        let mut keep = updated.clone();
+        keep.name = "Otro".to_owned();
+        let kept = store.update(keep).await.unwrap();
+        assert_eq!(kept.config.documents, updated.config.documents);
+        assert_eq!(
+            kept.config.document_exclusions,
+            updated.config.document_exclusions
+        );
+    }
+
+    #[tokio::test]
+    async fn carpeta_guardada_que_desaparece_no_impide_guardar_otro_campo() {
+        let env = TestEnv::new();
+        let store = ProjectStore::new(&env.root);
+        let project = store.add(env.repo.to_str().unwrap()).await.unwrap().project;
+        let docs = env.tmp_path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        write_file(&docs, "guia.md", "Contenido.\n");
+        let mut with_docs = project.clone();
+        with_docs.config.documents = vec![docs.clone()];
+        let saved = store.update(with_docs).await.unwrap();
+        let canonical = fs::canonicalize(&docs).unwrap();
+        assert_eq!(saved.config.documents, vec![canonical.clone()]);
+        fs::remove_dir_all(&docs).unwrap();
+
+        let mut renamed = saved.clone();
+        renamed.name = "Sin documentos".to_owned();
+        let updated = store.update(renamed).await.unwrap();
+        assert_eq!(updated.name, "Sin documentos");
+        assert_eq!(updated.config.documents, vec![canonical.clone()]);
+        assert_eq!(store.get(&project.id).unwrap(), updated);
+
+        let new_docs = env.tmp_path().join("nuevos");
+        fs::create_dir_all(&new_docs).unwrap();
+        let mut added = saved.clone();
+        added.config.documents.push(new_docs.clone());
+        let updated = store.update(added).await.unwrap();
+        assert_eq!(
+            updated.config.documents,
+            vec![canonical, fs::canonicalize(&new_docs).unwrap()]
+        );
+
+        let mut missing = saved.clone();
+        missing.config.documents = vec![env.tmp_path().join("no-existe")];
+        let err = store.update(missing).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(
+            err.fields.unwrap().get("documents.0").map(String::as_str),
+            Some("La carpeta no existe.")
+        );
+    }
+
+    #[tokio::test]
+    async fn check_documents_cuenta_legibles_avisa_y_no_guarda_ni_llama_agentes() {
+        let env = TestEnv::new();
+        let docs = env.tmp_path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        write_file(&docs, "guia.md", "# Guía\n\nContenido sobre ajustes.\n");
+        let missing = env.tmp_path().join("no-existe");
+        let report = commands::check_documents(
+            &env.manager,
+            vec![
+                docs.to_string_lossy().into_owned(),
+                missing.to_string_lossy().into_owned(),
+            ],
+            vec!["privado".to_owned()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.files, 1);
+        assert_eq!(report.unmatched_exclusions, vec!["privado"]);
+        assert_eq!(report.unreadable.len(), 1);
+        assert_eq!(report.unreadable[0].path, missing.to_string_lossy());
+        assert_eq!(
+            report.unreadable[0].reason,
+            harness_core::UnreadableReason::MissingFolder
+        );
+        assert!(env.runner.requests().is_empty());
+        assert!(commands::list_projects(&env.manager)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let err = commands::check_documents(
+            &env.manager,
+            vec![docs.to_string_lossy().into_owned()],
+            vec!["../fuera".to_owned()],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(
+            err.fields
+                .unwrap()
+                .get("documentExclusions.0")
+                .map(String::as_str),
+            Some("Escribe una ruta relativa a la carpeta de documentos.")
+        );
     }
 }

@@ -5,7 +5,7 @@ PETICIÓN DEL USUARIO
 
 {{feedback}}
 
-ANTES DE REDACTAR
+{{documents}}ANTES DE REDACTAR
 1. Si existe AGENTS.md o CLAUDE.md en la raíz, léelo: son las reglas del proyecto.
 2. Lee openspec/specs/ para conocer los requisitos vigentes de la zona afectada.
 3. Busca la causa raíz siguiendo el código desde el síntoma; localiza quién llama, qué datos entran y qué ramas se toman. En cause cita archivos y funciones reales y distingue lo comprobado en el código de lo supuesto.

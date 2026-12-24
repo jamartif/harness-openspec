@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AppError;
-use crate::projects::{ensure_data_dir, AddProjectResult, Project, ProjectBranches, ProjectStore};
+use crate::projects::{
+    ensure_data_dir, AddProjectResult, DocumentsReport, Project, ProjectBranches, ProjectStore,
+};
 
 const START_BUSY: &str =
     "Ya hay una ejecución en marcha en este proyecto. Espera a que termine o ponla en pausa.";
@@ -437,6 +439,17 @@ impl RunManager {
 
     pub async fn update_project(&self, project: Project) -> Result<Project, AppError> {
         self.inner.projects.update(project).await
+    }
+
+    pub async fn check_documents(
+        &self,
+        documents: Vec<String>,
+        exclusions: Vec<String>,
+    ) -> Result<DocumentsReport, AppError> {
+        self.inner
+            .projects
+            .check_documents(&documents, &exclusions)
+            .await
     }
 
     pub async fn remove_project(&self, id: &str) -> Result<(), AppError> {

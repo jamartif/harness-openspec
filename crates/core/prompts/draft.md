@@ -5,7 +5,7 @@ PETICIÓN DEL USUARIO
 
 {{feedback}}
 
-ANTES DE REDACTAR
+{{documents}}ANTES DE REDACTAR
 1. Si existe AGENTS.md o CLAUDE.md en la raíz, léelo: son las reglas del proyecto.
 2. Lee openspec/specs/ para conocer los requisitos vigentes de la zona afectada.
 3. Localiza el código afectado, quién lo llama y sus tests. Comprueba cada afirmación en el código; no supongas.
