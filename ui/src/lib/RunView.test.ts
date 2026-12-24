@@ -900,6 +900,45 @@ describe('RunView: ayuda', () => {
     });
   }
 
+  it('lo que se pide al usuario va antes que los sucesos; al trabajar, después', async () => {
+    vi.useFakeTimers();
+    runEventsMock.mockResolvedValue({
+      events: [{ at: '1', kind: 'info', message: 'Evento 1' }],
+      total: 1,
+    });
+    const isBefore = (first: HTMLElement, second: HTMLElement) =>
+      (first.compareDocumentPosition(second) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0;
+
+    getRunMock.mockResolvedValue(helpDetails());
+    const help = renderRun();
+    await flushMicrotasks();
+    expect(
+      isBefore(
+        screen.getByRole('button', { name: 'Reintentar' }),
+        screen.getByRole('region', { name: 'Sucesos' }),
+      ),
+    ).toBe(true);
+    help.unmount();
+
+    getRunMock.mockResolvedValue(
+      makeRunDetails({
+        run: makeRun({ phase: { name: 'drafting' } }),
+        working: true,
+        workingSince: '2026-12-24T10:00:00Z',
+      }),
+    );
+    renderRun();
+    await flushMicrotasks();
+    expect(
+      isBefore(
+        screen.getByRole('region', { name: 'Sucesos' }),
+        screen.getByRole('region', { name: 'Acciones' }),
+      ),
+    ).toBe(true);
+  });
+
   it('muestra motivo y detalle, y reintenta con null si no cambian los modelos', async () => {
     vi.useFakeTimers();
     getRunMock

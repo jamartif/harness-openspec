@@ -864,6 +864,29 @@
   }
 </script>
 
+{#snippet eventLog()}
+  {#if events.length > 0}
+    <div class="events">
+      <h2 id="events-title">Sucesos</h2>
+      <div
+        class="events-scroll"
+        role="region"
+        aria-label="Sucesos"
+        bind:this={eventsEl}
+      >
+        <ol class="event-list">
+          {#each events as event, index (index)}
+            <li class="event {event.kind}">
+              <span class="event-kind">{EVENT_KIND_LABELS[event.kind]}</span>
+              <span class="event-message">{event.message}</span>
+            </li>
+          {/each}
+        </ol>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 <section class="run-view" aria-labelledby="run-view-title">
   {#if onBack}
     <button type="button" onclick={onBack}>Volver al proyecto</button>
@@ -929,27 +952,10 @@
           </p>
         {/if}
       </section>
+    {/if}
 
-      {#if events.length > 0}
-        <div class="events">
-          <h2 id="events-title">Sucesos</h2>
-          <div
-            class="events-scroll"
-            role="region"
-            aria-label="Sucesos"
-            bind:this={eventsEl}
-          >
-            <ol class="event-list">
-              {#each events as event, index (index)}
-                <li class="event {event.kind}">
-                  <span class="event-kind">{EVENT_KIND_LABELS[event.kind]}</span>
-                  <span class="event-message">{event.message}</span>
-                </li>
-              {/each}
-            </ol>
-          </div>
-        </div>
-      {/if}
+    {#if (workingNow || pausedNow) && !delivered && !discarded}
+      {@render eventLog()}
     {/if}
 
     {#if workingNow}
@@ -1157,6 +1163,11 @@
       </section>
     {:else if discarded}
       <p class="notice">La ejecución está descartada.</p>
+    {/if}
+
+    <!-- Si la ejecución espera al usuario, lo que se le pide va antes que el registro. -->
+    {#if !workingNow && !pausedNow && !delivered && !discarded}
+      {@render eventLog()}
     {/if}
   {:else}
     <p class="notice" role="status">No hay datos de la ejecución.</p>
