@@ -50,8 +50,8 @@ pub async fn run_command(
     }
     let duration_ms = u64::try_from(output.duration.as_millis()).unwrap_or(u64::MAX);
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     let timed_out = output.ending == Ending::TimedOut;
     let passed = output.ending == Ending::Exited(Some(0));
@@ -159,6 +159,53 @@ pub fn failure_text(results: &[&CheckResult]) -> String {
         text.push_str(&tails[index]);
     }
     text
+}
+
+/// Quita las secuencias de escape del terminal (colores, cursor, enlaces).
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            // CSI: termina en un carácter entre '@' y '~'.
+            Some('[') => {
+                chars.next();
+                while let Some(&next) = chars.peek() {
+                    if !(' '..='~').contains(&next) {
+                        break;
+                    }
+                    chars.next();
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            // OSC: termina en BEL o en ESC \; sin cierre, acaba con la línea.
+            Some(']') => {
+                while let Some(&next) = chars.peek() {
+                    if next == '\n' {
+                        break;
+                    }
+                    chars.next();
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' {
+                        if chars.peek() == Some(&'\\') {
+                            chars.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Junta salida estándar y de error conservando el final de cada una.
@@ -519,6 +566,37 @@ mod tests {
         let text = failure_text(&failed);
         assert!(text.contains("roto:"));
         assert!(text.contains("salida rota"));
+    }
+
+    #[test]
+    fn strip_ansi_quita_colores_y_enlaces_y_conserva_el_texto() {
+        assert_eq!(
+            strip_ansi("\u{1b}[32m✓\u{1b}[39m a[0] \u{1b}[1;31mñ\u{1b}[0m\n"),
+            "✓ a[0] ñ\n"
+        );
+        assert_eq!(
+            strip_ansi("\u{1b}]8;;http://x\u{7}ver\u{1b}]8;;\u{1b}\\ fin"),
+            "ver fin"
+        );
+        assert_eq!(strip_ansi("\u{1b}]sin cierre\nqueda"), "\nqueda");
+        assert_eq!(strip_ansi("corte \u{1b}["), "corte ");
+        assert_eq!(strip_ansi("corte \u{1b}[3\nqueda"), "corte \nqueda");
+    }
+
+    #[tokio::test]
+    async fn run_command_guarda_la_salida_sin_colores() {
+        let temp = tempdir().unwrap();
+        let outcome = run_command(
+            temp.path(),
+            "printf '\\033[31mrojo\\033[0m\\n'; printf '\\033[33maviso\\033[0m\\n' >&2; exit 1",
+            Duration::from_secs(10),
+            search_path(),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.output_tail, "rojo\naviso\n");
     }
 
     #[test]

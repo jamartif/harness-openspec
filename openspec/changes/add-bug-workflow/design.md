@@ -72,7 +72,7 @@ Si al redactar ya existe `run.reproduction`, todas las tareas del borrador lleva
    **Cualquier hallazgo que el revisor marque como bloqueante hace fallar el intento, aunque su cita no sea válida.** Es la única barrera contra un fallo por otro motivo, así que ante la duda no se acepta. El texto del intento fallido son esos hallazgos. No se guarda en `specReviews` ni en `diffReviews`; su llamada sí en `run.calls`.
 5. Si todo va bien: `mark_task`, commit y `run.reproduction`. `run.result` se rellena como hoy y contiene las comprobaciones en rojo.
 
-Salida de las comprobaciones: `run_command` junta salida estándar y de error y guarda los últimos 6000 caracteres; con `cargo test`, los avisos de compilación pueden expulsar el nombre del test. Cambia para todas: si no caben, la de error se recorta a sus últimos 1500 caracteres y la estándar ocupa el resto; si a una le sobra espacio, lo aprovecha la otra. El orden no cambia.
+Salida de las comprobaciones: `run_command` junta salida estándar y de error y guarda los últimos 6000 caracteres; con `cargo test`, los avisos de compilación pueden expulsar el nombre del test. Cambia para todas: si no caben, la de error se recorta a sus últimos 1500 caracteres y la estándar ocupa el resto; si a una le sobra espacio, lo aprovecha la otra. El orden no cambia. Antes se quitan las secuencias de color del terminal, que gastan espacio y ensucian la lectura.
 
 Funciones nuevas de `Workspace`, con las protecciones de `diff` (`--attr-source` y demás):
 
