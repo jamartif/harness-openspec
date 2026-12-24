@@ -314,6 +314,13 @@ Cambios: `add-drift-report`, `package-macos-app`
 
 **Salida:** la usamos para desarrollar el propio harness.
 
+**Comprobación de especificaciones** (`add-drift-report`, 24-12-2026, en la ventana con Claude Sonnet 5.6):
+
+- Sobre este repositorio dio 22 diferencias en 7 capacidades, contrastadas a mano: todas son ciertas. Cinco venían de cambios sin archivar; ahora se pide al agente que no informe de lo que ya recoge un cambio en curso. Las otras 17 se resuelven en `settle-spec-drift`.
+- En un proyecto pequeño con dos desviaciones preparadas, encontró la que nadie recogía, no informó de la que ya estaba en un cambio en curso y vio un test mal corregido.
+- Una petición preparada desde el informe corrigió solo la especificación y se entregó sin tocar el código.
+- Es cara en proyectos medianos: aquí, 4,7 millones de tokens de entrada (con caché) y 5,14 $ equivalentes en 3 minutos. La pantalla avisa antes de empezar.
+
 ### Futuro — Integraciones
 
 - Jira y Azure DevOps se conectan a `crates/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.

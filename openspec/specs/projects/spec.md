@@ -57,6 +57,10 @@ The system SHALL permitir quitar un proyecto de la lista sin borrar su repositor
 - **WHEN** el usuario intenta quitar un proyecto con una ejecución en marcha
 - **THEN** se rechaza y se pide pausarla antes
 
+#### Scenario: Comprobación de especificaciones en marcha
+- **WHEN** se están comprobando las especificaciones del proyecto
+- **THEN** no se quita y se pide cancelar antes la comprobación
+
 ### Requirement: Riesgos a la vista
 The system SHALL avisar, donde se configuran las comprobaciones, de que ejecutan código escrito por agentes con los permisos del usuario, y de que el código del proyecto se envía a los proveedores de los modelos elegidos.
 

@@ -11,6 +11,8 @@ Para cada requisito, busca en el código dónde se cumple, incluidos sus escenar
 QUÉ INFORMAR
 Informa solo de lo que no coincide. No informes de lo que coincide, de estilo, de nombres ni de requisitos que el código no puede demostrar (organización, plazos). Si todo coincide, differences va vacío.
 
+Si un cambio en curso (una carpeta de openspec/changes/ que no sea archive) ya recoge esa diferencia, tampoco informes de ella: la especificación se actualizará al archivarlo.
+
 Por cada diferencia:
 - requirement: el nombre exacto del requisito, como aparece en la lista.
 - kind: missing si no hay rastro tras buscarlo; deviation si el código hace otra cosa.

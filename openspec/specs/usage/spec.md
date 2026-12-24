@@ -22,6 +22,10 @@ The system SHALL mostrar, para cada proyecto, las llamadas, los tokens, el coste
 - **WHEN** el proyecto no tiene ejecuciones con llamadas
 - **THEN** se dice que todavía no hay nada que medir
 
+#### Scenario: Comprobación de especificaciones
+- **WHEN** se han comprobado las especificaciones, aunque se cancelara
+- **THEN** sus llamadas cuentan en el uso del proyecto
+
 ### Requirement: Comparar modelos que implementan
 The system SHALL mostrar, por cada modelo que implementa, las tareas hechas, las resueltas a la primera, las que necesitaron refuerzo, los bloqueantes de la revisión y los tokens y el coste por tarea hecha.
 

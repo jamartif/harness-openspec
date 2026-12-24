@@ -309,7 +309,8 @@
     <p class="hint">
       Usa el modelo que revisa ({project.models.reviewer.model}, {CLI_NAMES[
         project.models.reviewer.cli
-      ]}) y gasta cuota: una llamada por capacidad.
+      ]}). Gasta bastante cuota: una llamada por capacidad, y cada una
+      recorre el proyecto.
     </p>
   </header>
 

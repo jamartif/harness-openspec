@@ -7,4 +7,4 @@ Dependencias: 1.1 y 1.2 pueden ir a la vez; 2.1, al final.
 
 ## 2. Cierre
 
-- [ ] 2.1 (Orquestador) Comprobar este mismo repositorio en la ventana y revisar a mano cada diferencia; actualizar `README.md` y `docs/PLAN.md`
+- [x] 2.1 (Orquestador) Comprobar este mismo repositorio en la ventana y revisar a mano cada diferencia; actualizar `README.md` y `docs/PLAN.md`

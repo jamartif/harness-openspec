@@ -1,8 +1,10 @@
+# drift Specification
+
 ## Purpose
 
 Avisar de las especificaciones de un proyecto que ya no describen su código.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Comparar especificaciones y código
 The system SHALL comparar, cuando el usuario lo pida, cada capacidad de `openspec/specs/` con el código del último commit de la rama de partida, mediante agentes de solo lectura. SHALL NOT modificar el repositorio del usuario ni comprobar por su cuenta.
@@ -14,6 +16,10 @@ The system SHALL comparar, cuando el usuario lo pida, cada capacidad de `openspe
 #### Scenario: Todo coincide
 - **WHEN** no se encuentra ninguna diferencia
 - **THEN** se dice, y se recuerda que no es una garantía
+
+#### Scenario: Cambio en curso
+- **WHEN** una diferencia ya está recogida en un cambio sin archivar de `openspec/changes/`
+- **THEN** se pide al agente que no informe de ella
 
 #### Scenario: Sin especificaciones
 - **WHEN** el proyecto no tiene especificaciones

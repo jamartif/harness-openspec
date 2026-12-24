@@ -163,7 +163,7 @@ describe('ProjectDrift', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        /Usa el modelo que revisa \(claude-opus-5-6, Claude\) y gasta cuota: una llamada por capacidad\./,
+        /Usa el modelo que revisa \(claude-opus-5-6, Claude\)\. Gasta bastante cuota: una llamada por capacidad, y cada una recorre el proyecto\./,
       ),
     ).toBeInTheDocument();
     expect(
