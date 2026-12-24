@@ -11,7 +11,7 @@
 
 - [ ] 1.1 Crear `crates/runner`; verificar con tests de código de salida, stdin, límite de tiempo, cancelación, proceso en segundo plano con la salida abierta (termina a tiempo, conserva la salida y el proceso muere), abandono del future, `kill_leftovers` con un grupo vivo, uno ya terminado y uno con otra hora de inicio, cancelación justo al terminar repetida 50 veces, salida recortada por el principio y entorno filtrado
 - [ ] 1.2 Crear `crates/workspace`; verificar con repositorios temporales cada regla del diseño: origen intacto (HEAD, rama, archivos y configuración) tras crear y entregar, origen sucio, rama inexistente, `.git` sustituido por un agente, enlaces hacia fuera, internos, rotos y hacia un `.env`, `.env` con y sin seguimiento, configuración de OpenCode, `unshield` repetido y con `shield` interrumpido en cada paso, push desde la copia rechazado, ajustes globales de git hostiles (`diff.external`, `status.showUntrackedFiles=no`), cambios en `openspec/`, enlace nuevo, rutas con espacios y tildes, y entrega nueva, repetida y con la rama ocupada
-- [ ] 1.3 Crear `fixtures/demo`; verificar que `node --test` pasa y que el bug descrito en su README se reproduce a mano
+- [x] 1.3 Crear `fixtures/demo`; verificar que `node --test` pasa y que el bug descrito en `fixtures/README.md` se reproduce a mano
 
 ## 2. Agentes y estado
 

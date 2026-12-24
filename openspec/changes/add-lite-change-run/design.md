@@ -231,7 +231,7 @@ Respuesta: `{"summary":"","findings":[{"blocking":true,"quote":"","problem":"","
 
 ### Demostración y programa de terminal
 
-- `fixtures/demo`: proyecto Node sin dependencias (`node --test`) con `src/carrito.js` y sus tests. Tiene un bug conocido sin test (un descuento del 100 % o más da un total negativo) y una mejora conocida (envío gratis a partir de un importe). `fixtures/demo/README.md` explica ambos.
+- `fixtures/demo`: proyecto Node sin dependencias (`node --test`) con `src/carrito.js` y sus tests. Tiene un bug conocido sin test (un descuento del 100 % o más da un total negativo) y una mejora conocida (envío gratis a partir de un importe). `fixtures/README.md` explica ambos, fuera de la demo para que los agentes no lean la solución.
 - `crates/core/examples/run.rs`: `run <repo> <rama> <petición> [--setup CMD]... [--check NOMBRE=CMD]... [--data DIR] [--implementer cli:modelo] [--drafter cli:modelo] [--reviewer cli:modelo]`, y `run --resume <id> --data DIR`. Muestra los eventos, enseña la propuesta o el resultado y pregunta por la entrada estándar: `a` aprobar, `c <comentario>` pedir cambios en el código o en la propuesta que se muestra, `e <comentario>` cambiar lo especificado (solo al ver el resultado), `q` salir. En `NeedsHelp` muestra el motivo y admite `r` reintentar, `d` descartar y `q`. Con `--resume` se admiten `--drafter`, `--reviewer` e `--implementer`, que se pasan a `retry`. SIGINT y SIGTERM cancelan de forma ordenada. No aprueba nada solo.
 
 ## Risks / Trade-offs
