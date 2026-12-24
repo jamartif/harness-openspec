@@ -17,7 +17,15 @@ pub struct Store {
 
 /// Bloqueo exclusivo de una ejecución; se libera al soltarlo.
 pub struct RunLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for RunLock {
+    /// Un proceso recién lanzado puede heredar el descriptor por un instante:
+    /// cerrarlo no bastaría para liberar el bloqueo.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl Store {
@@ -218,7 +226,7 @@ impl Store {
             .open(&path)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         match file.try_lock() {
-            Ok(()) => Ok(RunLock { _file: file }),
+            Ok(()) => Ok(RunLock { file }),
             Err(TryLockError::WouldBlock) => Err(CoreError::Busy),
             Err(TryLockError::Error(err)) => Err(err.into()),
         }
@@ -561,6 +569,8 @@ mod tests {
         assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
         drop(other);
         assert!(matches!(store.lock(id), Err(CoreError::Busy)));
+        // Como un proceso hijo que aún conserva el descriptor heredado.
+        let inherited = lock.file.try_clone().unwrap();
         drop(lock);
 
         let other = OpenOptions::new()
@@ -570,6 +580,7 @@ mod tests {
             .unwrap();
         other.try_lock().unwrap();
         drop(other);
+        drop(inherited);
         let lock = store.lock(id).unwrap();
         drop(lock);
         assert!(store.lock(id).is_ok());

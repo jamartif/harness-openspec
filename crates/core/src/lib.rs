@@ -1,6 +1,7 @@
 //! Motor del flujo: estado, almacén, OpenSpec, comprobaciones y fases.
 
 pub mod checks;
+pub mod engine;
 pub mod findings;
 pub mod model;
 pub mod openspec;
@@ -8,6 +9,7 @@ pub mod prompts;
 pub mod store;
 
 pub use checks::{failure_text, regressions, run_checks, run_command, CommandResult};
+pub use engine::{Decision, Engine, NewRun, Scope};
 pub use findings::{is_env_file, modified_tests, review_schema, validate_findings, ReviewOutput};
 pub use model::{
     is_valid_id, new_id, now_rfc3339, CallRecord, Change, Check, CheckResult, CoreError, Event,

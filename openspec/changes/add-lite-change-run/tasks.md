@@ -21,7 +21,7 @@
 
 ## 3. Motor
 
-- [ ] 3.1 Añadir `crates/core/src/engine/` con las fases hasta `AwaitingSpec` y `decide`, `retry` y `discard`; verificar con un `AgentRunner` falso y un `openspec` falso cada escenario de las specs hasta esa fase, incluidas la cancelación, la reanudación tras un cierre entre el commit y el guardado, el bloqueo ocupado y rutas de tareas fuera del repositorio
+- [x] 3.1 Añadir `crates/core/src/engine/` con las fases hasta `AwaitingSpec` y `decide`, `retry` y `discard`; verificar con un `AgentRunner` falso y un `openspec` falso cada escenario de las specs hasta esa fase, incluidas la cancelación, la reanudación tras un cierre entre el commit y el guardado, el bloqueo ocupado y rutas de tareas fuera del repositorio
 - [ ] 3.2 Completar el motor desde `Implementing` hasta `Delivered`; verificar igual el resto de escenarios, incluidos el cierre en cada intento, el test roto, la rama ocupada, liberada y reintentada, y la petición de cambios en el código y en lo especificado
 
 ## 4. Demostración

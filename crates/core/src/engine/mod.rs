@@ -1,0 +1,374 @@
+//! Motor del flujo: ejecución de fases, aprobaciones y reanudación.
+
+mod calls;
+mod draft;
+mod prepare;
+mod review;
+
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use harness_agents::{AgentRunner, SearchDirs};
+use harness_runner::kill_leftovers;
+use harness_workspace::Workspace;
+use tokio_util::sync::CancellationToken;
+
+use crate::model::{
+    new_id, now_rfc3339, CoreError, EventKind, Feedback, Help, Models, Phase, ProjectConfig, Run,
+};
+use crate::store::Store;
+
+/// Límites de tiempo de las llamadas a agentes.
+#[derive(Debug, Clone, Copy)]
+#[doc(hidden)]
+pub struct Limits {
+    pub drafter: Duration,
+    pub reviewer: Duration,
+    pub implementer: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            drafter: Duration::from_secs(30 * 60),
+            reviewer: Duration::from_secs(15 * 60),
+            implementer: Duration::from_secs(30 * 60),
+        }
+    }
+}
+
+/// Datos para iniciar una ejecución.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewRun {
+    pub request: String,
+    pub project: ProjectConfig,
+    pub models: Models,
+}
+
+/// Decisión del usuario en una aprobación.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Approve {
+        tree: String,
+    },
+    RequestChanges {
+        tree: String,
+        comment: String,
+        scope: Scope,
+    },
+}
+
+/// Alcance de una petición de cambios.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Code,
+    Spec,
+}
+
+/// Fallo interno de una fase.
+#[derive(Debug)]
+pub(super) enum PhaseError {
+    Cancelled,
+    Help { reason: String, detail: String },
+    Store(CoreError),
+}
+
+impl PhaseError {
+    pub(super) fn help(reason: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self::Help {
+            reason: reason.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+pub(super) type PhaseResult<T> = Result<T, PhaseError>;
+
+/// Motor del flujo ligero.
+pub struct Engine {
+    store: Store,
+    runner: Arc<dyn AgentRunner>,
+    dirs: SearchDirs,
+    limits: Limits,
+}
+
+impl Engine {
+    pub fn new(store: Store, runner: Arc<dyn AgentRunner>, dirs: SearchDirs) -> Self {
+        Self::with_limits(store, runner, dirs, Limits::default())
+    }
+
+    #[doc(hidden)]
+    pub fn with_limits(
+        store: Store,
+        runner: Arc<dyn AgentRunner>,
+        dirs: SearchDirs,
+        limits: Limits,
+    ) -> Self {
+        Self {
+            store,
+            runner,
+            dirs,
+            limits,
+        }
+    }
+
+    pub fn start(&self, new: NewRun) -> Result<Run, CoreError> {
+        let id = new_id()?;
+        let created_at = now_rfc3339()?;
+        let run = Run {
+            id,
+            created_at,
+            request: new.request,
+            project: new.project,
+            models: new.models,
+            phase: Phase::Preparing,
+            base_commit: None,
+            head: None,
+            archived: false,
+            baseline: Vec::new(),
+            change: None,
+            spec_reviews: Vec::new(),
+            diff_reviews: Vec::new(),
+            spec_feedback: None,
+            redrafted: false,
+            diff_fixed: false,
+            result: None,
+            calls: Vec::new(),
+            help: None,
+        };
+        self.store.create(&run)?;
+        Ok(run)
+    }
+
+    pub async fn advance(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+        on_change: &(dyn Fn(&Run) + Send + Sync),
+    ) -> Result<Run, CoreError> {
+        let _lock = self.store.lock(id)?;
+        let mut run = self.store.load(id)?;
+        let procs = self.store.procs_dir(id)?;
+        kill_leftovers(&procs)?;
+
+        loop {
+            let phase = run.phase.clone();
+            if !matches!(
+                phase,
+                Phase::Preparing | Phase::Drafting | Phase::ReviewingSpec
+            ) {
+                return Ok(run);
+            }
+
+            let label = phase_label(&phase);
+            self.store
+                .append_event(id, EventKind::Info, &format!("Fase {label}: inicio"))?;
+            let result = self.execute_phase(&mut run, &phase, cancel, &procs).await;
+            self.store
+                .append_event(id, EventKind::Info, &format!("Fase {label}: fin"))?;
+
+            match result {
+                Ok(()) => {
+                    self.store.save(&run)?;
+                    on_change(&run);
+                }
+                Err(PhaseError::Cancelled) => {
+                    self.store.save(&run)?;
+                    on_change(&run);
+                    return Err(CoreError::Cancelled);
+                }
+                Err(PhaseError::Help { reason, detail }) => {
+                    run.phase = Phase::NeedsHelp;
+                    run.help = Some(Help {
+                        reason,
+                        detail,
+                        resume_phase: phase,
+                    });
+                    self.store.save(&run)?;
+                    on_change(&run);
+                    return Ok(run);
+                }
+                Err(PhaseError::Store(err)) => return Err(err),
+            }
+        }
+    }
+
+    async fn execute_phase(
+        &self,
+        run: &mut Run,
+        phase: &Phase,
+        cancel: &CancellationToken,
+        procs: &Path,
+    ) -> PhaseResult<()> {
+        match phase {
+            Phase::Preparing => prepare::prepare(self, run, cancel, procs).await,
+            Phase::Drafting => draft::drafting(self, run, cancel, procs).await,
+            Phase::ReviewingSpec => review::reviewing_spec(self, run, cancel, procs).await,
+            _ => Ok(()),
+        }
+    }
+
+    pub async fn approval_tree(&self, id: &str) -> Result<String, CoreError> {
+        let _run = self.store.load(id)?;
+        let workspace_dir = self.store.workspace_dir(id)?;
+        let ws = Workspace::open(workspace_dir);
+        Ok(ws.head_tree().await?)
+    }
+
+    pub async fn decide(&self, id: &str, decision: Decision) -> Result<Run, CoreError> {
+        let _lock = self.store.lock(id)?;
+        let mut run = self.store.load(id)?;
+        if run.phase != Phase::AwaitingSpec {
+            return Err(CoreError::WrongPhase);
+        }
+
+        enum Action {
+            Approve,
+            RequestChanges(String),
+        }
+        let (tree, action) = match decision {
+            Decision::Approve { tree } => (tree, Action::Approve),
+            Decision::RequestChanges {
+                tree,
+                comment,
+                scope: _,
+            } => (tree, Action::RequestChanges(comment)),
+        };
+
+        let workspace_dir = self.store.workspace_dir(id)?;
+        let ws = Workspace::open(workspace_dir);
+        let current = ws.head_tree().await?;
+        if tree != current {
+            return Err(CoreError::StaleApproval);
+        }
+
+        match action {
+            Action::Approve => {
+                run.phase = Phase::Implementing {
+                    task: 0,
+                    attempt: 1,
+                };
+                self.store
+                    .append_event(id, EventKind::Info, "Propuesta aprobada")?;
+            }
+            Action::RequestChanges(comment) => {
+                run.spec_feedback = Some(Feedback {
+                    comment,
+                    after_code: false,
+                });
+                run.redrafted = false;
+                run.phase = Phase::Drafting;
+                self.store.append_event(
+                    id,
+                    EventKind::Info,
+                    "Cambios pedidos sobre la propuesta",
+                )?;
+            }
+        }
+        self.store.save(&run)?;
+        Ok(run)
+    }
+
+    pub async fn retry(&self, id: &str, models: Option<Models>) -> Result<Run, CoreError> {
+        let _lock = self.store.lock(id)?;
+        let mut run = self.store.load(id)?;
+        if run.phase != Phase::NeedsHelp {
+            return Err(CoreError::WrongPhase);
+        }
+        let Some(help) = run.help.take() else {
+            return Err(CoreError::WrongPhase);
+        };
+        run.phase = match help.resume_phase {
+            Phase::Implementing { task, .. } => Phase::Implementing { task, attempt: 1 },
+            other => other,
+        };
+        if let Some(models) = models {
+            run.models = models;
+        }
+        self.store.save(&run)?;
+        self.store
+            .append_event(id, EventKind::Info, "Reintento solicitado")?;
+        Ok(run)
+    }
+
+    pub async fn discard(&self, id: &str) -> Result<Run, CoreError> {
+        let _lock = self.store.lock(id)?;
+        let mut run = self.store.load(id)?;
+        if matches!(run.phase, Phase::Delivered | Phase::Discarded) {
+            return Err(CoreError::WrongPhase);
+        }
+        let procs = self.store.procs_dir(id)?;
+        if let Err(err) = kill_leftovers(&procs) {
+            let _ = self.store.append_event(
+                id,
+                EventKind::Warning,
+                &format!("No se pudieron terminar los procesos restantes: {err}"),
+            );
+        }
+        run.phase = Phase::Discarded;
+        run.help = None;
+        self.store.save(&run)?;
+
+        let workspace = self.store.workspace_dir(id)?;
+        let reviews = self.store.reviews_dir(id)?;
+        for dir in [workspace, reviews] {
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    let name = dir
+                        .file_name()
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| dir.display().to_string());
+                    self.store.append_event(
+                        id,
+                        EventKind::Warning,
+                        &format!("No se pudo borrar {name}: {err}"),
+                    )?;
+                }
+            }
+        }
+        Ok(run)
+    }
+
+    pub(super) fn event(&self, id: &str, kind: EventKind, message: &str) -> Result<(), PhaseError> {
+        self.store
+            .append_event(id, kind, message)
+            .map_err(PhaseError::Store)
+    }
+
+    pub(super) fn search_path(&self) -> PhaseResult<std::ffi::OsString> {
+        std::env::join_paths(self.dirs.as_slice().iter().map(|dir| dir.as_os_str())).map_err(
+            |err| PhaseError::help("No se pudo construir el PATH de búsqueda", err.to_string()),
+        )
+    }
+}
+
+fn phase_label(phase: &Phase) -> &'static str {
+    match phase {
+        Phase::Preparing => "Preparación",
+        Phase::Drafting => "Redacción",
+        Phase::ReviewingSpec => "Revisión de la propuesta",
+        Phase::AwaitingSpec => "Esperando aprobación de la propuesta",
+        Phase::Implementing { .. } => "Implementación",
+        Phase::ReviewingDiff => "Revisión del diff",
+        Phase::AwaitingResult => "Esperando aprobación del resultado",
+        Phase::Delivering => "Entrega",
+        Phase::Delivered => "Entregado",
+        Phase::Discarded => "Descartado",
+        Phase::NeedsHelp => "Necesita ayuda",
+    }
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("store", &self.store)
+            .field("dirs", &self.dirs)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
