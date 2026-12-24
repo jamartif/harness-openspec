@@ -1,13 +1,22 @@
 //! Motor del flujo: estado, almacén, OpenSpec, comprobaciones y fases.
 
+pub mod checks;
+pub mod findings;
 pub mod model;
+pub mod openspec;
 pub mod prompts;
 pub mod store;
 
+pub use checks::{failure_text, regressions, run_checks, run_command, CommandResult};
+pub use findings::{is_env_file, modified_tests, review_schema, validate_findings, ReviewOutput};
 pub use model::{
     is_valid_id, new_id, now_rfc3339, CallRecord, Change, Check, CheckResult, CoreError, Event,
     EventKind, Feedback, Finding, Help, Models, Phase, ProjectConfig, ResultSummary, Review,
     ReviewKind, Role, Run, Task, DEFAULT_CHECK_TIMEOUT_SECS,
+};
+pub use openspec::{
+    available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
+    DraftSpec, DraftTask, OpenSpec,
 };
 pub use prompts::{
     draft, draft_feedback_from_comment, draft_feedback_from_findings,
