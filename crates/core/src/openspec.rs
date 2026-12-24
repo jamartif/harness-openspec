@@ -768,6 +768,12 @@ impl OpenSpec {
                 output_summary(&output)
             )));
         }
+        if output.ending == Ending::Stopped {
+            return Err(CoreError::OpenSpec(format!(
+                "openspec validate se detuvo inesperadamente: {}",
+                output_summary(&output)
+            )));
+        }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let report: ValidateReport = serde_json::from_str(stdout.trim()).map_err(|err| {
             CoreError::OpenSpec(format!(
@@ -931,6 +937,10 @@ impl OpenSpec {
         match output.ending {
             Ending::Exited(Some(0)) => Ok(output),
             Ending::Cancelled => Err(CoreError::Cancelled),
+            Ending::Stopped => Err(CoreError::OpenSpec(format!(
+                "openspec {action} se detuvo inesperadamente: {}",
+                output_summary(&output)
+            ))),
             Ending::TimedOut => Err(CoreError::OpenSpec(format!(
                 "openspec {action} agotó el tiempo límite: {}",
                 output_summary(&output)

@@ -572,6 +572,7 @@ mod tests {
                     cost_usd: Some(0.01),
                     input_tokens: Some(100),
                     output_tokens: Some(20),
+                    model: None,
                 },
                 duration_ms: 1234,
                 ok: true,
@@ -635,7 +636,7 @@ mod tests {
             r#""timedOut":false,"outputTail":"ok","durationMs":100}]},"#,
             r#""calls":[{"role":"implementer","choice":{"cli":"opencode","#,
             r#""model":"opencode-go/deepseek-v4.1-flash"},"#,
-            r#""usage":{"costUsd":0.01,"inputTokens":100,"outputTokens":20},"#,
+            r#""usage":{"costUsd":0.01,"inputTokens":100,"outputTokens":20,"model":null},"#,
             r#""durationMs":1234,"ok":true}],"#,
             r#""help":{"reason":"Falló","detail":"Salida","#,
             r#""resumePhase":{"name":"implementing","task":1,"attempt":2}}}"#

@@ -198,12 +198,15 @@ pub(crate) async fn sanitize(work: &Path, git: &GitContext) -> Result<Vec<String
         if path_has_symlink_ancestor(work, &rel) {
             continue;
         }
-        let protected = is_sanitize_protected_path(rel_bytes);
+        let destination = work.join(&rel);
+        let current = symlink_metadata_or_none(&destination)?;
+        let is_symlink = current
+            .as_ref()
+            .is_some_and(|meta| meta.file_type().is_symlink());
+        let protected = is_sanitize_protected_path(rel_bytes, is_symlink);
         let under_removed_symlink = removed_prefixes
             .iter()
             .any(|prefix| rel_bytes.starts_with(prefix));
-        let destination = work.join(&rel);
-        let current = symlink_metadata_or_none(&destination)?;
 
         match head.get(rel_bytes) {
             Some(entry) => {

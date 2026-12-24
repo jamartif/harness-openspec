@@ -45,6 +45,18 @@ impl Fake {
                 "else\n",
                 "  : > {config_list}\n",
                 "fi\n",
+                "printf '%s\\n' \"${{CODEX_HOME-}}\" > {codex_home}\n",
+                "if [ -d \"${{CODEX_HOME-}}\" ]; then\n",
+                "  /bin/ls -A \"${{CODEX_HOME-}}\" > {codex_list}\n",
+                "else\n",
+                "  : > {codex_list}\n",
+                "fi\n",
+                "printf '%s\\n' \"${{COPILOT_HOME-}}\" > {copilot_home}\n",
+                "if [ -d \"${{COPILOT_HOME-}}\" ]; then\n",
+                "  /bin/ls -A \"${{COPILOT_HOME-}}\" > {copilot_list}\n",
+                "else\n",
+                "  : > {copilot_list}\n",
+                "fi\n",
                 "/bin/cat {stdout}\n",
                 "/bin/cat {stderr} >&2\n",
                 "{sleep}",
@@ -57,6 +69,10 @@ impl Fake {
             cwd_list = file("cwd_list.txt"),
             config_home = file("config_home.txt"),
             config_list = file("config_list.txt"),
+            codex_home = file("codex_home.txt"),
+            codex_list = file("codex_list.txt"),
+            copilot_home = file("copilot_home.txt"),
+            copilot_list = file("copilot_list.txt"),
             stdout = file("stdout.txt"),
             stderr = file("stderr.txt"),
             sleep = sleep,
@@ -139,6 +155,21 @@ impl Fake {
             .map(str::to_owned)
             .collect()
     }
+
+    fn codex_home(&self, name: &str) -> String {
+        fs::read_to_string(self.out.join(format!("{name}.codex_home.txt")))
+            .unwrap()
+            .trim_end_matches('\n')
+            .to_owned()
+    }
+
+    fn codex_list(&self, name: &str) -> Vec<String> {
+        fs::read_to_string(self.out.join(format!("{name}.codex_list.txt")))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 fn shell_quote(path: &Path) -> String {
@@ -186,7 +217,7 @@ async fn claude_argumentos_entrada_estandar_entorno_y_directorio_vacio() {
         None => std::env::remove_var(nombre),
     }
 
-    assert_eq!(result.len(), 2);
+    assert_eq!(result.len(), 4);
     assert_eq!(
         result[0],
         CliModels {
@@ -195,6 +226,9 @@ async fn claude_argumentos_entrada_estandar_entorno_y_directorio_vacio() {
             problem: None,
         }
     );
+    for entry in &result[1..=2] {
+        assert_eq!(entry.problem, Some(ModelsProblem::NotInstalled));
+    }
     assert_eq!(
         fake.args("claude"),
         [
@@ -242,6 +276,22 @@ async fn opencode_argumentos_entorno_sin_entrada_y_directorio_vacio() {
     );
     assert_eq!(
         result[1],
+        CliModels {
+            cli: ExecCli::Codex,
+            models: Vec::new(),
+            problem: Some(ModelsProblem::NotInstalled),
+        }
+    );
+    assert_eq!(
+        result[2],
+        CliModels {
+            cli: ExecCli::Copilot,
+            models: Vec::new(),
+            problem: Some(ModelsProblem::NotInstalled),
+        }
+    );
+    assert_eq!(
+        result[3],
         CliModels {
             cli: ExecCli::OpenCode,
             models: vec![
@@ -329,7 +379,7 @@ async fn opencode_con_fake_ignora_lineas_no_validas_y_duplicadas() {
 
     let result = list_models(&fake.dirs(), TIMEOUT).await;
     assert_eq!(
-        result[1].models,
+        result[3].models,
         [
             model(
                 "opencode-go/deepseek-v4.1-flash",
@@ -338,7 +388,7 @@ async fn opencode_con_fake_ignora_lineas_no_validas_y_duplicadas() {
             model("proveedor/valido", "proveedor/valido"),
         ]
     );
-    assert_eq!(result[1].problem, None);
+    assert_eq!(result[3].problem, None);
 }
 
 #[tokio::test]
@@ -354,6 +404,16 @@ async fn cli_no_instalada_es_not_installed() {
                 problem: Some(ModelsProblem::NotInstalled),
             },
             CliModels {
+                cli: ExecCli::Codex,
+                models: Vec::new(),
+                problem: Some(ModelsProblem::NotInstalled),
+            },
+            CliModels {
+                cli: ExecCli::Copilot,
+                models: Vec::new(),
+                problem: Some(ModelsProblem::NotInstalled),
+            },
+            CliModels {
                 cli: ExecCli::OpenCode,
                 models: Vec::new(),
                 problem: Some(ModelsProblem::NotInstalled),
@@ -361,6 +421,8 @@ async fn cli_no_instalada_es_not_installed() {
         ]
     );
     assert!(!fake.ran("claude"));
+    assert!(!fake.ran("codex"));
+    assert!(!fake.ran("copilot"));
     assert!(!fake.ran("opencode"));
 }
 
@@ -371,9 +433,12 @@ async fn tiempo_agotado_es_timeout() {
     fake.install("opencode", 0, "", "", true);
     let start = Instant::now();
     let result = list_models(&fake.dirs(), Duration::from_millis(200)).await;
-    for entry in &result {
-        assert_eq!(entry.problem, Some(ModelsProblem::Timeout));
-        assert!(entry.models.is_empty());
+    for index in [0, 3] {
+        assert_eq!(result[index].problem, Some(ModelsProblem::Timeout));
+        assert!(result[index].models.is_empty());
+    }
+    for index in [1, 2] {
+        assert_eq!(result[index].problem, Some(ModelsProblem::NotInstalled));
     }
     assert!(start.elapsed() < Duration::from_secs(5));
 }
@@ -388,9 +453,12 @@ async fn codigo_de_error_es_failed_aunque_la_salida_sea_valida() {
     fake.install("claude", 1, &claude, "", false);
     fake.install("opencode", 2, "proveedor/modelo\n", "", false);
     let result = list_models(&fake.dirs(), TIMEOUT).await;
-    for entry in &result {
-        assert_eq!(entry.problem, Some(ModelsProblem::Failed));
-        assert!(entry.models.is_empty());
+    for index in [0, 3] {
+        assert_eq!(result[index].problem, Some(ModelsProblem::Failed));
+        assert!(result[index].models.is_empty());
+    }
+    for index in [1, 2] {
+        assert_eq!(result[index].problem, Some(ModelsProblem::NotInstalled));
     }
 }
 
@@ -404,9 +472,12 @@ async fn sin_modelos_es_failed() {
     fake.install("claude", 0, &solo_default, "", false);
     fake.install("opencode", 0, "linea-no-valida\n", "", false);
     let result = list_models(&fake.dirs(), TIMEOUT).await;
-    for entry in &result {
-        assert_eq!(entry.problem, Some(ModelsProblem::Failed));
-        assert!(entry.models.is_empty());
+    for index in [0, 3] {
+        assert_eq!(result[index].problem, Some(ModelsProblem::Failed));
+        assert!(result[index].models.is_empty());
+    }
+    for index in [1, 2] {
+        assert_eq!(result[index].problem, Some(ModelsProblem::NotInstalled));
     }
 }
 
@@ -425,7 +496,7 @@ async fn el_fallo_de_una_cli_no_impide_ver_los_modelos_de_la_otra() {
         }
     );
     assert_eq!(
-        result[1],
+        result[3],
         CliModels {
             cli: ExecCli::OpenCode,
             models: vec![model("proveedor/modelo", "proveedor/modelo")],
@@ -479,10 +550,10 @@ async fn consulta_las_dos_cli_a_la_vez() {
     let result = list_models(&fake.dirs(), Duration::from_secs(2)).await;
     assert!(start.elapsed() < Duration::from_secs(1));
     assert_eq!(result[0].problem, None);
-    assert_eq!(result[1].problem, None);
+    assert_eq!(result[3].problem, None);
     assert_eq!(result[0].models, [model("claude-haiku-5-5", "Haiku")]);
     assert_eq!(
-        result[1].models,
+        result[3].models,
         [model("proveedor/modelo", "proveedor/modelo")]
     );
 }
@@ -525,6 +596,16 @@ async fn json_serializado_usa_camel_case_y_problem_null() {
                 "cli": "claude",
                 "models": [{"id": "claude-haiku-5-5", "name": "Haiku 5.5"}],
                 "problem": null
+            },
+            {
+                "cli": "codex",
+                "models": [],
+                "problem": "notInstalled"
+            },
+            {
+                "cli": "copilot",
+                "models": [],
+                "problem": "notInstalled"
             },
             {
                 "cli": "opencode",
@@ -572,4 +653,204 @@ async fn datos_de_la_cuenta_no_aparecen_en_el_resultado_ni_en_errores() {
         .models
         .iter()
         .any(|item| item.name.contains(correo)));
+}
+
+#[tokio::test]
+async fn codex_argumentos_entorno_auth_y_directorio_vacio() {
+    let fake = Fake::new();
+    let salida = json!({
+        "models": [
+            {"slug": "gpt-6", "display_name": "GPT 6", "visibility": "list"},
+            {"slug": "oculto", "display_name": "Oculto", "visibility": "hidden"},
+            {"slug": "solo-slug", "visibility": "list"}
+        ]
+    })
+    .to_string();
+    fake.install("codex", 0, &salida, "", false);
+    let user_codex = fake.temp.path().join("user-codex");
+    fs::create_dir_all(&user_codex).unwrap();
+    fs::write(user_codex.join("auth.json"), "SECRETO_AUTH\n").unwrap();
+    let previous = std::env::var_os("CODEX_HOME");
+    std::env::set_var("CODEX_HOME", &user_codex);
+    let result = list_models(&fake.dirs(), TIMEOUT).await;
+    match previous {
+        Some(value) => std::env::set_var("CODEX_HOME", value),
+        None => std::env::remove_var("CODEX_HOME"),
+    }
+
+    assert_eq!(
+        result[1],
+        CliModels {
+            cli: ExecCli::Codex,
+            models: vec![model("gpt-6", "GPT 6"), model("solo-slug", "solo-slug")],
+            problem: None,
+        }
+    );
+    assert_eq!(fake.args("codex"), ["debug", "models"]);
+    assert_eq!(fake.stdin("codex"), "");
+    assert!(fake.cwd_list("codex").is_empty());
+    let env = fake.env("codex");
+    assert_eq!(
+        env.get("PATH"),
+        Some(&fake.bin.to_string_lossy().into_owned())
+    );
+    let codex_home = fake.codex_home("codex");
+    assert!(!codex_home.is_empty());
+    assert!(Path::new(&codex_home) != user_codex.as_path());
+    assert_eq!(fake.codex_list("codex"), ["auth.json"]);
+    assert!(!Path::new(&codex_home).exists());
+    assert!(!serde_json::to_string(&result)
+        .unwrap()
+        .contains("SECRETO_AUTH"));
+    assert!(!fake.stdin("codex").contains("SECRETO_AUTH"));
+}
+
+#[tokio::test]
+async fn copilot_argumentos_entrada_json_rpc_y_termina_sin_depender_de_la_entrada() {
+    let fake = Fake::new();
+    let out = fake.out.clone();
+    let file = |name: &str| shell_quote(&out.join(name));
+    let script = format!(
+        concat!(
+            "#!/bin/sh\n",
+            "for a in \"$@\"; do\n",
+            "  printf '%s\\n' \"$a\"\n",
+            "done > {args}\n",
+            "/usr/bin/env > {env}\n",
+            "/bin/pwd > {cwd}\n",
+            "IFS= read -r l1\n",
+            "IFS= read -r l2\n",
+            "printf '%s\\n' \"$l1\" > {line1}\n",
+            "printf '%s\\n' \"$l2\" > {line2}\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"models\":{{\"availableModels\":[{{\"modelId\":\"auto\",\"name\":\"Auto\"}},{{\"modelId\":\"gpt-6\",\"name\":\"GPT 6\"}},{{\"modelId\":\"auto\",\"name\":\"Otro\"}}]}}}}}}'\n",
+            "/bin/sleep 30\n",
+        ),
+        args = file("copilot.args.txt"),
+        env = file("copilot.env.txt"),
+        cwd = file("copilot.cwd.txt"),
+        line1 = file("copilot.line1.txt"),
+        line2 = file("copilot.line2.txt"),
+    );
+    fake.install_script("copilot", &script);
+
+    let start = Instant::now();
+    let result = list_models(&fake.dirs(), Duration::from_secs(5)).await;
+    assert!(start.elapsed() < Duration::from_secs(2));
+
+    assert_eq!(
+        result[2],
+        CliModels {
+            cli: ExecCli::Copilot,
+            models: vec![model("auto", "Auto"), model("gpt-6", "GPT 6")],
+            problem: None,
+        }
+    );
+    assert_eq!(
+        fake.args("copilot"),
+        [
+            "--acp",
+            "--no-auto-update",
+            "--disable-builtin-mcps",
+            "--no-custom-instructions",
+        ]
+    );
+    let env = fake.env("copilot");
+    assert_eq!(
+        env.get("PATH"),
+        Some(&fake.bin.to_string_lossy().into_owned())
+    );
+    let copilot_home = env.get("COPILOT_HOME").unwrap();
+    assert!(!copilot_home.is_empty());
+    assert!(!Path::new(copilot_home).exists());
+
+    let cwd = fs::read_to_string(out.join("copilot.cwd.txt")).unwrap();
+    let cwd = PathBuf::from(cwd.trim_end_matches('\n'));
+    assert!(!cwd.exists());
+
+    let line1: serde_json::Value = serde_json::from_str(
+        fs::read_to_string(out.join("copilot.line1.txt"))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
+    let line2: serde_json::Value = serde_json::from_str(
+        fs::read_to_string(out.join("copilot.line2.txt"))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
+    assert_eq!(line1["jsonrpc"], json!("2.0"));
+    assert_eq!(line1["id"], json!(1));
+    assert_eq!(line1["method"], json!("initialize"));
+    assert_eq!(line1["params"]["protocolVersion"], json!(1));
+    assert_eq!(line1["params"]["clientCapabilities"], json!({}));
+    assert_eq!(line2["jsonrpc"], json!("2.0"));
+    assert_eq!(line2["id"], json!(2));
+    assert_eq!(line2["method"], json!("session/new"));
+    assert_eq!(line2["params"]["mcpServers"], json!([]));
+    let param_cwd = PathBuf::from(line2["params"]["cwd"].as_str().unwrap());
+    assert_eq!(param_cwd.file_name(), cwd.file_name());
+    assert_eq!(
+        fs::canonicalize(param_cwd.parent().unwrap()).unwrap(),
+        fs::canonicalize(cwd.parent().unwrap()).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn copilot_modelos_usa_config_options_y_termina_solo() {
+    let fake = Fake::new();
+    let out = fake.out.clone();
+    let file = |name: &str| shell_quote(&out.join(name));
+    let script = format!(
+        concat!(
+            "#!/bin/sh\n",
+            "for a in \"$@\"; do\n",
+            "  printf '%s\\n' \"$a\"\n",
+            "done > {args}\n",
+            "IFS= read -r l1\n",
+            "IFS= read -r l2\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"configOptions\":[{{\"id\":\"model\",\"options\":[{{\"value\":\"auto\",\"name\":\"Auto\"}},{{\"value\":\"auto\",\"name\":\"Repetido\"}}]}}]}}}}'\n",
+            "exit 0\n",
+        ),
+        args = file("copilot.args.txt"),
+    );
+    fake.install_script("copilot", &script);
+
+    let result = list_models(&fake.dirs(), TIMEOUT).await;
+    assert_eq!(
+        result[2],
+        CliModels {
+            cli: ExecCli::Copilot,
+            models: vec![model("auto", "Auto")],
+            problem: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn copilot_respuesta_de_error_o_sin_respuesta_es_failed() {
+    let fake = Fake::new();
+    let script = concat!(
+        "#!/bin/sh\n",
+        "IFS= read -r l1\n",
+        "IFS= read -r l2\n",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"message\":\"no hay sesión\"}}'\n",
+        "exit 0\n",
+    );
+    fake.install_script("copilot", script);
+    let result = list_models(&fake.dirs(), TIMEOUT).await;
+    assert_eq!(result[2].problem, Some(ModelsProblem::Failed));
+    assert!(result[2].models.is_empty());
+
+    let script = concat!(
+        "#!/bin/sh\n",
+        "IFS= read -r l1\n",
+        "IFS= read -r l2\n",
+        "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}'\n",
+        "exit 0\n",
+    );
+    fake.install_script("copilot", script);
+    let result = list_models(&fake.dirs(), TIMEOUT).await;
+    assert_eq!(result[2].problem, Some(ModelsProblem::Failed));
 }

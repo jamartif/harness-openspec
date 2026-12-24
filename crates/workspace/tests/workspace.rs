@@ -2415,3 +2415,351 @@ async fn commit_diff_sin_padre_y_blob_at_modo() {
         .iter()
         .all(|file| file.status == ChangeStatus::Modified));
 }
+
+fn nuevas_rutas_protegidas() -> Vec<String> {
+    let mut paths = Vec::new();
+    for prefix in ["", "sub/"] {
+        for path in [
+            ".codex/config.toml",
+            ".copilot/config.json",
+            ".agents/skill.md",
+            ".github/hooks/hook.json",
+            ".github/copilot/config.yml",
+            ".github/extensions/ext.js",
+            ".github/agents/a.md",
+            ".github/skills/s/SKILL.md",
+            ".github/mcp.json",
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".claude/agents/a.md",
+            ".claude/skills/s/SKILL.md",
+            ".claude/hooks/h.json",
+        ] {
+            paths.push(prefix.to_owned() + path);
+        }
+    }
+    paths
+}
+
+#[tokio::test]
+async fn shield_protege_rutas_nuevas_en_raiz_subcarpeta_y_mayusculas_y_restaura_exacto() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "normal.txt", "normal\n");
+    let protected = nuevas_rutas_protegidas();
+    for path in &protected {
+        write_file(&repo, path, &format!("original {path}\n"));
+    }
+    for path in [
+        "Case/.Codex/x",
+        "Case/.COPILOT/x",
+        "Case/.Agents/x",
+        "Case/.GitHub/Hooks/x",
+        "Case/.GitHub/Copilot/x",
+        "Case/.GitHub/Extensions/x",
+        "Case/.GitHub/Agents/x",
+        "Case/.GitHub/Skills/x",
+        "Case/.GitHub/Mcp.json",
+        "Case/.Claude/Settings.json",
+        "Case/.Claude/Settings.Local.json",
+        "Case/.Claude/Agents/a",
+        "Case/.Claude/Skills/s",
+        "Case/.Claude/Hooks/h",
+    ] {
+        write_file(&repo, path, &format!("mayus {path}\n"));
+        write_file(&repo, &format!("sub/Mayus/{path}"), "mayus sub\n");
+    }
+    for path in [
+        ".github/workflows/ci.yml",
+        "sub/.github/workflows/ci.yml",
+        ".claude/other/nota.txt",
+        "sub/.claude/other/nota.txt",
+        "node_modules/.codex/x",
+        "node_modules/.copilot/x",
+        "node_modules/.agents/x",
+        "node_modules/.github/hooks/x",
+        "node_modules/.github/mcp.json",
+        "node_modules/.claude/settings.json",
+    ] {
+        write_file(&repo, path, &format!("permitido {path}\n"));
+    }
+    symlink(".github/hooks/hook.json", repo.join("enlace-hooks")).unwrap();
+    symlink(".github/workflows/ci.yml", repo.join("enlace-workflow")).unwrap();
+    commit_all(&repo, "inicial");
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+    let mut before = BTreeMap::new();
+    collect_files(&work, &work, Path::new(""), &mut before);
+    ws.shield().unwrap();
+
+    for path in &protected {
+        assert!(
+            fs::symlink_metadata(work.join(path)).is_err(),
+            "{path} debería estar apartado"
+        );
+    }
+    for path in [
+        "Case/.Codex/x",
+        "Case/.GitHub/Hooks/x",
+        "Case/.Claude/Settings.json",
+        "sub/Mayus/Case/.GitHub/Hooks/x",
+    ] {
+        assert!(
+            fs::symlink_metadata(work.join(path)).is_err(),
+            "{path} en mayúsculas debería estar apartado"
+        );
+    }
+    for path in [
+        "node_modules/.codex/x",
+        "node_modules/.copilot/x",
+        "node_modules/.agents/x",
+        "node_modules/.github/hooks/x",
+        "node_modules/.github/mcp.json",
+        "node_modules/.claude/settings.json",
+    ] {
+        assert_eq!(
+            fs::read_to_string(work.join(path)).unwrap(),
+            format!("permitido {path}\n"),
+            "{path} no debe apartarse dentro de node_modules"
+        );
+    }
+    assert!(fs::read_to_string(work.join("Case/.GitHub/Hooks/x")).is_err());
+    for path in [
+        ".github/workflows/ci.yml",
+        "sub/.github/workflows/ci.yml",
+        ".claude/other/nota.txt",
+        "sub/.claude/other/nota.txt",
+    ] {
+        assert_eq!(
+            fs::read_to_string(work.join(path)).unwrap(),
+            format!("permitido {path}\n")
+        );
+    }
+    assert!(fs::symlink_metadata(work.join("enlace-hooks")).is_err());
+    assert_eq!(
+        fs::read_link(work.join("enlace-workflow")).unwrap(),
+        PathBuf::from(".github/workflows/ci.yml")
+    );
+
+    ws.unshield().unwrap();
+    let mut after = BTreeMap::new();
+    collect_files(&work, &work, Path::new(""), &mut after);
+    assert_eq!(after, before);
+
+    ws.shield().unwrap();
+    write_file(&work, ".github/workflows/ci.yml", "cambiado\n");
+    write_file(&work, ".claude/other/nota.txt", "cambiado\n");
+    write_file(&work, ".github/workflows/nuevo.yml", "nuevo\n");
+    ws.unshield().unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join(".github/workflows/ci.yml")).unwrap(),
+        "cambiado\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".claude/other/nota.txt")).unwrap(),
+        "cambiado\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".github/workflows/nuevo.yml")).unwrap(),
+        "nuevo\n"
+    );
+    for path in &protected {
+        assert_eq!(
+            fs::read_to_string(work.join(path)).unwrap(),
+            format!("original {path}\n"),
+            "{path} debería restaurarse"
+        );
+    }
+}
+
+#[tokio::test]
+async fn shield_retira_enlaces_github_y_claude_aunque_apunten_dentro_de_la_copia() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "a.txt", "a\n");
+    write_file(&repo, "gh/hook.json", "hook\n");
+    write_file(&repo, "claude-real/settings.json", "settings\n");
+    symlink("gh", repo.join(".github")).unwrap();
+    symlink("claude-real", repo.join(".claude")).unwrap();
+    commit_all(&repo, "inicial");
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+    write_file(&work, "sub/gh/hook.json", "sub hook\n");
+    symlink("../gh", work.join("sub/.github")).unwrap();
+    ws.shield().unwrap();
+    for path in [".github", ".claude", "sub/.github"] {
+        assert!(
+            fs::symlink_metadata(work.join(path)).is_err(),
+            "{path} debería retirarse"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(work.join("gh/hook.json")).unwrap(),
+        "hook\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("claude-real/settings.json")).unwrap(),
+        "settings\n"
+    );
+    ws.unshield().unwrap();
+    assert_eq!(
+        fs::read_link(work.join(".github")).unwrap(),
+        PathBuf::from("gh")
+    );
+    assert_eq!(
+        fs::read_link(work.join(".claude")).unwrap(),
+        PathBuf::from("claude-real")
+    );
+    assert_eq!(
+        fs::read_link(work.join("sub/.github")).unwrap(),
+        PathBuf::from("../gh")
+    );
+
+    fs::create_dir_all(work.join("enlaces")).unwrap();
+    symlink("../gh", work.join("enlaces/.github")).unwrap();
+    symlink("../claude-real", work.join("enlaces/.claude")).unwrap();
+    let warnings = ws.sanitize_edits().await.unwrap();
+    assert!(fs::symlink_metadata(work.join("enlaces/.github")).is_err());
+    assert!(fs::symlink_metadata(work.join("enlaces/.claude")).is_err());
+    assert!(warnings
+        .iter()
+        .any(|warning| warning.contains("enlaces/.github")));
+    assert!(warnings
+        .iter()
+        .any(|warning| warning.contains("enlaces/.claude")));
+}
+
+#[tokio::test]
+async fn sanitize_protege_rutas_nuevas_y_no_toca_el_resto() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    for path in nuevas_rutas_protegidas() {
+        write_file(&repo, &path, &format!("original {path}\n"));
+    }
+    for path in [
+        ".github/workflows/ci.yml",
+        "sub/.github/workflows/ci.yml",
+        ".claude/other/nota.txt",
+        "sub/.claude/other/nota.txt",
+    ] {
+        write_file(&repo, path, &format!("permitido {path}\n"));
+    }
+    commit_all(&repo, "inicial");
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+    for path in [
+        ".codex/config.toml",
+        ".copilot/config.json",
+        ".agents/skill.md",
+        ".github/hooks/hook.json",
+        ".github/copilot/config.yml",
+        ".github/extensions/ext.js",
+        ".github/agents/a.md",
+        ".github/skills/s/SKILL.md",
+        ".github/mcp.json",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".claude/agents/a.md",
+        ".claude/skills/s/SKILL.md",
+        ".claude/hooks/h.json",
+        "sub/.codex/config.toml",
+        "sub/.copilot/config.json",
+        "sub/.agents/skill.md",
+        "sub/.github/hooks/hook.json",
+        "sub/.github/copilot/config.yml",
+        "sub/.github/extensions/ext.js",
+        "sub/.github/agents/a.md",
+        "sub/.github/skills/s/SKILL.md",
+        "sub/.github/mcp.json",
+        "sub/.claude/settings.json",
+        "sub/.claude/settings.local.json",
+        "sub/.claude/agents/a.md",
+        "sub/.claude/skills/s/SKILL.md",
+        "sub/.claude/hooks/h.json",
+    ] {
+        write_file(&work, path, "hostil\n");
+    }
+    for path in [
+        ".codex/nuevo.txt",
+        ".copilot/nuevo.txt",
+        ".agents/nuevo.txt",
+        ".github/hooks/nuevo.txt",
+        ".github/copilot/nuevo.txt",
+        ".github/extensions/nuevo.txt",
+        ".github/agents/nuevo.txt",
+        ".github/skills/nuevo.txt",
+        "Case/.GitHub/Hooks/x",
+        "Case/.Claude/Settings.json",
+    ] {
+        write_file(&work, path, "hostil\n");
+    }
+    fs::remove_file(work.join(".github/hooks/hook.json")).unwrap();
+    fs::remove_file(work.join("sub/.claude/settings.json")).unwrap();
+
+    write_file(&work, ".github/workflows/ci.yml", "cambiado\n");
+    write_file(&work, "sub/.github/workflows/ci.yml", "cambiado\n");
+    write_file(&work, ".claude/other/nota.txt", "cambiado\n");
+    write_file(&work, "sub/.claude/other/nota.txt", "cambiado\n");
+    write_file(&work, ".github/workflows/nuevo.yml", "nuevo\n");
+    write_file(&work, ".claude/other/nuevo.txt", "nuevo\n");
+    write_file(&work, "node_modules/.codex/nuevo.txt", "exento\n");
+    write_file(&work, "node_modules/.github/hooks/nuevo.txt", "exento\n");
+    write_file(&work, "node_modules/.claude/settings.json", "exento\n");
+
+    let warnings = ws.sanitize_edits().await.unwrap();
+    for path in nuevas_rutas_protegidas() {
+        assert_eq!(
+            fs::read_to_string(work.join(&path)).unwrap(),
+            format!("original {path}\n"),
+            "{path} debería restaurarse"
+        );
+    }
+    for path in [
+        ".codex/nuevo.txt",
+        ".copilot/nuevo.txt",
+        ".agents/nuevo.txt",
+        ".github/hooks/nuevo.txt",
+        ".github/copilot/nuevo.txt",
+        ".github/extensions/nuevo.txt",
+        ".github/agents/nuevo.txt",
+        ".github/skills/nuevo.txt",
+        "Case/.GitHub/Hooks/x",
+        "Case/.Claude/Settings.json",
+    ] {
+        assert!(
+            fs::symlink_metadata(work.join(path)).is_err(),
+            "{path} no debería existir"
+        );
+    }
+    for path in [
+        ".github/workflows/ci.yml",
+        "sub/.github/workflows/ci.yml",
+        ".claude/other/nota.txt",
+        "sub/.claude/other/nota.txt",
+        ".github/workflows/nuevo.yml",
+        ".claude/other/nuevo.txt",
+    ] {
+        let content = fs::read_to_string(work.join(path)).unwrap();
+        assert!(
+            content == "cambiado\n" || content == "nuevo\n",
+            "{path} no debía cambiar: {content:?}"
+        );
+    }
+    for path in [
+        "node_modules/.codex/nuevo.txt",
+        "node_modules/.github/hooks/nuevo.txt",
+        "node_modules/.claude/settings.json",
+    ] {
+        assert_eq!(fs::read_to_string(work.join(path)).unwrap(), "exento\n");
+    }
+    let warning_text = warnings.join("\n");
+    assert!(warning_text.contains(".codex/nuevo.txt"));
+    assert!(warning_text.contains(".github/hooks/hook.json"));
+    assert!(warning_text.contains("sub/.claude/settings.json"));
+}

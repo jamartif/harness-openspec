@@ -163,6 +163,7 @@ fn usage_from(object: &Value) -> Usage {
         cost_usd,
         input_tokens,
         output_tokens,
+        model: None,
     }
 }
 
@@ -258,6 +259,7 @@ mod tests {
                 cost_usd: Some(0.005),
                 input_tokens: Some(1553 + 30846 + 12878),
                 output_tokens: Some(4026),
+                model: None,
             }
         );
     }
@@ -274,6 +276,7 @@ mod tests {
                 cost_usd: None,
                 input_tokens: None,
                 output_tokens: None,
+                model: None,
             }
         );
     }

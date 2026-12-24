@@ -3,6 +3,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::schema::extract_json;
 use super::{set_env, tail_chars, with_truncated, Access, AgentError, ParsedReply, Usage};
 
 const CONFIG_READ_ONLY: &str = r#"{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny"},"glob":"allow","grep":"allow","external_directory":"deny"}}"#;
@@ -42,16 +43,6 @@ pub(crate) fn build_env(
         OsStr::new(config_content(access)),
     );
     env
-}
-
-/// Añade al prompt la orden de responder con el esquema cuando existe.
-pub(crate) fn build_prompt(prompt: &str, schema: Option<&Value>) -> String {
-    match schema {
-        Some(schema) => format!(
-            "{prompt}\n\nResponde solo con un objeto JSON que cumpla este esquema:\n{schema}\nNo añadas texto fuera del objeto JSON."
-        ),
-        None => prompt.to_owned(),
-    }
 }
 
 /// Interpreta la salida de OpenCode, un evento JSON por línea.
@@ -187,6 +178,7 @@ pub(crate) fn parse(
             cost_usd,
             input_tokens,
             output_tokens,
+            model: None,
         },
     })
 }
@@ -216,22 +208,9 @@ fn parse_error(error: Option<&Value>) -> AgentError {
     AgentError::Failed("error de OpenCode".to_owned())
 }
 
-fn extract_json(text: &str) -> Option<Value> {
-    let start = text.find('{')?;
-    let end = text.rfind('}')?;
-    if start > end {
-        return None;
-    }
-    let value: Value = serde_json::from_str(&text[start..=end]).ok()?;
-    if value.is_object() {
-        Some(value)
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::schema::build_prompt;
     use super::*;
     use serde_json::json;
 
@@ -316,6 +295,7 @@ mod tests {
                 cost_usd: None,
                 input_tokens: Some(256 + 4096),
                 output_tokens: Some(198 + 365),
+                model: None,
             }
         );
     }

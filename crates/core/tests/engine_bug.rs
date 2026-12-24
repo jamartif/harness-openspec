@@ -19,6 +19,7 @@ fn text_reply() -> Result<AgentReply, AgentError> {
             cost_usd: Some(0.002),
             input_tokens: Some(30),
             output_tokens: Some(10),
+            model: None,
         },
         duration_ms: 12,
     })

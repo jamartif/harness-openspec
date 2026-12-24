@@ -39,7 +39,7 @@ Opciones:
   --drafter cli:modelo    Agente que redacta la propuesta.
   --reviewer cli:modelo   Agente que revisa la propuesta y el diff.
   --implementer cli:modelo Agente que implementa las tareas.
-                          Las CLI admitidas son claude y opencode.
+                          Las CLI admitidas son claude, codex, copilot y opencode.
   --resume <id>           Reanuda una ejecución guardada; requiere --data.
   -h, --help              Muestra esta ayuda.
 

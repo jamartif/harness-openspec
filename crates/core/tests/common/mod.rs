@@ -295,6 +295,7 @@ pub fn agent_reply_json(value: Value) -> AgentReply {
             cost_usd: Some(0.01),
             input_tokens: Some(100),
             output_tokens: Some(20),
+            model: None,
         },
         duration_ms: 25,
     }

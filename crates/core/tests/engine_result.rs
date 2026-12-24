@@ -19,6 +19,7 @@ fn text_reply() -> Result<AgentReply, AgentError> {
             cost_usd: Some(0.002),
             input_tokens: Some(30),
             output_tokens: Some(10),
+            model: None,
         },
         duration_ms: 12,
     })
@@ -1718,6 +1719,7 @@ async fn coste_desconocido_queda_como_none() {
                     cost_usd: None,
                     input_tokens: Some(15),
                     output_tokens: None,
+                    model: None,
                 },
                 duration_ms: 5,
             }),

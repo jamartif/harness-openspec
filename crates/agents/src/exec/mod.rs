@@ -1,5 +1,8 @@
 mod claude;
+pub(crate) mod codex;
+pub(crate) mod copilot;
 pub(crate) mod opencode;
+pub(crate) mod schema;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -24,6 +27,8 @@ const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 #[serde(rename_all = "lowercase")]
 pub enum ExecCli {
     Claude,
+    Codex,
+    Copilot,
     OpenCode,
 }
 
@@ -31,6 +36,8 @@ impl ExecCli {
     const fn name(self) -> &'static str {
         match self {
             ExecCli::Claude => "claude",
+            ExecCli::Codex => "codex",
+            ExecCli::Copilot => "copilot",
             ExecCli::OpenCode => "opencode",
         }
     }
@@ -38,6 +45,8 @@ impl ExecCli {
     pub(crate) const fn program(self) -> &'static str {
         match self {
             ExecCli::Claude => "claude",
+            ExecCli::Codex => "codex",
+            ExecCli::Copilot => "copilot",
             ExecCli::OpenCode => "opencode",
         }
     }
@@ -72,6 +81,8 @@ impl FromStr for ModelChoice {
         };
         let cli = match cli {
             "claude" => ExecCli::Claude,
+            "codex" => ExecCli::Codex,
+            "copilot" => ExecCli::Copilot,
             "opencode" => ExecCli::OpenCode,
             otra => return Err(format!("CLI desconocida: {otra}")),
         };
@@ -111,6 +122,8 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// Respuesta interpretada de un agente.
@@ -182,12 +195,59 @@ impl CliAgentRunner {
         let base_env = harness_runner::filtered_env(&search_path);
         let schema_requested = req.schema.is_some();
 
-        let mut config_dir_guard = None;
-        let (args, env, stdin) = match cli {
+        let mut temp_guards: Vec<tempfile::TempDir> = Vec::new();
+        let mut copilot_usage_file: Option<PathBuf> = None;
+        let (program, args, env, stdin) = match cli {
             ExecCli::Claude => {
                 let args = claude::build_args(req.access, &req.choice.model, req.schema.as_ref());
                 let env = claude::build_env(&search_path);
-                (args, env, req.prompt.clone().into_bytes())
+                (path, args, env, req.prompt.clone().into_bytes())
+            }
+            ExecCli::Codex => {
+                let program = std::fs::canonicalize(&path).map_err(|err| {
+                    AgentError::Failed(format!("no se pudo resolver la ruta de Codex: {err}"))
+                })?;
+                let d = codex::root_for_program(&program);
+                let tmp_dir = tempfile::TempDir::new().map_err(|err| {
+                    AgentError::Failed(format!(
+                        "no se pudo crear la carpeta temporal de Codex: {err}"
+                    ))
+                })?;
+                let codex_home = tempfile::TempDir::new().map_err(|err| {
+                    AgentError::Failed(format!(
+                        "no se pudo crear la carpeta de sesión temporal de Codex: {err}"
+                    ))
+                })?;
+                let user_home = codex::user_codex_home();
+                codex::prepare_home(codex_home.path(), user_home.as_deref()).map_err(|err| {
+                    AgentError::Failed(format!("no se pudo enlazar la sesión de Codex: {err}"))
+                })?;
+                let env = codex::build_env(base_env, tmp_dir.path(), codex_home.path());
+                let args = codex::build_args(req.access, &req.choice.model, &d);
+                let prompt = schema::build_prompt(&req.prompt, req.schema.as_ref());
+                temp_guards.push(tmp_dir);
+                temp_guards.push(codex_home);
+                (program, args, env, prompt.into_bytes())
+            }
+            ExecCli::Copilot => {
+                let copilot_home = tempfile::TempDir::new().map_err(|err| {
+                    AgentError::Failed(format!(
+                        "no se pudo crear la carpeta temporal de Copilot: {err}"
+                    ))
+                })?;
+                let usage_dir = tempfile::TempDir::new().map_err(|err| {
+                    AgentError::Failed(format!(
+                        "no se pudo crear la carpeta temporal de uso de Copilot: {err}"
+                    ))
+                })?;
+                let usage_file = usage_dir.path().join("usage.json");
+                let env = copilot::build_env(base_env, copilot_home.path());
+                let args = copilot::build_args(req.access, &req.choice.model, &usage_file);
+                let prompt = schema::build_prompt(&req.prompt, req.schema.as_ref());
+                temp_guards.push(copilot_home);
+                temp_guards.push(usage_dir);
+                copilot_usage_file = Some(usage_file);
+                (path, args, env, prompt.into_bytes())
             }
             ExecCli::OpenCode => {
                 let config_dir = tempfile::TempDir::new().map_err(|err| {
@@ -197,14 +257,14 @@ impl CliAgentRunner {
                 })?;
                 let env = opencode::build_env(base_env, config_dir.path(), req.access);
                 let args = opencode::build_args(&req.choice.model);
-                let prompt = opencode::build_prompt(&req.prompt, req.schema.as_ref());
-                config_dir_guard = Some(config_dir);
-                (args, env, prompt.into_bytes())
+                let prompt = schema::build_prompt(&req.prompt, req.schema.as_ref());
+                temp_guards.push(config_dir);
+                (path, args, env, prompt.into_bytes())
             }
         };
 
         let spec = ProcessSpec {
-            program: path,
+            program,
             args,
             cwd: req.cwd,
             env,
@@ -220,12 +280,33 @@ impl CliAgentRunner {
         let reply = match output.ending {
             Ending::TimedOut => Err(AgentError::Timeout),
             Ending::Cancelled => Err(AgentError::Cancelled),
+            Ending::Stopped => Err(AgentError::Failed(
+                "la CLI se detuvo inesperadamente".to_owned(),
+            )),
             Ending::Exited(code) => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let parsed = match cli {
                     ExecCli::Claude => {
                         claude::parse(code, &stdout, &stderr, output.truncated, schema_requested)?
+                    }
+                    ExecCli::Codex => {
+                        codex::parse(code, &stdout, &stderr, output.truncated, schema_requested)?
+                    }
+                    ExecCli::Copilot => {
+                        let tokens = copilot_usage_file
+                            .as_deref()
+                            .map(copilot::read_usage_tokens)
+                            .unwrap_or((None, None));
+                        copilot::parse(
+                            code,
+                            &stdout,
+                            &stderr,
+                            output.truncated,
+                            schema_requested,
+                            &req.choice.model,
+                            tokens,
+                        )?
                     }
                     ExecCli::OpenCode => {
                         opencode::parse(code, &stdout, &stderr, output.truncated, schema_requested)?
@@ -239,7 +320,7 @@ impl CliAgentRunner {
                 })
             }
         };
-        drop(config_dir_guard);
+        drop(temp_guards);
         reply
     }
 }
@@ -275,6 +356,25 @@ pub(crate) fn tail_chars(text: &str, max: usize) -> String {
     text.chars().skip(count - max).collect()
 }
 
+/// Clasifica un mensaje de error de Codex o Copilot como modelo no disponible o fallo.
+pub(crate) fn classify_failure(message: String) -> AgentError {
+    let lower = message.to_lowercase();
+    let mentions_model = lower.contains("model");
+    let unavailable = [
+        "not supported",
+        "does not exist",
+        "not found",
+        "not available",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase));
+    if mentions_model && unavailable {
+        AgentError::ModelUnavailable(message)
+    } else {
+        AgentError::Failed(message)
+    }
+}
+
 /// Añade al mensaje el aviso de salida recortada cuando corresponde.
 pub(crate) fn with_truncated(mut message: String, truncated: bool) -> String {
     if truncated {
@@ -305,14 +405,27 @@ mod tests {
             json!("claude")
         );
         assert_eq!(
+            serde_json::to_value(ExecCli::Codex).unwrap(),
+            json!("codex")
+        );
+        assert_eq!(
+            serde_json::to_value(ExecCli::Copilot).unwrap(),
+            json!("copilot")
+        );
+        assert_eq!(
             serde_json::to_value(ExecCli::OpenCode).unwrap(),
             json!("opencode")
         );
-        assert_eq!(
-            serde_json::from_value::<ExecCli>(json!("opencode")).unwrap(),
-            ExecCli::OpenCode
-        );
-        assert!(serde_json::from_value::<ExecCli>(json!("codex")).is_err());
+        for cli in [
+            ExecCli::Claude,
+            ExecCli::Codex,
+            ExecCli::Copilot,
+            ExecCli::OpenCode,
+        ] {
+            let value = serde_json::to_value(cli).unwrap();
+            assert_eq!(serde_json::from_value::<ExecCli>(value).unwrap(), cli);
+        }
+        assert!(serde_json::from_value::<ExecCli>(json!("gemini")).is_err());
     }
 
     #[test]
@@ -342,13 +455,30 @@ mod tests {
             cost_usd: Some(0.005),
             input_tokens: Some(45277),
             output_tokens: Some(4026),
+            model: Some("gpt-6-luna".to_owned()),
         };
         assert_eq!(
             serde_json::to_value(&usage).unwrap(),
             json!({
                 "costUsd": 0.005,
                 "inputTokens": 45277,
-                "outputTokens": 4026
+                "outputTokens": 4026,
+                "model": "gpt-6-luna"
+            })
+        );
+        let without_model = Usage {
+            cost_usd: Some(0.005),
+            input_tokens: Some(45277),
+            output_tokens: Some(4026),
+            model: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&without_model).unwrap(),
+            json!({
+                "costUsd": 0.005,
+                "inputTokens": 45277,
+                "outputTokens": 4026,
+                "model": null
             })
         );
         let unknown: Usage = serde_json::from_value(
@@ -361,6 +491,7 @@ mod tests {
                 cost_usd: None,
                 input_tokens: None,
                 output_tokens: None,
+                model: None,
             }
         );
     }
@@ -403,7 +534,21 @@ mod tests {
 
     #[test]
     fn model_choice_from_str_rechaza_cli_desconocida_y_modelo_vacio() {
-        assert!("codex:gpt-5".parse::<ModelChoice>().is_err());
+        assert_eq!(
+            "codex:gpt-5".parse::<ModelChoice>().unwrap(),
+            ModelChoice {
+                cli: ExecCli::Codex,
+                model: "gpt-5".to_owned(),
+            }
+        );
+        assert_eq!(
+            "copilot:auto".parse::<ModelChoice>().unwrap(),
+            ModelChoice {
+                cli: ExecCli::Copilot,
+                model: "auto".to_owned(),
+            }
+        );
+        assert!("gemini:gpt-5".parse::<ModelChoice>().is_err());
         assert!("claude:".parse::<ModelChoice>().is_err());
         assert!("opencode:".parse::<ModelChoice>().is_err());
         assert!("sin-separador".parse::<ModelChoice>().is_err());
