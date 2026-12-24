@@ -8,6 +8,7 @@ pub mod openspec;
 pub mod prompts;
 pub mod store;
 pub mod suggest;
+pub mod usage;
 
 pub use checks::{failure_text, regressions, run_checks, run_command, CommandResult};
 pub use engine::{Decision, Engine, NewRun, Scope};
@@ -17,10 +18,11 @@ pub use findings::{
 };
 pub use harness_knowledge::{Fragment, Unreadable, UnreadableReason};
 pub use model::{
-    is_valid_id, new_id, now_rfc3339, ApprovalView, CallRecord, Change, Check, CheckResult,
-    CoreError, Diagnosis, Document, Event, EventKind, Feedback, Finding, Help, Knowledge,
-    KnowledgeFragment, Models, Overview, Phase, ProjectConfig, Reproduction, ResultSummary, Review,
-    ReviewKind, Role, Run, RunKind, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
+    is_valid_id, new_id, now_rfc3339, ApprovalView, AttemptRecord, CallRecord, Change, Check,
+    CheckResult, CoreError, Diagnosis, Document, Event, EventKind, Feedback, Finding, Help,
+    Knowledge, KnowledgeFragment, Models, Overview, Phase, ProjectConfig, Reproduction,
+    ResultSummary, Review, ReviewKind, Role, Run, RunKind, SourceUse, Task,
+    DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
@@ -35,3 +37,4 @@ pub use prompts::{
 };
 pub use store::{RunLock, Store};
 pub use suggest::{suggest, suggest_wants, Suggestion};
+pub use usage::{usage_report, ImplementerUsage, ModelUsage, UsageReport};

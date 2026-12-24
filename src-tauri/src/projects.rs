@@ -8,7 +8,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use harness_agents::ModelChoice;
 use harness_core::{
     new_id, suggest, suggest_wants, Check, Models, ProjectConfig, Store, DEFAULT_CHECK_TIMEOUT_SECS,
 };
@@ -64,6 +63,8 @@ const FOLDER_ERROR: &str = "La carpeta no existe.";
 const DUPLICATE_FOLDER_ERROR: &str = "Esta carpeta ya está en la lista.";
 const EXCLUSION_ERROR: &str = "Escribe una ruta relativa a la carpeta de documentos.";
 const CHECK_TIMEOUT_MIN_SECS: u64 = 10;
+const TOKEN_LIMIT_MIN: u64 = 10_000;
+const TOKEN_LIMIT_MAX: u64 = 1_000_000_000;
 const CHECK_TIMEOUT_MAX_SECS: u64 = 14_400;
 
 /// Crea la carpeta de datos con permisos 0700.
@@ -236,6 +237,7 @@ impl ProjectStore {
                 check_timeout_secs: DEFAULT_CHECK_TIMEOUT_SECS,
                 documents: Vec::new(),
                 document_exclusions: Vec::new(),
+                token_limit: None,
             },
             models: Models::default(),
         };
@@ -380,17 +382,16 @@ impl ProjectStore {
             );
         }
 
+        let token_limit = input.config.token_limit;
+        if token_limit.is_some_and(|limit| !(TOKEN_LIMIT_MIN..=TOKEN_LIMIT_MAX).contains(&limit)) {
+            fields.insert(
+                "tokenLimit".to_owned(),
+                "Escribe un número entre 10 000 y 1 000 000 000.".to_owned(),
+            );
+        }
+
         let mut models = input.models;
-        let normalize_choice =
-            |choice: &mut ModelChoice, role: &str, fields: &mut BTreeMap<String, String>| {
-                choice.model = choice.model.trim().to_owned();
-                if choice.model.is_empty() {
-                    fields.insert(format!("models.{role}"), "Elige un modelo.".to_owned());
-                }
-            };
-        normalize_choice(&mut models.drafter, "drafter", &mut fields);
-        normalize_choice(&mut models.reviewer, "reviewer", &mut fields);
-        normalize_choice(&mut models.implementer, "implementer", &mut fields);
+        normalize_models(&mut models, &mut fields);
 
         match inspect_source(&stored.config.repo).await {
             Ok(source) => {
@@ -429,6 +430,7 @@ impl ProjectStore {
                 check_timeout_secs,
                 documents,
                 document_exclusions,
+                token_limit,
             },
             models,
         };
@@ -452,6 +454,33 @@ impl ProjectStore {
             .ok_or_else(|| AppError::not_found("No se encontró el proyecto indicado."))?;
         projects.remove(position);
         self.save_locked(&projects)
+    }
+}
+
+/// Recorta los modelos elegidos y anota en `fields` los que no valen.
+pub(crate) fn normalize_models(models: &mut Models, fields: &mut BTreeMap<String, String>) {
+    let choices = [
+        ("drafter", Some(&mut models.drafter)),
+        ("reviewer", Some(&mut models.reviewer)),
+        ("implementer", Some(&mut models.implementer)),
+        ("escalation", models.escalation.as_mut()),
+    ];
+    for (role, choice) in choices {
+        let Some(choice) = choice else {
+            continue;
+        };
+        choice.model = choice.model.trim().to_owned();
+        if choice.model.is_empty() {
+            fields.insert(format!("models.{role}"), "Elige un modelo.".to_owned());
+        }
+    }
+    if models.escalation.as_ref() == Some(&models.implementer)
+        && !models.implementer.model.is_empty()
+    {
+        fields.insert(
+            "models.escalation".to_owned(),
+            "Elige un modelo distinto del que implementa.".to_owned(),
+        );
     }
 }
 
@@ -1296,5 +1325,41 @@ mod tests {
                 .map(String::as_str),
             Some("Escribe una ruta relativa a la carpeta de documentos.")
         );
+    }
+
+    #[tokio::test]
+    async fn update_valida_el_refuerzo_y_el_limite_de_tokens() {
+        let env = TestEnv::new();
+        let store = ProjectStore::new(&env.root);
+        let project = store.add(env.repo.to_str().unwrap()).await.unwrap().project;
+
+        let mut invalid = project.clone();
+        invalid.models.escalation = Some(invalid.models.implementer.clone());
+        invalid.config.token_limit = Some(9_999);
+        let err = store.update(invalid.clone()).await.unwrap_err();
+        let fields = err.fields.unwrap();
+        assert_eq!(
+            fields["models.escalation"],
+            "Elige un modelo distinto del que implementa."
+        );
+        assert_eq!(
+            fields["tokenLimit"],
+            "Escribe un número entre 10 000 y 1 000 000 000."
+        );
+
+        invalid.models.escalation.as_mut().unwrap().model = "  ".to_owned();
+        invalid.config.token_limit = Some(1_000_000_001);
+        let fields = store.update(invalid).await.unwrap_err().fields.unwrap();
+        assert_eq!(fields["models.escalation"], "Elige un modelo.");
+        assert!(fields.contains_key("tokenLimit"));
+
+        let mut valid = project;
+        let mut escalation = valid.models.drafter.clone();
+        escalation.model = " fuerte ".to_owned();
+        valid.models.escalation = Some(escalation);
+        valid.config.token_limit = Some(10_000);
+        let updated = store.update(valid).await.unwrap();
+        assert_eq!(updated.models.escalation.unwrap().model, "fuerte");
+        assert_eq!(updated.config.token_limit, Some(10_000));
     }
 }

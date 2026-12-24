@@ -36,6 +36,7 @@ export type Models = {
   drafter: ModelChoice;
   reviewer: ModelChoice;
   implementer: ModelChoice;
+  escalation?: ModelChoice | null;
 };
 
 export type ModelOption = {
@@ -64,6 +65,7 @@ export type ProjectConfig = {
   checkTimeoutSecs: number;
   documents: string[];
   documentExclusions: string[];
+  tokenLimit?: number | null;
 };
 
 export type UnreadableReason =
@@ -217,6 +219,15 @@ export type Help = {
   reason: string;
   detail: string;
   resumePhase: Phase;
+  tokenLimit?: boolean;
+};
+
+export type AttemptRecord = {
+  choice: ModelChoice;
+  implementer: ModelChoice;
+  attempt: number;
+  escalated: boolean;
+  passed: boolean;
 };
 
 export type KnowledgeFragment = {
@@ -256,8 +267,51 @@ export type Run = {
   result: ResultSummary | null;
   reproduction?: Reproduction | null;
   knowledge?: Knowledge | null;
+  attempts?: AttemptRecord[];
+  attemptsComplete?: boolean;
+  tokensAccepted?: number;
   calls: CallRecord[];
   help: Help | null;
+};
+
+export type ImplementerUsage = {
+  choice: ModelChoice;
+  runs: number;
+  delivered: number;
+  tasks: number;
+  firstTry: number;
+  escalated: number;
+  blocking: number;
+  calls: number;
+  tokens: number;
+  callsWithoutTokens: number;
+  costUsd: number | null;
+  callsWithoutCost: number;
+};
+
+export type ModelUsage = {
+  role: Role;
+  choice: ModelChoice;
+  calls: number;
+  failed: number;
+  inputTokens: number;
+  outputTokens: number;
+  callsWithoutTokens: number;
+  costUsd: number | null;
+  callsWithoutCost: number;
+  durationMs: number;
+};
+
+export type UsageReport = {
+  runs: number;
+  mixedRuns: number;
+  implementers: ImplementerUsage[];
+  models: ModelUsage[];
+};
+
+export type ProjectUsage = {
+  report: UsageReport;
+  warnings: string[];
 };
 
 export type EventKind = 'info' | 'warning' | 'error';
@@ -442,6 +496,10 @@ export async function updateProject(project: Project): Promise<Project> {
 
 export async function removeProject(id: string): Promise<void> {
   return call<void>('remove_project', { id });
+}
+
+export async function projectUsage(id: string): Promise<ProjectUsage> {
+  return call<ProjectUsage>('project_usage', { id });
 }
 
 export async function listRuns(): Promise<RunList> {

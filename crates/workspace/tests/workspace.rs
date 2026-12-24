@@ -2044,7 +2044,8 @@ async fn create_cancelado_child() {
     });
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !marker.exists() {
+    // El archivo existe antes de que el script escriba en él.
+    while fs::read_to_string(&marker).map_or(true, |text| text.trim().is_empty()) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "el clon falso no llegó a arrancar"

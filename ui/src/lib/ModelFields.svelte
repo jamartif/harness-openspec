@@ -9,7 +9,7 @@
   } from './api';
   import { loadModels, modelsState, reloadModels } from './models.svelte';
 
-  type RoleName = 'redactar' | 'revisar' | 'implementar';
+  type RoleName = 'redactar' | 'revisar' | 'implementar' | 'refuerzo';
 
   type Props = {
     role: RoleName;

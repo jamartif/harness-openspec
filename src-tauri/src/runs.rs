@@ -7,15 +7,16 @@ use std::time::{Duration, Instant};
 
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_core::{
-    now_rfc3339, ApprovalView, CoreError, Decision, Engine, Event, Models, NewRun, Phase, Run,
-    RunKind, Scope, Store,
+    now_rfc3339, usage_report, ApprovalView, CoreError, Decision, Engine, Event, Models, NewRun,
+    Phase, Run, RunKind, Scope, Store, UsageReport,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AppError;
 use crate::projects::{
-    ensure_data_dir, AddProjectResult, DocumentsReport, Project, ProjectBranches, ProjectStore,
+    ensure_data_dir, normalize_models, AddProjectResult, DocumentsReport, Project, ProjectBranches,
+    ProjectStore,
 };
 
 const START_BUSY: &str =
@@ -54,6 +55,14 @@ pub struct RunSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunList {
     pub items: Vec<RunSummary>,
+    pub warnings: Vec<String>,
+}
+
+/// Informe de uso de un proyecto, con avisos de las ejecuciones ilegibles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUsage {
+    pub report: UsageReport,
     pub warnings: Vec<String>,
 }
 
@@ -257,27 +266,12 @@ fn is_stopped(phase: &Phase, working: bool, has_last_error: bool) -> bool {
     !working && has_last_error && is_working_phase(phase)
 }
 
-fn validate_models(models: Models) -> Result<Models, AppError> {
+fn validate_models(mut models: Models) -> Result<Models, AppError> {
     let mut fields = std::collections::BTreeMap::new();
-    let mut models = models;
-    if models.drafter.model.trim().is_empty() {
-        fields.insert("models.drafter".to_owned(), "Elige un modelo.".to_owned());
-    }
-    if models.reviewer.model.trim().is_empty() {
-        fields.insert("models.reviewer".to_owned(), "Elige un modelo.".to_owned());
-    }
-    if models.implementer.model.trim().is_empty() {
-        fields.insert(
-            "models.implementer".to_owned(),
-            "Elige un modelo.".to_owned(),
-        );
-    }
+    normalize_models(&mut models, &mut fields);
     if !fields.is_empty() {
         return Err(AppError::invalid("Revisa los modelos marcados.", fields));
     }
-    models.drafter.model = models.drafter.model.trim().to_owned();
-    models.reviewer.model = models.reviewer.model.trim().to_owned();
-    models.implementer.model = models.implementer.model.trim().to_owned();
     Ok(models)
 }
 
@@ -572,6 +566,16 @@ impl RunManager {
             });
         }
         Ok(RunList { items, warnings })
+    }
+
+    pub async fn project_usage(&self, id: &str) -> Result<ProjectUsage, AppError> {
+        let repo = self.inner.projects.get(id)?.config.repo;
+        let (mut runs, warnings) = self.inner.store.list()?;
+        runs.retain(|run| run.project.repo == repo);
+        Ok(ProjectUsage {
+            report: usage_report(&runs),
+            warnings,
+        })
     }
 
     pub async fn get_run(&self, id: &str) -> Result<RunDetails, AppError> {
@@ -2499,5 +2503,35 @@ mod tests {
         assert!(!details.working);
         assert_eq!(details.last_error, None);
         commands::discard_run(&env.manager, &id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn project_usage_solo_cuenta_las_ejecuciones_del_proyecto() {
+        let env = TestEnv::new();
+        let mine = env.manager.add_project(env.repo.to_str().unwrap()).await;
+        let mine = mine.unwrap().project;
+        let other = env.new_repo("otro");
+        let other = env.manager.add_project(other.to_str().unwrap()).await;
+        let other = other.unwrap().project;
+        for project in [&mine, &other] {
+            env.runner.reply_error(
+                "drafter",
+                AgentError::ModelUnavailable("sin cupo".to_owned()),
+            );
+            let id = env
+                .manager
+                .start_run(&project.id, "Petición", RunKind::Change)
+                .await
+                .unwrap();
+            env.manager.wait_idle_for_test(&id).await;
+        }
+
+        let usage = env.manager.project_usage(&mine.id).await.unwrap();
+
+        assert_eq!(usage.report.runs, 1);
+        assert_eq!(usage.report.models.len(), 1);
+        assert_eq!(usage.report.models[0].calls, 1);
+        assert_eq!(usage.report.models[0].failed, 1);
+        assert!(usage.warnings.is_empty());
     }
 }

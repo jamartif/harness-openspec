@@ -11,6 +11,7 @@ import {
   pauseRun,
   pickFolder,
   projectBranches,
+  projectUsage,
   removeProject,
   resumeRun,
   retryRun,
@@ -308,5 +309,15 @@ describe('toAppError', () => {
       code: 'other',
       message: 'Ha ocurrido un error inesperado.',
     });
+  });
+});
+
+describe('uso', () => {
+  it('pide el uso de un proyecto por su id', async () => {
+    invokeMock.mockResolvedValueOnce(null);
+
+    await projectUsage('p1');
+
+    expect(invokeMock).toHaveBeenCalledWith('project_usage', { id: 'p1' });
   });
 });

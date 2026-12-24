@@ -63,6 +63,37 @@ pub struct Run {
     pub calls: Vec<CallRecord>,
     #[serde(default)]
     pub help: Option<Help>,
+    #[serde(default)]
+    pub attempts: Vec<AttemptRecord>,
+    /// `false` en las ejecuciones guardadas antes de registrar los intentos.
+    #[serde(default)]
+    pub attempts_complete: bool,
+    /// Tokens gastados cuando el usuario decidió seguir por última vez.
+    #[serde(default)]
+    pub tokens_accepted: u64,
+}
+
+impl Run {
+    /// Entrada y salida de todas las llamadas; lo no informado cuenta como cero.
+    pub fn tokens_used(&self) -> u64 {
+        self.calls
+            .iter()
+            .flat_map(|call| [call.usage.input_tokens, call.usage.output_tokens])
+            .fold(0, |total, tokens| total.saturating_add(tokens.unwrap_or(0)))
+    }
+}
+
+/// Intento verificado de una tarea.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptRecord {
+    /// Modelo que hizo el intento.
+    pub choice: ModelChoice,
+    /// Modelo que implementaba la ejecución en ese momento.
+    pub implementer: ModelChoice,
+    pub attempt: u8,
+    pub escalated: bool,
+    pub passed: bool,
 }
 
 /// Diagnóstico de un bug.
@@ -107,6 +138,9 @@ pub struct ProjectConfig {
     pub documents: Vec<PathBuf>,
     #[serde(default)]
     pub document_exclusions: Vec<String>,
+    /// Tokens que puede gastar una ejecución antes de parar.
+    #[serde(default)]
+    pub token_limit: Option<u64>,
 }
 
 const fn default_check_timeout_secs() -> u64 {
@@ -123,6 +157,7 @@ impl Default for ProjectConfig {
             check_timeout_secs: DEFAULT_CHECK_TIMEOUT_SECS,
             documents: Vec::new(),
             document_exclusions: Vec::new(),
+            token_limit: None,
         }
     }
 }
@@ -140,6 +175,18 @@ pub struct Models {
     pub drafter: ModelChoice,
     pub reviewer: ModelChoice,
     pub implementer: ModelChoice,
+    /// Hace un tercer intento si una tarea falla dos veces la verificación.
+    #[serde(default)]
+    pub escalation: Option<ModelChoice>,
+}
+
+impl Models {
+    /// El refuerzo, si hay uno distinto del que implementa.
+    pub fn effective_escalation(&self) -> Option<&ModelChoice> {
+        self.escalation
+            .as_ref()
+            .filter(|choice| **choice != self.implementer)
+    }
 }
 
 impl Default for Models {
@@ -157,6 +204,7 @@ impl Default for Models {
                 cli: ExecCli::OpenCode,
                 model: "opencode-go/deepseek-v4.1-flash".to_owned(),
             },
+            escalation: None,
         }
     }
 }
@@ -389,6 +437,9 @@ pub struct Help {
     pub reason: String,
     pub detail: String,
     pub resume_phase: Phase,
+    /// La detuvo el límite de tokens, no un fallo.
+    #[serde(default)]
+    pub token_limit: bool,
 }
 
 /// Comentario del usuario sobre la propuesta.
@@ -506,6 +557,7 @@ mod tests {
                 check_timeout_secs: 900,
                 documents: Vec::new(),
                 document_exclusions: Vec::new(),
+                token_limit: None,
             },
             models: Models::default(),
             kind: RunKind::Bug,
@@ -634,7 +686,17 @@ mod tests {
                     task: 1,
                     attempt: 2,
                 },
+                token_limit: false,
             }),
+            attempts: vec![AttemptRecord {
+                choice: Models::default().implementer,
+                implementer: Models::default().implementer,
+                attempt: 1,
+                escalated: false,
+                passed: true,
+            }],
+            attempts_complete: true,
+            tokens_accepted: 120,
         }
     }
 
@@ -646,10 +708,11 @@ mod tests {
             r#""request":"Añade envío gratis","#,
             r#""project":{"repo":"/tmp/proyecto","baseBranch":"main","#,
             r#""setup":["npm ci"],"checks":[{"name":"tests","command":"node --test"}],"#,
-            r#""checkTimeoutSecs":900,"documents":[],"documentExclusions":[]},"#,
+            r#""checkTimeoutSecs":900,"documents":[],"documentExclusions":[],"tokenLimit":null},"#,
             r#""models":{"drafter":{"cli":"claude","model":"claude-opus-5-6"},"#,
             r#""reviewer":{"cli":"claude","model":"claude-opus-5-6"},"#,
-            r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"}},"#,
+            r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"},"#,
+            r#""escalation":null},"#,
             r#""kind":"bug","#,
             r#""phase":{"name":"implementing","task":1,"attempt":2},"#,
             r#""baseCommit":"abc123","head":"def456","archived":true,"#,
@@ -690,7 +753,11 @@ mod tests {
             r#""usage":{"costUsd":0.01,"inputTokens":100,"outputTokens":20,"model":null},"#,
             r#""durationMs":1234,"ok":true}],"#,
             r#""help":{"reason":"Falló","detail":"Salida","#,
-            r#""resumePhase":{"name":"implementing","task":1,"attempt":2}}}"#
+            r#""resumePhase":{"name":"implementing","task":1,"attempt":2},"tokenLimit":false},"#,
+            r#""attempts":[{"choice":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"},"#,
+            r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"},"#,
+            r#""attempt":1,"escalated":false,"passed":true}],"#,
+            r#""attemptsComplete":true,"tokensAccepted":120}"#
         );
         assert_eq!(value, expected);
 
@@ -832,6 +899,11 @@ mod tests {
         assert_eq!(run.knowledge, None);
         assert!(run.calls.is_empty());
         assert_eq!(run.help, None);
+        assert!(run.attempts.is_empty());
+        assert!(!run.attempts_complete);
+        assert_eq!(run.tokens_accepted, 0);
+        assert_eq!(run.models.escalation, None);
+        assert_eq!(run.project.token_limit, None);
         assert_eq!(run.kind, RunKind::Change);
         assert_eq!(run.reproduction, None);
         assert_eq!(run.phase, Phase::AwaitingSpec);

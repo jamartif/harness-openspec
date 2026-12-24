@@ -839,6 +839,7 @@ async fn modelo_no_disponible_pide_ayuda_y_retry_usa_el_nuevo() {
         },
         reviewer: harness_core::Models::default().reviewer,
         implementer: harness_core::Models::default().implementer,
+        escalation: None,
     };
     let before_retry_requests = fixture.runner.requests().len();
     let retried = fixture
@@ -2024,6 +2025,7 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
         check_timeout_secs: 30,
         documents: Vec::new(),
         document_exclusions: Vec::new(),
+        token_limit: None,
     };
     let run = engine
         .start(NewRun {

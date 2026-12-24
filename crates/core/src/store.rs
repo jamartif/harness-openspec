@@ -345,6 +345,7 @@ mod tests {
                 check_timeout_secs: 1800,
                 documents: Vec::new(),
                 document_exclusions: Vec::new(),
+                token_limit: None,
             },
             models: Models::default(),
             kind: crate::model::RunKind::Change,
@@ -364,6 +365,9 @@ mod tests {
             knowledge: None,
             calls: Vec::new(),
             help: None,
+            attempts: Vec::new(),
+            attempts_complete: true,
+            tokens_accepted: 0,
         }
     }
 

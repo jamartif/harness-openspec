@@ -439,6 +439,7 @@ impl TestEnv {
             check_timeout_secs: 30,
             documents: Vec::new(),
             document_exclusions: Vec::new(),
+            token_limit: None,
         }
     }
 

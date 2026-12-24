@@ -3,6 +3,7 @@
   import icon from './assets/icon.png';
   import AgentPanel from './lib/AgentPanel.svelte';
   import ProjectSettings from './lib/ProjectSettings.svelte';
+  import ProjectUsage from './lib/ProjectUsage.svelte';
   import ProjectView from './lib/ProjectView.svelte';
   import RunView from './lib/RunView.svelte';
   import Sidebar from './lib/Sidebar.svelte';
@@ -21,6 +22,7 @@
     | { kind: 'project'; projectId: string }
     | { kind: 'settings'; projectId: string; detectOnOpen: boolean }
     | { kind: 'run'; projectId: string; runId: string }
+    | { kind: 'usage'; projectId: string }
     | { kind: 'agents' };
 
   function readNarrow(): boolean {
@@ -56,6 +58,7 @@
     if (
       view.kind === 'project' ||
       view.kind === 'settings' ||
+      view.kind === 'usage' ||
       view.kind === 'run'
     ) {
       const id = view.projectId;
@@ -316,6 +319,7 @@
     const referencesRemoved =
       (view.kind === 'project' ||
         view.kind === 'settings' ||
+        view.kind === 'usage' ||
         view.kind === 'run') &&
       view.projectId === id;
     if (referencesRemoved) {
@@ -371,7 +375,9 @@
   <Sidebar
     {projects}
     {runs}
-    activeProjectId={view.kind === 'project' || view.kind === 'settings'
+    activeProjectId={view.kind === 'project' ||
+    view.kind === 'settings' ||
+    view.kind === 'usage'
       ? view.projectId
       : null}
     activeRunId={view.kind === 'run' ? view.runId : null}
@@ -437,6 +443,11 @@
           onSaved={handleProjectUpdated}
           onRemoved={handleProjectRemoved}
         />
+      {:else if view.kind === 'usage' && currentProject}
+        <ProjectUsage
+          project={currentProject}
+          onBack={() => handleBackToProject(currentProject.id)}
+        />
       {:else if view.kind === 'run'}
         <RunView
           runId={view.runId}
@@ -461,6 +472,8 @@
               projectId: currentProject.id,
               detectOnOpen: false,
             })}
+          onOpenUsage={() =>
+            (view = { kind: 'usage', projectId: currentProject.id })}
         />
       {:else if projects.length === 0}
         <section class="screen welcome" aria-labelledby="welcome-title">
@@ -516,6 +529,7 @@
 
   .screen-host > :global(.project-view),
   .screen-host > :global(.project-settings),
+  .screen-host > :global(.project-usage),
   .screen-host > :global(.run-view) {
     flex: 1 1 auto;
     min-height: 0;

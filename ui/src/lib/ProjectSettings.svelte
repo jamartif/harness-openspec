@@ -24,6 +24,7 @@
     cloneModels,
     formFromProject,
     formSignature,
+    formTokenLimit,
     projectSignature,
     readConfigDraft,
     secondsFromMinutes,
@@ -34,6 +35,7 @@
   import ConfirmDialog from './ConfirmDialog.svelte';
   import DecisionBar from './DecisionBar.svelte';
   import ModelFields from './ModelFields.svelte';
+  import EscalationFields from './EscalationFields.svelte';
 
   type Props = {
     project: Project;
@@ -60,7 +62,7 @@
     { key: 'reviewer', label: 'Revisar', role: 'revisar' },
     { key: 'implementer', label: 'Implementar', role: 'implementar' },
   ] as const satisfies ReadonlyArray<{
-    key: keyof Models;
+    key: 'drafter' | 'reviewer' | 'implementer';
     label: string;
     role: 'redactar' | 'revisar' | 'implementar';
   }>;
@@ -385,11 +387,17 @@
     }
     if (key.startsWith('models.')) {
       const role = key.slice('models.'.length);
-      if (role === 'drafter' || role === 'reviewer' || role === 'implementer') {
+      if (
+        role === 'drafter' ||
+        role === 'reviewer' ||
+        role === 'implementer' ||
+        role === 'escalation'
+      ) {
         return `settings-model-${role}`;
       }
       return null;
     }
+    if (key === 'tokenLimit') return 'settings-token-limit';
     return null;
   }
 
@@ -406,6 +414,7 @@
       keys.push(`documentExclusions.${index}`),
     );
     for (const role of MODEL_ROLES) keys.push(`models.${role.key}`);
+    keys.push('models.escalation', 'tokenLimit');
     return keys;
   }
 
@@ -440,7 +449,10 @@
     form.checks = form.checks.filter((_, position) => position !== index);
   }
 
-  function updateModel(key: keyof Models, choice: ModelChoice) {
+  function updateModel(
+    key: 'drafter' | 'reviewer' | 'implementer',
+    choice: ModelChoice,
+  ) {
     form.models[key].cli = choice.cli;
     form.models[key].model = choice.model;
   }
@@ -474,6 +486,7 @@
         checkTimeoutSecs: secondsFromMinutes(form.timeoutMinutes),
         documents: [...form.documents],
         documentExclusions: [...form.documentExclusions],
+        tokenLimit: formTokenLimit(form),
       },
       models: cloneModels(form.models),
     };
@@ -499,6 +512,8 @@
       const appError = toAppError(error);
       formError = appError.message;
       fieldErrors = appError.fields ?? {};
+      // Los campos de modelo se desactivan al guardar y no admiten el foco.
+      saving = false;
       await focusFirstError(fieldErrors);
     } finally {
       saving = false;
@@ -960,7 +975,60 @@
               </fieldset>
             </div>
           {/each}
+          {#key formVersion}
+            <EscalationFields
+              choice={form.models.escalation}
+              implementerCli={form.models.implementer.cli}
+              idPrefix="settings"
+              error={errorFor('models.escalation')}
+              errorId={errorId('models.escalation')}
+              hideLabels
+              disabled={saving}
+              onChange={(choice) => {
+                form.models.escalation = choice;
+              }}
+            />
+          {/key}
         </fieldset>
+      </section>
+
+      <section class="settings-section" aria-labelledby="settings-tokens-title">
+        <h2 id="settings-tokens-title">Límite de tokens</h2>
+        <label class="check-label">
+          <input type="checkbox" bind:checked={form.tokenLimitEnabled} />
+          <span>Parar al llegar a un número de tokens</span>
+        </label>
+        {#if form.tokenLimitEnabled}
+          <div class="field narrow">
+            <label for="settings-token-limit">Tokens por ejecución</label>
+            <input
+              id="settings-token-limit"
+              type="number"
+              min="10000"
+              max="1000000000"
+              step="1"
+              value={form.tokenLimit}
+              oninput={(event) => {
+                form.tokenLimit = event.currentTarget.value;
+              }}
+              aria-invalid={errorFor('tokenLimit') ? 'true' : undefined}
+              aria-describedby={errorFor('tokenLimit')
+                ? `settings-token-hint ${errorId('tokenLimit')}`
+                : 'settings-token-hint'}
+            />
+            {#if errorFor('tokenLimit')}
+              <p id={errorId('tokenLimit')} class="field-error">
+                {errorFor('tokenLimit')}
+              </p>
+            {/if}
+          </div>
+          <p id="settings-token-hint" class="hint">
+            Cuenta la entrada y la salida de todos los agentes de una ejecución.
+            Se comprueba entre tareas, así que puede pasarse un poco. Se aplica a
+            las ejecuciones nuevas y a las que se reintenten desde la
+            preparación.
+          </p>
+        {/if}
       </section>
     </form>
 
@@ -1162,6 +1230,18 @@
     padding: 0;
     margin-bottom: 4px;
     font-weight: 600;
+  }
+
+  .check-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+
+  .check-label input {
+    flex: none;
+    width: auto;
   }
 
   .narrow {

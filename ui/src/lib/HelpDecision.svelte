@@ -8,6 +8,8 @@
   import type { ModelChoice, Models, Run } from './api';
   import DecisionBar from './DecisionBar.svelte';
   import ModelFields from './ModelFields.svelte';
+  import EscalationFields from './EscalationFields.svelte';
+  import { cloneModels } from './config';
   import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
 
   type Props = {
@@ -37,26 +39,21 @@
     { key: 'reviewer', role: 'revisar' },
     { key: 'implementer', role: 'implementar' },
   ] as const satisfies ReadonlyArray<{
-    key: keyof Models;
+    key: 'drafter' | 'reviewer' | 'implementer';
     role: 'redactar' | 'revisar' | 'implementar';
   }>;
 
-  function cloneModels(models: Models): Models {
-    return {
-      drafter: { cli: models.drafter.cli, model: models.drafter.model },
-      reviewer: { cli: models.reviewer.cli, model: models.reviewer.model },
-      implementer: {
-        cli: models.implementer.cli,
-        model: models.implementer.model,
-      },
-    };
-  }
+  type RoleKey = (typeof MODEL_ROLES)[number]['key'];
 
   function sameModels(a: Models, b: Models): boolean {
-    return MODEL_ROLES.every(
-      (role) =>
-        a[role.key].cli === b[role.key].cli &&
-        a[role.key].model === b[role.key].model,
+    return (
+      MODEL_ROLES.every(
+        (role) =>
+          a[role.key].cli === b[role.key].cli &&
+          a[role.key].model === b[role.key].model,
+      ) &&
+      a.escalation?.cli === b.escalation?.cli &&
+      a.escalation?.model === b.escalation?.model
     );
   }
 
@@ -100,20 +97,24 @@
   });
 
   const help = $derived(run.help);
-  const canRevise = $derived(help?.resumePhase?.name === 'implementing');
+  const tokenLimit = $derived(help?.tokenLimit === true);
+  const canRevise = $derived(
+    !tokenLimit && help?.resumePhase?.name === 'implementing',
+  );
+  const retryLabel = $derived(tokenLimit ? 'Seguir' : 'Reintentar');
   const disabled = $derived(busy || sending);
   const modelsDirty = $derived(!sameModels(selected, baseModels));
 
-  function updateModel(role: keyof Models, choice: ModelChoice) {
+  function updateModel(role: RoleKey, choice: ModelChoice) {
     selected[role].cli = choice.cli;
     selected[role].model = choice.model;
   }
 
-  function errorFor(role: keyof Models): string | undefined {
+  function errorFor(role: RoleKey | 'escalation'): string | undefined {
     return fieldErrors[`models.${role}`];
   }
 
-  function errorId(role: keyof Models): string {
+  function errorId(role: RoleKey | 'escalation'): string {
     return `${uid}-error-${role}`;
   }
 
@@ -214,6 +215,17 @@
             onChange={(choice) => updateModel(role.key, choice)}
           />
         {/each}
+        <EscalationFields
+          choice={selected.escalation}
+          implementerCli={selected.implementer.cli}
+          idPrefix={uid}
+          error={errorFor('escalation')}
+          errorId={errorId('escalation')}
+          disabled={disabled}
+          onChange={(choice) => {
+            selected.escalation = choice;
+          }}
+        />
       </fieldset>
     {/key}
   {:else if formOpen === 'revise'}
@@ -263,7 +275,7 @@
       onclick={() => void retry()}
       disabled={disabled}
     >
-      Reintentar
+      {retryLabel}
     </button>
   {:else}
     <button
@@ -290,7 +302,7 @@
       onclick={() => void retry()}
       disabled={disabled}
     >
-      Reintentar
+      {retryLabel}
     </button>
   {/if}
 {/snippet}

@@ -41,6 +41,7 @@ fn main() {
             commands::tauri_check_documents,
             commands::tauri_remove_project,
             commands::tauri_list_runs,
+            commands::tauri_project_usage,
             commands::tauri_get_run,
             commands::tauri_run_events,
             commands::tauri_approval_view,

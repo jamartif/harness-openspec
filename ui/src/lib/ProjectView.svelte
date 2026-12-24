@@ -24,6 +24,7 @@
     onOpenRun: (runId: string) => void;
     onRunStarted?: (runId: string) => void;
     onOpenSettings: () => void;
+    onOpenUsage?: () => void;
   };
 
   let {
@@ -35,6 +36,7 @@
     onOpenRun,
     onRunStarted,
     onOpenSettings,
+    onOpenUsage,
   }: Props = $props();
 
   const initialProject = untrack(() => project);
@@ -167,9 +169,10 @@
           : 'comprobaciones'}
       </p>
     </div>
-    <button type="button" class="settings-button" onclick={onOpenSettings}>
-      Configuración
-    </button>
+    <div class="head-actions">
+      <button type="button" onclick={() => onOpenUsage?.()}>Uso</button>
+      <button type="button" onclick={onOpenSettings}>Configuración</button>
+    </div>
   </header>
 
   <form class="request-card" onsubmit={handleSubmit}>
@@ -366,8 +369,12 @@
     margin-top: 1px;
   }
 
-  .settings-button {
+  .head-actions {
+    display: flex;
     flex: none;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
   }
 
   .request-card {

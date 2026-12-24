@@ -30,6 +30,7 @@ const {
   removeProjectMock,
   suggestCommandsMock,
   listModelsMock,
+  projectUsageMock,
 } = vi.hoisted(() => ({
   listProjectsMock: vi.fn(),
   pickFolderMock: vi.fn(),
@@ -44,6 +45,7 @@ const {
   removeProjectMock: vi.fn(),
   suggestCommandsMock: vi.fn(),
   listModelsMock: vi.fn(),
+  projectUsageMock: vi.fn(),
 }));
 
 vi.mock('./lib/api', async (importOriginal) => {
@@ -63,6 +65,7 @@ vi.mock('./lib/api', async (importOriginal) => {
     removeProject: removeProjectMock,
     suggestCommands: suggestCommandsMock,
     listModels: listModelsMock,
+    projectUsage: projectUsageMock,
   };
 });
 
@@ -1210,5 +1213,30 @@ describe('App', () => {
       expect(screen.getAllByText('Título de la propuesta')).toHaveLength(2),
     );
     expect(screen.queryByText('Petición inicial')).not.toBeInTheDocument();
+  });
+});
+
+describe('App: uso', () => {
+  it('abre el uso con el proyecto resaltado y vuelve a él', async () => {
+    const user = userEvent.setup();
+    listProjectsMock.mockResolvedValue([makeProject({ name: 'Tienda' })]);
+    projectUsageMock.mockResolvedValue({
+      report: { runs: 0, mixedRuns: 0, implementers: [], models: [] },
+      warnings: [],
+    });
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Uso' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Uso de Tienda' }),
+    ).toBeInTheDocument();
+    expect(
+      document.querySelector('[aria-current="page"]'),
+    ).toHaveTextContent('Tienda');
+
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
+    expect(
+      screen.getByRole('button', { name: 'Configuración' }),
+    ).toBeInTheDocument();
   });
 });

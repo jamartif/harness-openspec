@@ -7,7 +7,7 @@ use crate::error::AppError;
 use crate::projects::{
     AddProjectResult, CommandSuggestion, DocumentsReport, Project, ProjectBranches,
 };
-use crate::runs::{DecisionInput, RunDetails, RunEvents, RunList, RunManager};
+use crate::runs::{DecisionInput, ProjectUsage, RunDetails, RunEvents, RunList, RunManager};
 
 // ---------------------------------------------------------------------------
 // Capa de comandos sin Tauri (para probar el recorrido completo sin ventana)
@@ -50,6 +50,10 @@ pub async fn remove_project(manager: &RunManager, id: &str) -> Result<(), AppErr
 
 pub async fn list_runs(manager: &RunManager) -> Result<RunList, AppError> {
     manager.list_runs().await
+}
+
+pub async fn project_usage(manager: &RunManager, id: &str) -> Result<ProjectUsage, AppError> {
+    manager.project_usage(id).await
 }
 
 pub async fn get_run(manager: &RunManager, id: &str) -> Result<RunDetails, AppError> {
@@ -189,6 +193,14 @@ pub async fn tauri_remove_project(
 #[tauri::command(rename = "list_runs")]
 pub async fn tauri_list_runs(manager: State<'_, RunManager>) -> Result<RunList, AppError> {
     list_runs(manager.inner()).await
+}
+
+#[tauri::command(rename = "project_usage")]
+pub async fn tauri_project_usage(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<ProjectUsage, AppError> {
+    project_usage(manager.inner(), &id).await
 }
 
 #[tauri::command(rename = "get_run")]
@@ -401,6 +413,7 @@ mod tests {
                 "documents",
                 "repo",
                 "setup",
+                "tokenLimit",
             ],
         );
         assert_eq!(added_json["project"]["config"]["documents"], json!([]));
@@ -410,7 +423,7 @@ mod tests {
         );
         assert_keys(
             &added_json["project"]["models"],
-            &["drafter", "implementer", "reviewer"],
+            &["drafter", "escalation", "implementer", "reviewer"],
         );
         assert_keys(
             &added_json["project"]["models"]["drafter"],
@@ -489,6 +502,8 @@ mod tests {
             &details_json["run"],
             &[
                 "archived",
+                "attempts",
+                "attemptsComplete",
                 "baseCommit",
                 "baseline",
                 "calls",
@@ -510,6 +525,7 @@ mod tests {
                 "result",
                 "specFeedback",
                 "specReviews",
+                "tokensAccepted",
             ],
         );
         assert_eq!(details_json["run"]["kind"], "change");
@@ -540,6 +556,16 @@ mod tests {
         assert_eq!(list_json["items"][0]["title"], Value::Null);
         assert_eq!(list_json["items"][0]["working"], true);
         assert_eq!(list_json["warnings"], json!([]));
+
+        let usage = commands::project_usage(&env.manager, &project_id)
+            .await
+            .unwrap();
+        let usage_json = serde_json::to_value(&usage).unwrap();
+        assert_keys(&usage_json, &["report", "warnings"]);
+        assert_keys(
+            &usage_json["report"],
+            &["implementers", "mixedRuns", "models", "runs"],
+        );
 
         let events = commands::run_events(&env.manager, &id, 0).await.unwrap();
         let events_json = serde_json::to_value(&events).unwrap();
@@ -726,6 +752,8 @@ mod tests {
             &bug_json,
             &[
                 "archived",
+                "attempts",
+                "attemptsComplete",
                 "baseCommit",
                 "baseline",
                 "calls",
@@ -747,6 +775,7 @@ mod tests {
                 "result",
                 "specFeedback",
                 "specReviews",
+                "tokensAccepted",
             ],
         );
         assert_eq!(bug_json["kind"], "bug");

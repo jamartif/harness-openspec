@@ -42,6 +42,7 @@
   import { parseDiff } from './diff';
   import { duration, relativeTime } from './format';
   import { isWorkPhase, runLine } from './phases';
+  import { effectiveEscalation } from './usage';
 
   type Props = {
     runId: string;
@@ -322,9 +323,13 @@
       taskCount: run.change?.tasks.length ?? 0,
       stopped: false,
     });
-    const secondAttempt =
-      run.phase.name === 'implementing' && run.phase.attempt > 1;
-    return secondAttempt ? `${line}. Segundo intento` : line;
+    if (run.phase.name !== 'implementing' || run.phase.attempt <= 1) {
+      return line;
+    }
+    if (run.phase.attempt === 2) return `${line}. Segundo intento`;
+    return effectiveEscalation(run.models)
+      ? `${line}. Con el modelo de refuerzo`
+      : `${line}. Tercer intento`;
   });
 
   const workingNote = $derived.by((): string | undefined => {
@@ -339,7 +344,11 @@
     const role = roleForPhase(run.phase);
     let modelPart: string | null = null;
     if (role && run.models?.[role.role]) {
-      const choice = run.models[role.role];
+      const escalation =
+        run.phase.name === 'implementing' && run.phase.attempt === 3
+          ? effectiveEscalation(run.models)
+          : null;
+      const choice = escalation ?? run.models[role.role]!;
       const cli = CLI_NAMES[choice.cli] ?? choice.cli;
       // El proveedor que antepone OpenCode no ayuda a reconocer el modelo.
       modelPart = `${choice.model.split('/').pop()} con ${cli}`;

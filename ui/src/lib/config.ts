@@ -13,7 +13,23 @@ export type ConfigFormState = {
   documents: string[];
   documentExclusions: string[];
   models: Models;
+  tokenLimitEnabled: boolean;
+  /** Lo escrito; se conserva aunque se desmarque la casilla. */
+  tokenLimit: string;
 };
+
+export const DEFAULT_TOKEN_LIMIT = '2000000';
+
+/** El entero escrito, o 0 para que la app responda con el rango admitido. */
+export function tokenLimitValue(text: string): number {
+  const value = Number(text);
+  if (text.trim() === '' || !Number.isSafeInteger(value) || value < 0) return 0;
+  return value;
+}
+
+export function formTokenLimit(form: ConfigFormState): number | null {
+  return form.tokenLimitEnabled ? tokenLimitValue(form.tokenLimit) : null;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -24,6 +40,7 @@ export function cloneModels(models: Models): Models {
     drafter: { ...models.drafter },
     reviewer: { ...models.reviewer },
     implementer: { ...models.implementer },
+    escalation: models.escalation ? { ...models.escalation } : null,
   };
 }
 
@@ -60,6 +77,11 @@ export function formFromProject(source: Project): ConfigFormState {
       ? [...source.config.documentExclusions]
       : [],
     models: cloneModels(source.models),
+    tokenLimitEnabled: typeof source.config.tokenLimit === 'number',
+    tokenLimit:
+      typeof source.config.tokenLimit === 'number'
+        ? String(source.config.tokenLimit)
+        : DEFAULT_TOKEN_LIMIT,
   };
 }
 
@@ -116,6 +138,11 @@ export function parseForm(value: unknown): ConfigFormState | null {
   const reviewer = parseChoice(value.models.reviewer);
   const implementer = parseChoice(value.models.implementer);
   if (!drafter || !reviewer || !implementer) return null;
+  let escalation: ModelChoice | null = null;
+  if (value.models.escalation !== undefined && value.models.escalation !== null) {
+    escalation = parseChoice(value.models.escalation);
+    if (!escalation) return null;
+  }
   return {
     name: value.name,
     baseBranch: value.baseBranch,
@@ -127,7 +154,12 @@ export function parseForm(value: unknown): ConfigFormState | null {
     timeoutMinutes: value.timeoutMinutes,
     documents,
     documentExclusions,
-    models: { drafter, reviewer, implementer },
+    models: { drafter, reviewer, implementer, escalation },
+    tokenLimitEnabled: value.tokenLimitEnabled === true,
+    tokenLimit:
+      typeof value.tokenLimit === 'string'
+        ? value.tokenLimit
+        : DEFAULT_TOKEN_LIMIT,
   };
 }
 
@@ -146,6 +178,12 @@ export function readConfigDraft(projectId: string): ConfigFormState | null {
     clearProjectDraft(projectId, CONFIG_DRAFT_FIELD);
     return null;
   }
+}
+
+function choiceSignature(
+  choice: ModelChoice | null | undefined,
+): ModelChoice | null {
+  return choice ? { cli: choice.cli, model: choice.model } : null;
 }
 
 export function formSignature(form: ConfigFormState): string {
@@ -173,7 +211,9 @@ export function formSignature(form: ConfigFormState): string {
         cli: form.models.implementer.cli,
         model: form.models.implementer.model,
       },
+      escalation: choiceSignature(form.models.escalation),
     },
+    tokenLimit: formTokenLimit(form),
   });
 }
 
@@ -206,7 +246,9 @@ export function projectSignature(source: Project): string {
         cli: source.models.implementer.cli,
         model: source.models.implementer.model,
       },
+      escalation: choiceSignature(source.models.escalation),
     },
+    tokenLimit: source.config.tokenLimit ?? null,
   });
 }
 

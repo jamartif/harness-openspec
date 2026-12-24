@@ -1866,6 +1866,7 @@ describe('RunView: ayuda', () => {
         drafter: { cli: 'claude', model: 'claude-opus-5-6' },
         reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
         implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
+        escalation: null,
       }),
     );
     expect(await screen.findByRole('alert')).toHaveTextContent(
@@ -2055,6 +2056,7 @@ describe('RunView: ayuda', () => {
       drafter: { cli: 'claude', model: 'claude-opus-5-6' },
       reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
       implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
+      escalation: null,
     });
     view.unmount();
   });
@@ -2926,5 +2928,37 @@ describe('RunView: identificación, foco y casos límite', () => {
     expect(source).toContain('overflow-wrap: anywhere');
     expect(source).toContain('-webkit-line-clamp: 2');
     expect(source).toContain('@media (max-width: 759.98px)');
+  });
+});
+
+describe('RunView: tercer intento', () => {
+  it.each([
+    [
+      { cli: 'claude' as const, model: 'claude-sonnet-5-6' },
+      'Implementa la tarea 1 de 3. Con el modelo de refuerzo',
+      'claude-sonnet-5-6 con Claude',
+    ],
+    [
+      null,
+      'Implementa la tarea 1 de 3. Tercer intento',
+      'deepseek-v4.1-flash con OpenCode',
+    ],
+  ])('con refuerzo %o', async (escalation, title, note) => {
+    getRunMock.mockResolvedValue(
+      makeRunDetails({
+        run: makeRun({
+          phase: { name: 'implementing', task: 0, attempt: 3 },
+          change: makeChange(3),
+          models: { ...defaultModels(), escalation },
+        }),
+        working: true,
+      }),
+    );
+    const view = renderRun();
+    await flushMicrotasks();
+
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(screen.getByText(note)).toBeInTheDocument();
+    view.unmount();
   });
 });

@@ -140,6 +140,7 @@ describe('HelpDecision', () => {
       drafter: { cli: 'claude', model: 'claude-opus-5-6' },
       reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
       implementer: { cli: 'claude', model: 'claude-sonnet-5-6' },
+      escalation: null,
     });
 
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
@@ -340,6 +341,7 @@ describe('HelpDecision', () => {
       drafter: { cli: 'claude', model: 'modelo-a' },
       reviewer: { cli: 'claude', model: 'modelo-b' },
       implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
+      escalation: null,
     });
 
     await rerender({
@@ -348,5 +350,88 @@ describe('HelpDecision', () => {
       busy: true,
     });
     expect(screen.getByRole('button', { name: 'Reintentar' })).toBeDisabled();
+  });
+});
+
+describe('HelpDecision: refuerzo y límite', () => {
+  const escalation = { cli: 'claude', model: 'claude-sonnet-5-6' } as const;
+  const escalated = () =>
+    helpRun({ models: { ...defaultModels(), escalation: { ...escalation } } });
+
+  it('conserva el refuerzo al reintentar con otro modelo sin tocarlo', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn().mockResolvedValue(true);
+    render(HelpDecision, { run: escalated(), onRetry });
+
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
+    expect(
+      screen.getByRole('checkbox', { name: 'Usar un modelo de refuerzo' }),
+    ).toBeChecked();
+    await user.selectOptions(
+      screen.getByLabelText('Modelo para redactar'),
+      'claude-sonnet-5-6',
+    );
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+
+    expect(onRetry.mock.calls[0][0].escalation).toEqual(escalation);
+  });
+
+  it('quitar el refuerzo cuenta como cambio y envía null', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn().mockResolvedValue(true);
+    render(HelpDecision, { run: escalated(), onRetry });
+
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Usar un modelo de refuerzo' }),
+    );
+    expect(
+      screen.getByText('Se usarán los modelos que has cambiado.'),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+
+    expect(onRetry.mock.calls[0][0].escalation).toBeNull();
+  });
+
+  it('muestra el error del refuerzo junto a su campo', async () => {
+    render(HelpDecision, {
+      run: escalated(),
+      onRetry: vi.fn(),
+      fieldErrors: {
+        'models.escalation': 'Elige un modelo distinto del que implementa.',
+      },
+    });
+
+    const model = await screen.findByLabelText('Modelo para refuerzo');
+    expect(model).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByText('Elige un modelo distinto del que implementa.'),
+    ).toBeInTheDocument();
+  });
+
+  it('parada por el límite ofrece «Seguir» y no corregir la propuesta', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn().mockResolvedValue(true);
+    render(HelpDecision, {
+      run: helpRun({
+        help: {
+          reason: 'La ejecución ha llegado a su límite de tokens',
+          detail: 'Límite: 10.000. Usados: 12.000.',
+          resumePhase: { name: 'implementing', task: 1, attempt: 1 },
+          tokenLimit: true,
+        },
+      }),
+      onRetry,
+      onRevise: vi.fn(),
+    });
+
+    expect(
+      screen.queryByRole('button', { name: 'Corregir la propuesta' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Reintentar' }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Seguir' }));
+    expect(onRetry).toHaveBeenCalledWith(null);
   });
 });

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { CLI_NAMES, type CallRecord, type Role, type Run } from './api';
-  import { cost, duration } from './format';
+  import { cost, duration, integer } from './format';
+  import { taskCounts } from './usage';
   import FileList from './FileList.svelte';
   import ReproductionEvidence from './ReproductionEvidence.svelte';
 
@@ -25,6 +26,7 @@
   const calls = $derived(run.calls ?? []);
   const files = $derived(run.result?.files ?? []);
   const reproduction = $derived(run.reproduction ?? null);
+  const counts = $derived(taskCounts(run));
 
   function formatNumber(value: number | null | undefined): string {
     return typeof value === 'number' ? String(value) : 'desconocido';
@@ -98,6 +100,15 @@
 
   <section class="delivery-section" aria-labelledby="delivery-usage-title">
     <h3 id="delivery-usage-title">Uso</h3>
+    {#if counts}
+      <p class="task-counts">
+        {integer(counts.firstTry)} de {integer(counts.tasks)}
+        {counts.tasks === 1 ? 'tarea' : 'tareas'} a la primera{counts.escalated >
+        0
+          ? `, ${integer(counts.escalated)} con el modelo de refuerzo`
+          : ''}
+      </p>
+    {/if}
     {#if calls.length === 0}
       <p class="muted">Sin llamadas a agentes.</p>
     {:else}
@@ -194,6 +205,10 @@
   .copy-error {
     color: var(--ojo);
     overflow-wrap: anywhere;
+  }
+
+  .task-counts {
+    margin: 0 0 8px;
   }
 
   .table-wrap {

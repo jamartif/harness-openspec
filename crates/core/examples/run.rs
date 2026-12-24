@@ -24,8 +24,10 @@ Uso:
   run <repo> <rama> <petición> [--bug] [--setup CMD]... [--check NOMBRE=CMD]...
       [--docs CARPETA]... [--data DIR] [--drafter cli:modelo]
       [--reviewer cli:modelo] [--implementer cli:modelo]
+      [--escalation cli:modelo] [--token-limit N]
   run --resume <id> --data DIR [--drafter cli:modelo]
       [--reviewer cli:modelo] [--implementer cli:modelo]
+      [--escalation cli:modelo]
 
 Ejecuta el flujo ligero de OpenSpec sobre <repo>, partiendo de <rama>, y deja
 la rama entregada como harness/<id>. No cambia la rama activa del repositorio.
@@ -40,6 +42,8 @@ Opciones:
   --drafter cli:modelo    Agente que redacta la propuesta.
   --reviewer cli:modelo   Agente que revisa la propuesta y el diff.
   --implementer cli:modelo Agente que implementa las tareas.
+  --escalation cli:modelo Modelo de refuerzo: un tercer intento tras dos fallos.
+  --token-limit N         Parar al llegar a N tokens; r permite seguir.
                           Las CLI admitidas son claude, codex, copilot y opencode.
   --resume <id>           Reanuda una ejecución guardada; requiere --data.
   -h, --help              Muestra esta ayuda.
@@ -68,11 +72,15 @@ struct Overrides {
     drafter: Option<ModelChoice>,
     reviewer: Option<ModelChoice>,
     implementer: Option<ModelChoice>,
+    escalation: Option<ModelChoice>,
 }
 
 impl Overrides {
     fn any(&self) -> bool {
-        self.drafter.is_some() || self.reviewer.is_some() || self.implementer.is_some()
+        self.drafter.is_some()
+            || self.reviewer.is_some()
+            || self.implementer.is_some()
+            || self.escalation.is_some()
     }
 
     fn apply(&self, models: &mut Models) {
@@ -84,6 +92,9 @@ impl Overrides {
         }
         if let Some(choice) = &self.implementer {
             models.implementer = choice.clone();
+        }
+        if let Some(choice) = &self.escalation {
+            models.escalation = Some(choice.clone());
         }
     }
 }
@@ -97,6 +108,7 @@ struct Parsed {
     docs: Vec<PathBuf>,
     overrides: Overrides,
     bug: bool,
+    token_limit: Option<u64>,
 }
 
 enum Purpose {
@@ -118,6 +130,7 @@ struct Prepared {
     checks: Vec<Check>,
     docs: Vec<PathBuf>,
     overrides: Overrides,
+    token_limit: Option<u64>,
 }
 
 enum SessionError {
@@ -181,6 +194,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     let mut docs = Vec::new();
     let mut overrides = Overrides::default();
     let mut bug = false;
+    let mut token_limit = None;
     let mut options_done = false;
     let mut index = 0;
 
@@ -214,6 +228,24 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             }
             "--bug" => {
                 bug = true;
+            }
+            "--escalation" => {
+                overrides.escalation = Some(parse_model(&take_value(
+                    &args,
+                    &mut index,
+                    "--escalation",
+                )?)?);
+            }
+            "--token-limit" => {
+                let value = take_value(&args, &mut index, "--token-limit")?;
+                let limit = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|limit| *limit > 0)
+                    .ok_or_else(|| {
+                        format!("--token-limit espera un número, no «{}»", clean(&value))
+                    })?;
+                token_limit = Some(limit);
             }
             "--setup" => {
                 let command = take_value(&args, &mut index, "--setup")?;
@@ -284,6 +316,9 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         if bug {
             return Err("--bug no se puede usar con --resume".to_owned());
         }
+        if token_limit.is_some() {
+            return Err("--token-limit no se puede usar con --resume".to_owned());
+        }
     } else {
         if positionals.len() != 3 {
             return Err(
@@ -311,6 +346,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
         docs,
         overrides,
         bug,
+        token_limit,
     })
 }
 
@@ -377,6 +413,7 @@ fn prepare(parsed: Parsed) -> Result<Prepared, String> {
         checks: parsed.checks,
         docs,
         overrides: parsed.overrides,
+        token_limit: parsed.token_limit,
     })
 }
 
@@ -489,6 +526,7 @@ async fn run(prepared: Prepared, store: &Store, engine: &Engine) -> Result<u8, S
                         check_timeout_secs: harness_core::DEFAULT_CHECK_TIMEOUT_SECS,
                         documents: prepared.docs,
                         document_exclusions: Vec::new(),
+                        token_limit: prepared.token_limit,
                     },
                     models,
                     kind,
@@ -779,11 +817,14 @@ async fn session_loop(
                 } else {
                     println!("La ejecución pidió ayuda sin detalle.");
                 }
-                let can_revise = run
-                    .help
-                    .as_ref()
-                    .is_some_and(|help| matches!(help.resume_phase, Phase::Implementing { .. }));
-                let question = if can_revise {
+                let token_limit = run.help.as_ref().is_some_and(|help| help.token_limit);
+                let can_revise = !token_limit
+                    && run.help.as_ref().is_some_and(|help| {
+                        matches!(help.resume_phase, Phase::Implementing { .. })
+                    });
+                let question = if token_limit {
+                    "Orden [r = seguir, d = descartar, q = salir]: "
+                } else if can_revise {
                     "Orden [r = reintentar, p [comentario] = corregir la propuesta, d = descartar, q = salir]: "
                 } else {
                     "Orden [r = reintentar, d = descartar, q = salir]: "

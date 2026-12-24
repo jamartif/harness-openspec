@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -343,6 +344,7 @@ describe('ProjectSettings', () => {
         checkTimeoutSecs: 900,
         documents: [],
         documentExclusions: [],
+        tokenLimit: null,
       },
       models: {
         drafter: { cli: 'opencode', model: 'opencode-go/glm-5' },
@@ -351,6 +353,7 @@ describe('ProjectSettings', () => {
           cli: 'opencode',
           model: 'opencode-go/deepseek-v4.1-flash',
         },
+        escalation: null,
       },
     });
     expect(onSaved).toHaveBeenCalledWith(updateProjectMock.mock.calls[0][0]);
@@ -1147,6 +1150,7 @@ describe('ProjectSettings', () => {
       checkTimeoutSecs: 1800,
       documents: ['/tmp/docs'],
       documentExclusions: ['privado', 'temporal'],
+      tokenLimit: null,
     });
   });
 
@@ -1446,5 +1450,97 @@ describe('ProjectSettings', () => {
     expect(
       updateProjectMock.mock.calls[0][0].config.documentExclusions,
     ).toEqual([]);
+  });
+});
+
+describe('ProjectSettings: refuerzo y límite de tokens', () => {
+  const refuerzo = () =>
+    screen.getByRole('checkbox', { name: 'Usar un modelo de refuerzo' });
+  const limite = () =>
+    screen.getByRole('checkbox', {
+      name: 'Parar al llegar a un número de tokens',
+    });
+  const save = () => screen.getByRole('button', { name: 'Guardar' });
+
+  it('al marcar el refuerzo propone la CLI del que implementa y al desmarcarlo guarda null', async () => {
+    const user = userEvent.setup();
+    updateProjectMock.mockImplementation(async (p: Project) => p);
+    await renderSettings(
+      makeProject({
+        models: {
+          ...makeProject().models,
+          escalation: { cli: 'claude', model: 'claude-opus-5-6' },
+        },
+      }),
+    );
+
+    expect(refuerzo()).toBeChecked();
+    await user.click(refuerzo());
+    expect(screen.getByText('Hay cambios sin guardar')).toBeInTheDocument();
+    await user.click(save());
+    expect(updateProjectMock.mock.calls[0][0].models.escalation).toBeNull();
+
+    await user.click(refuerzo());
+    expect(screen.getByLabelText('CLI para refuerzo')).toHaveValue('opencode');
+    expect(screen.getByLabelText('Modelo para refuerzo')).toHaveValue('');
+  });
+
+  it('envía 0 si el límite no vale, null si está desmarcado y conserva lo escrito', async () => {
+    const user = userEvent.setup();
+    updateProjectMock.mockRejectedValue({
+      code: 'invalid',
+      message: 'Revisa los campos.',
+      fields: {
+        tokenLimit: 'Escribe un número entre 10 000 y 1 000 000 000.',
+      },
+    });
+    await renderSettings();
+
+    await user.click(limite());
+    const field = screen.getByLabelText('Tokens por ejecución');
+    expect(field).toHaveValue(2000000);
+
+    for (const text of ['', '-5', '1.5']) {
+      await fireEvent.input(field, { target: { value: text } });
+      await user.click(save());
+      await waitFor(() => expect(field).toHaveFocus());
+      expect(
+        updateProjectMock.mock.lastCall?.[0].config.tokenLimit,
+      ).toBe(0);
+    }
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByText('Escribe un número entre 10 000 y 1 000 000 000.'),
+    ).toBeInTheDocument();
+
+    await fireEvent.input(field, { target: { value: '50000' } });
+    await user.click(limite());
+    expect(screen.queryByLabelText('Tokens por ejecución')).toBeNull();
+    await user.click(limite());
+    expect(screen.getByLabelText('Tokens por ejecución')).toHaveValue(50000);
+
+    await user.click(limite());
+    await user.type(screen.getByLabelText('Nombre'), ' 2');
+    await user.click(save());
+    expect(updateProjectMock.mock.lastCall?.[0].config.tokenLimit).toBeNull();
+  });
+
+  it('muestra el error del refuerzo junto a su campo y le da el foco', async () => {
+    const user = userEvent.setup();
+    updateProjectMock.mockRejectedValue({
+      code: 'invalid',
+      message: 'Revisa los campos.',
+      fields: { 'models.escalation': 'Elige un modelo.' },
+    });
+    await renderSettings();
+
+    await user.click(refuerzo());
+    await user.click(save());
+
+    const model = screen.getByLabelText('Modelo para refuerzo');
+    await waitFor(() => expect(model).toHaveFocus());
+    expect(model).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('Elige un modelo.', { selector: '.field-error' }))
+      .toBeInTheDocument();
   });
 });

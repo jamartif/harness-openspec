@@ -149,6 +149,9 @@ impl Engine {
             knowledge: None,
             calls: Vec::new(),
             help: None,
+            attempts: Vec::new(),
+            attempts_complete: true,
+            tokens_accepted: 0,
         };
         self.store.create(&run)?;
         Ok(run)
@@ -180,6 +183,16 @@ impl Engine {
                 return Ok(run);
             }
 
+            if let Some(help) = token_limit_help(&run, &phase) {
+                let reason = help.reason.clone();
+                run.phase = Phase::NeedsHelp;
+                run.help = Some(help);
+                self.store.save(&run)?;
+                self.store.append_event(id, EventKind::Warning, &reason)?;
+                on_change(&run);
+                return Ok(run);
+            }
+
             let label = phase_label(&phase);
             self.store
                 .append_event(id, EventKind::Info, &format!("Fase {label}: inicio"))?;
@@ -208,6 +221,7 @@ impl Engine {
                         reason,
                         detail,
                         resume_phase: phase,
+                        token_limit: false,
                     });
                     self.store.save(&run)?;
                     on_change(&run);
@@ -406,6 +420,7 @@ impl Engine {
         if let Some(project) = project {
             run.project = project;
         }
+        run.tokens_accepted = run.tokens_used();
         self.store.save(&run)?;
         self.store
             .append_event(id, EventKind::Info, "Reintento solicitado")?;
@@ -422,7 +437,7 @@ impl Engine {
         let Some(help) = run.help.clone() else {
             return Err(CoreError::WrongPhase);
         };
-        if !matches!(help.resume_phase, Phase::Implementing { .. }) {
+        if help.token_limit || !matches!(help.resume_phase, Phase::Implementing { .. }) {
             return Err(CoreError::WrongPhase);
         }
         let stopped = format!(
@@ -442,6 +457,7 @@ impl Engine {
         run.diff_fixed = false;
         run.help = None;
         run.phase = Phase::Drafting;
+        run.tokens_accepted = run.tokens_used();
         self.store.save(&run)?;
         self.store
             .append_event(id, EventKind::Info, "Corrección de la propuesta solicitada")?;
@@ -499,6 +515,71 @@ impl Engine {
             |err| PhaseError::help("No se pudo construir el PATH de búsqueda", err.to_string()),
         )
     }
+}
+
+/// Pausa antes de una fase que llama a agentes si se alcanzó el límite.
+fn token_limit_help(run: &Run, phase: &Phase) -> Option<Help> {
+    if !matches!(
+        phase,
+        Phase::Drafting
+            | Phase::ReviewingSpec
+            | Phase::Implementing { attempt: 1, .. }
+            | Phase::ReviewingDiff
+    ) {
+        return None;
+    }
+    let limit = run.project.token_limit?;
+    let total = run.tokens_used();
+    let used = total.saturating_sub(run.tokens_accepted);
+    if used < limit {
+        return None;
+    }
+    let mut detail = if run.tokens_accepted == 0 {
+        format!("Límite: {}. Usados: {}.", thousands(limit), thousands(used))
+    } else {
+        format!(
+            "Límite: {}. Usados desde la última vez que decidiste seguir: {}. En total: {}.",
+            thousands(limit),
+            thousands(used),
+            thousands(total),
+        )
+    };
+    detail.push_str(&format!(
+        " Para seguir, continúa: podrá usar otros {} antes de volver a parar.",
+        thousands(limit)
+    ));
+    let unknown = run
+        .calls
+        .iter()
+        .filter(|call| call.usage.input_tokens.is_none() || call.usage.output_tokens.is_none())
+        .count();
+    if unknown == 1 {
+        detail.push_str(" 1 llamada no informó de sus tokens y no se cuenta.");
+    } else if unknown > 1 {
+        detail.push_str(&format!(
+            " {} llamadas no informaron de sus tokens y no se cuentan.",
+            thousands(unknown as u64)
+        ));
+    }
+    Some(Help {
+        reason: "La ejecución ha llegado a su límite de tokens".to_owned(),
+        detail,
+        resume_phase: phase.clone(),
+        token_limit: true,
+    })
+}
+
+/// Número con punto de millares.
+fn thousands(value: u64) -> String {
+    let digits = value.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push('.');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 pub(super) fn ws_help(reason: &str, err: WorkspaceError) -> PhaseError {
