@@ -746,6 +746,31 @@ fn eof_no_aprueba_y_usa_la_carpeta_por_omision() {
 }
 
 #[test]
+fn las_senales_terminan_tambien_esperando_una_orden() {
+    let env = FakeEnv::new();
+    for signal in ["-INT", "-TERM"] {
+        let mut session = env.spawn(&[
+            path_string(&env.repo),
+            s("main"),
+            s("Añade una mejora"),
+            s("--data"),
+            path_string(&env.data),
+        ]);
+        session.wait_for("Orden [a = aprobar", Duration::from_secs(30));
+        let kill = Command::new("/bin/kill")
+            .arg(signal)
+            .arg(session.child.id().to_string())
+            .status()
+            .unwrap();
+        assert!(kill.success());
+        // La entrada sigue abierta: `session.stdin` no se cierra.
+        let (status, output, stderr) = session.wait_exit(Duration::from_secs(10));
+        assert_eq!(status.code(), Some(130), "{signal}: {stderr}\n{output}");
+        assert!(output.contains("--resume"), "{output}");
+    }
+}
+
+#[test]
 fn sigint_cancela_sin_dejar_procesos_y_se_puede_reanudar() {
     let env = FakeEnv::new();
     fs::write(env.bin.join("block"), "1").unwrap();

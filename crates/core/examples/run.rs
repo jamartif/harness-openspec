@@ -153,13 +153,16 @@ async fn main() -> ExitCode {
     let runner = Arc::new(CliAgentRunner::new(dirs.clone()));
     let engine = Engine::new(store.clone(), runner, dirs);
 
-    match run(prepared, &store, &engine).await {
-        Ok(code) => ExitCode::from(code),
+    let code = match run(prepared, &store, &engine).await {
+        Ok(code) => code,
         Err(message) => {
             eprintln!("Error: {}", clean(&message));
-            ExitCode::from(1)
+            1
         }
-    }
+    };
+    io::stdout().flush().ok();
+    // Al volver de `main`, Tokio esperaría a la lectura pendiente del teclado.
+    std::process::exit(i32::from(code))
 }
 
 fn parse_args(args: Vec<String>) -> Result<Parsed, String> {

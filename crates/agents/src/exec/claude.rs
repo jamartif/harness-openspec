@@ -35,6 +35,11 @@ pub(crate) fn build_args(access: Access, model: &str, schema: Option<&Value>) ->
         OsString::from(SETTINGS),
     ];
     if let Some(schema) = schema {
+        // Claude 2.1.358 rechaza cualquier esquema que declare su dialecto.
+        let mut schema = schema.clone();
+        if let Some(fields) = schema.as_object_mut() {
+            fields.remove("$schema");
+        }
         args.push(OsString::from("--json-schema"));
         args.push(OsString::from(schema.to_string()));
     }
@@ -232,6 +237,14 @@ mod tests {
                 &schema.to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn el_esquema_va_sin_dialecto() {
+        let schema =
+            json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"});
+        let args = args_as_strings(build_args(Access::ReadOnly, "m", Some(&schema)));
+        assert_eq!(args.last().unwrap(), r#"{"type":"object"}"#);
     }
 
     #[test]
