@@ -10,7 +10,7 @@
 ## 1. Detección en Rust
 
 - [x] 1.1 Crear `Cargo.toml` (workspace con `members = ["crates/agents"]`), `Cargo.lock`, `rust-toolchain.toml`, `rustfmt.toml`, `crates/agents/Cargo.toml`, `crates/agents/src/lib.rs` y `crates/agents/src/locate.rs` con `SearchDirs` y `locate`; verificar con `cargo test -p harness-agents`, con tests de orden y duplicados en `from_parts`, app abierta desde el Finder, archivo no ejecutable, carpeta con el mismo nombre, enlace simbólico y programa ausente
-- [ ] 1.2 Añadir `AgentReport` y sus enumerados en `crates/agents/src/report.rs`, y las reglas de interpretación como funciones puras en `crates/agents/src/parse.rs` (más `lib.rs` y `Cargo.toml` del paquete); verificar con `cargo test -p harness-agents`, con un test por cada regla del diseño y otro que compare el JSON serializado con el contrato
+- [x] 1.2 Añadir `AgentReport` y sus enumerados en `crates/agents/src/report.rs`, y las reglas de interpretación como funciones puras en `crates/agents/src/parse.rs` (más `lib.rs` y `Cargo.toml` del paquete); verificar con `cargo test -p harness-agents`, con un test por cada regla del diseño y otro que compare el JSON serializado con el contrato
 - [ ] 1.3 Añadir `detect_all` en `crates/agents/src/detect.rs` con `ariadna-process` (más `lib.rs`, `Cargo.toml` del paquete y `Cargo.lock`); verificar con `crates/agents/tests/detect.rs`, usando CLI falsas que llamen a programas por ruta absoluta (`exec /bin/sleep 30`) y un límite de 2 s: las cuatro presentes, ninguna, una bloqueada, una que termina dejando `/bin/sleep 30 &` abierto, una con error, y datos de cuenta que no aparecen en el JSON
 
 ## 2. Interfaz
