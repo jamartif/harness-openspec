@@ -1,0 +1,669 @@
+//! Tipos de estado del motor y errores comunes.
+
+use std::io;
+use std::path::PathBuf;
+
+use harness_agents::{AgentError, ExecCli, ModelChoice, Usage};
+use harness_workspace::{ChangedFile, WorkspaceError};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Tiempo límite por omisión de cada comprobación o comando de preparación.
+pub const DEFAULT_CHECK_TIMEOUT_SECS: u64 = 1800;
+
+/// Ejecución completa, tal como se guarda en `run.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: String,
+    pub created_at: String,
+    pub request: String,
+    pub project: ProjectConfig,
+    pub models: Models,
+    pub phase: Phase,
+    #[serde(default)]
+    pub base_commit: Option<String>,
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub baseline: Vec<CheckResult>,
+    #[serde(default)]
+    pub change: Option<Change>,
+    #[serde(default)]
+    pub spec_reviews: Vec<Review>,
+    #[serde(default)]
+    pub diff_reviews: Vec<Review>,
+    #[serde(default)]
+    pub spec_feedback: Option<Feedback>,
+    #[serde(default)]
+    pub redrafted: bool,
+    #[serde(default)]
+    pub diff_fixed: bool,
+    #[serde(default)]
+    pub result: Option<ResultSummary>,
+    #[serde(default)]
+    pub calls: Vec<CallRecord>,
+    #[serde(default)]
+    pub help: Option<Help>,
+}
+
+/// Configuración del proyecto sobre el que se ejecuta el cambio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectConfig {
+    pub repo: PathBuf,
+    pub base_branch: String,
+    #[serde(default)]
+    pub setup: Vec<String>,
+    #[serde(default)]
+    pub checks: Vec<Check>,
+    #[serde(default = "default_check_timeout_secs")]
+    pub check_timeout_secs: u64,
+}
+
+const fn default_check_timeout_secs() -> u64 {
+    DEFAULT_CHECK_TIMEOUT_SECS
+}
+
+impl Default for ProjectConfig {
+    fn default() -> Self {
+        Self {
+            repo: PathBuf::new(),
+            base_branch: String::new(),
+            setup: Vec::new(),
+            checks: Vec::new(),
+            check_timeout_secs: DEFAULT_CHECK_TIMEOUT_SECS,
+        }
+    }
+}
+
+/// Comprobación automática del proyecto.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub name: String,
+    pub command: String,
+}
+
+/// Modelos elegidos para cada función.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Models {
+    pub drafter: ModelChoice,
+    pub reviewer: ModelChoice,
+    pub implementer: ModelChoice,
+}
+
+impl Default for Models {
+    fn default() -> Self {
+        Self {
+            drafter: ModelChoice {
+                cli: ExecCli::Claude,
+                model: "claude-opus-5-6".to_owned(),
+            },
+            reviewer: ModelChoice {
+                cli: ExecCli::Claude,
+                model: "claude-opus-5-6".to_owned(),
+            },
+            implementer: ModelChoice {
+                cli: ExecCli::OpenCode,
+                model: "opencode-go/deepseek-v4.1-flash".to_owned(),
+            },
+        }
+    }
+}
+
+/// Fase del flujo. Se serializa como objeto con `name` y, en su caso, sus datos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "camelCase")]
+pub enum Phase {
+    Preparing,
+    Drafting,
+    ReviewingSpec,
+    AwaitingSpec,
+    Implementing { task: usize, attempt: u8 },
+    ReviewingDiff,
+    AwaitingResult,
+    Delivering,
+    Delivered,
+    Discarded,
+    NeedsHelp,
+}
+
+/// Cambio de OpenSpec redactado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub skip_specs: bool,
+    #[serde(default)]
+    pub open_questions: Vec<String>,
+    #[serde(default)]
+    pub tasks: Vec<Task>,
+}
+
+/// Tarea de implementación del cambio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub title: String,
+    pub instructions: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub last_failure: Option<String>,
+}
+
+/// Resultado de una comprobación.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckResult {
+    pub name: String,
+    pub passed: bool,
+    pub failed_before: bool,
+    pub output_tail: String,
+    pub duration_ms: u64,
+}
+
+/// Revisión hecha por un revisor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub kind: ReviewKind,
+    pub round: u8,
+    pub summary: String,
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+}
+
+/// Tipo de revisión.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewKind {
+    Comprehension,
+    Design,
+    Diff,
+}
+
+/// Hallazgo de una revisión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub blocking: bool,
+    pub quote: String,
+    pub problem: String,
+    pub suggestion: String,
+}
+
+/// Resumen de lo que produce la implementación.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultSummary {
+    #[serde(default)]
+    pub files: Vec<ChangedFile>,
+    #[serde(default)]
+    pub modified_tests: Vec<String>,
+    #[serde(default)]
+    pub checks: Vec<CheckResult>,
+}
+
+/// Registro de una llamada a un agente.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallRecord {
+    pub role: Role,
+    pub choice: ModelChoice,
+    pub usage: Usage,
+    pub duration_ms: u64,
+    pub ok: bool,
+}
+
+/// Función que cumple el agente en una llamada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Drafter,
+    Reviewer,
+    Implementer,
+}
+
+/// Motivo por el que la ejecución necesita ayuda humana.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Help {
+    pub reason: String,
+    pub detail: String,
+    pub resume_phase: Phase,
+}
+
+/// Comentario del usuario sobre la propuesta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Feedback {
+    pub comment: String,
+    #[serde(default)]
+    pub after_code: bool,
+}
+
+/// Evento del registro de una ejecución.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub at: String,
+    pub kind: EventKind,
+    pub message: String,
+}
+
+/// Gravedad de un evento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventKind {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Error del motor.
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("la operación se canceló")]
+    Cancelled,
+    #[error("la ejecución está ocupada por otro proceso")]
+    Busy,
+    #[error("la aprobación no corresponde al contenido actual")]
+    StaleApproval,
+    #[error("la operación no es válida en la fase actual")]
+    WrongPhase,
+    #[error("no se encontró: {0}")]
+    NotFound(String),
+    #[error("error de la copia privada: {0}")]
+    Workspace(#[from] WorkspaceError),
+    #[error("error del agente: {0}")]
+    Agent(#[from] AgentError),
+    #[error("error de OpenSpec: {0}")]
+    OpenSpec(String),
+    #[error("error de archivos: {0}")]
+    Io(#[from] io::Error),
+    #[error("error de JSON: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Comprueba que un identificador tiene la forma `AAAAMMDD-HHMMSS-xxxx`.
+pub fn is_valid_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.len() != 20 {
+        return false;
+    }
+    let shape = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
+    shape(0..8)
+        && bytes[8] == b'-'
+        && shape(9..15)
+        && bytes[15] == b'-'
+        && bytes[16..20]
+            .iter()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Genera un identificador nuevo con la hora UTC y cuatro caracteres aleatorios.
+pub fn new_id() -> Result<String, CoreError> {
+    let now = time::OffsetDateTime::now_utc();
+    let mut random = [0u8; 2];
+    getrandom::fill(&mut random)
+        .map_err(|err| io::Error::other(format!("no se pudo obtener aleatoriedad: {err}")))?;
+    let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}-{}",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        suffix
+    ))
+}
+
+/// Fecha y hora actuales en formato RFC 3339 (UTC).
+pub fn now_rfc3339() -> Result<String, CoreError> {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|err| io::Error::other(format!("no se pudo formatear la fecha: {err}")).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_run() -> Run {
+        Run {
+            id: "20261224-101112-a1b2".to_owned(),
+            created_at: "2026-12-24T10:11:12Z".to_owned(),
+            request: "Añade envío gratis".to_owned(),
+            project: ProjectConfig {
+                repo: PathBuf::from("/tmp/proyecto"),
+                base_branch: "main".to_owned(),
+                setup: vec!["npm ci".to_owned()],
+                checks: vec![Check {
+                    name: "tests".to_owned(),
+                    command: "node --test".to_owned(),
+                }],
+                check_timeout_secs: 900,
+            },
+            models: Models::default(),
+            phase: Phase::Implementing {
+                task: 1,
+                attempt: 2,
+            },
+            base_commit: Some("abc123".to_owned()),
+            head: Some("def456".to_owned()),
+            archived: true,
+            baseline: vec![CheckResult {
+                name: "tests".to_owned(),
+                passed: true,
+                failed_before: false,
+                output_tail: "ok".to_owned(),
+                duration_ms: 120,
+            }],
+            change: Some(Change {
+                id: "envio-gratis".to_owned(),
+                title: "Envío gratis".to_owned(),
+                skip_specs: false,
+                open_questions: vec!["¿Umbral?".to_owned()],
+                tasks: vec![Task {
+                    title: "Implementar".to_owned(),
+                    instructions: "Hazlo.".to_owned(),
+                    files: vec!["src/carrito.js".to_owned()],
+                    commit: Some("aaa111".to_owned()),
+                    last_failure: Some("falló".to_owned()),
+                }],
+            }),
+            spec_reviews: vec![Review {
+                kind: ReviewKind::Comprehension,
+                round: 1,
+                summary: "Se entiende".to_owned(),
+                findings: vec![Finding {
+                    blocking: true,
+                    quote: "total negativo".to_owned(),
+                    problem: "Falla".to_owned(),
+                    suggestion: "Corrígelo".to_owned(),
+                }],
+            }],
+            diff_reviews: vec![Review {
+                kind: ReviewKind::Diff,
+                round: 2,
+                summary: "Bien".to_owned(),
+                findings: vec![],
+            }],
+            spec_feedback: Some(Feedback {
+                comment: "Más simple".to_owned(),
+                after_code: true,
+            }),
+            redrafted: true,
+            diff_fixed: false,
+            result: Some(ResultSummary {
+                files: vec![ChangedFile {
+                    path: "src/carrito.js".to_owned(),
+                    status: harness_workspace::ChangeStatus::Modified,
+                }],
+                modified_tests: vec!["test/carrito.test.js".to_owned()],
+                checks: vec![CheckResult {
+                    name: "tests".to_owned(),
+                    passed: true,
+                    failed_before: false,
+                    output_tail: "ok".to_owned(),
+                    duration_ms: 100,
+                }],
+            }),
+            calls: vec![CallRecord {
+                role: Role::Implementer,
+                choice: ModelChoice {
+                    cli: ExecCli::OpenCode,
+                    model: "opencode-go/deepseek-v4.1-flash".to_owned(),
+                },
+                usage: Usage {
+                    cost_usd: Some(0.01),
+                    input_tokens: Some(100),
+                    output_tokens: Some(20),
+                },
+                duration_ms: 1234,
+                ok: true,
+            }],
+            help: Some(Help {
+                reason: "Falló".to_owned(),
+                detail: "Salida".to_owned(),
+                resume_phase: Phase::Implementing {
+                    task: 1,
+                    attempt: 2,
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn run_completo_se_serializa_con_literal_json() {
+        let value = serde_json::to_string(&sample_run()).unwrap();
+        let expected = concat!(
+            r#"{"id":"20261224-101112-a1b2","createdAt":"2026-12-24T10:11:12Z","#,
+            r#""request":"Añade envío gratis","#,
+            r#""project":{"repo":"/tmp/proyecto","baseBranch":"main","#,
+            r#""setup":["npm ci"],"checks":[{"name":"tests","command":"node --test"}],"#,
+            r#""checkTimeoutSecs":900},"#,
+            r#""models":{"drafter":{"cli":"claude","model":"claude-opus-5-6"},"#,
+            r#""reviewer":{"cli":"claude","model":"claude-opus-5-6"},"#,
+            r#""implementer":{"cli":"opencode","model":"opencode-go/deepseek-v4.1-flash"}},"#,
+            r#""phase":{"name":"implementing","task":1,"attempt":2},"#,
+            r#""baseCommit":"abc123","head":"def456","archived":true,"#,
+            r#""baseline":[{"name":"tests","passed":true,"failedBefore":false,"#,
+            r#""outputTail":"ok","durationMs":120}],"#,
+            r#""change":{"id":"envio-gratis","title":"Envío gratis","skipSpecs":false,"#,
+            r#""openQuestions":["¿Umbral?"],"tasks":[{"title":"Implementar","#,
+            r#""instructions":"Hazlo.","files":["src/carrito.js"],"commit":"aaa111","#,
+            r#""lastFailure":"falló"}]},"#,
+            r#""specReviews":[{"kind":"comprehension","round":1,"summary":"Se entiende","#,
+            r#""findings":[{"blocking":true,"quote":"total negativo","problem":"Falla","#,
+            r#""suggestion":"Corrígelo"}]}],"#,
+            r#""diffReviews":[{"kind":"diff","round":2,"summary":"Bien","findings":[]}],"#,
+            r#""specFeedback":{"comment":"Más simple","afterCode":true},"#,
+            r#""redrafted":true,"diffFixed":false,"#,
+            r#""result":{"files":[{"path":"src/carrito.js","status":"modified"}],"#,
+            r#""modifiedTests":["test/carrito.test.js"],"#,
+            r#""checks":[{"name":"tests","passed":true,"failedBefore":false,"#,
+            r#""outputTail":"ok","durationMs":100}]},"#,
+            r#""calls":[{"role":"implementer","choice":{"cli":"opencode","#,
+            r#""model":"opencode-go/deepseek-v4.1-flash"},"#,
+            r#""usage":{"costUsd":0.01,"inputTokens":100,"outputTokens":20},"#,
+            r#""durationMs":1234,"ok":true}],"#,
+            r#""help":{"reason":"Falló","detail":"Salida","#,
+            r#""resumePhase":{"name":"implementing","task":1,"attempt":2}}}"#
+        );
+        assert_eq!(value, expected);
+
+        let parsed: Run = serde_json::from_str(&value).unwrap();
+        assert_eq!(parsed, sample_run());
+    }
+
+    #[test]
+    fn cada_fase_se_serializa_con_su_etiqueta() {
+        let cases = [
+            (Phase::Preparing, r#"{"name":"preparing"}"#),
+            (Phase::Drafting, r#"{"name":"drafting"}"#),
+            (Phase::ReviewingSpec, r#"{"name":"reviewingSpec"}"#),
+            (Phase::AwaitingSpec, r#"{"name":"awaitingSpec"}"#),
+            (
+                Phase::Implementing {
+                    task: 0,
+                    attempt: 1,
+                },
+                r#"{"name":"implementing","task":0,"attempt":1}"#,
+            ),
+            (Phase::ReviewingDiff, r#"{"name":"reviewingDiff"}"#),
+            (Phase::AwaitingResult, r#"{"name":"awaitingResult"}"#),
+            (Phase::Delivering, r#"{"name":"delivering"}"#),
+            (Phase::Delivered, r#"{"name":"delivered"}"#),
+            (Phase::Discarded, r#"{"name":"discarded"}"#),
+            (Phase::NeedsHelp, r#"{"name":"needsHelp"}"#),
+        ];
+        for (phase, expected) in cases {
+            assert_eq!(serde_json::to_string(&phase).unwrap(), expected);
+            let parsed: Phase = serde_json::from_str(expected).unwrap();
+            assert_eq!(parsed, phase);
+        }
+    }
+
+    #[test]
+    fn enums_de_role_y_revision_usan_minusculas() {
+        assert_eq!(
+            serde_json::to_value(Role::Drafter).unwrap(),
+            json!("drafter")
+        );
+        assert_eq!(
+            serde_json::to_value(Role::Reviewer).unwrap(),
+            json!("reviewer")
+        );
+        assert_eq!(
+            serde_json::to_value(Role::Implementer).unwrap(),
+            json!("implementer")
+        );
+        assert_eq!(
+            serde_json::to_value(ReviewKind::Comprehension).unwrap(),
+            json!("comprehension")
+        );
+        assert_eq!(
+            serde_json::to_value(ReviewKind::Design).unwrap(),
+            json!("design")
+        );
+        assert_eq!(
+            serde_json::to_value(ReviewKind::Diff).unwrap(),
+            json!("diff")
+        );
+        assert_eq!(
+            serde_json::to_value(EventKind::Info).unwrap(),
+            json!("info")
+        );
+        assert_eq!(
+            serde_json::to_value(EventKind::Warning).unwrap(),
+            json!("warning")
+        );
+        assert_eq!(
+            serde_json::to_value(EventKind::Error).unwrap(),
+            json!("error")
+        );
+    }
+
+    #[test]
+    fn json_minimo_sin_campos_opcionales_usa_por_omision() {
+        let minimal = json!({
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición",
+            "project": {
+                "repo": "/tmp/proyecto",
+                "baseBranch": "main"
+            },
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "awaitingSpec"}
+        });
+        let run: Run = serde_json::from_value(minimal).unwrap();
+        assert_eq!(run.project.setup, Vec::<String>::new());
+        assert_eq!(run.project.checks, Vec::<Check>::new());
+        assert_eq!(run.project.check_timeout_secs, 1800);
+        assert_eq!(run.base_commit, None);
+        assert_eq!(run.head, None);
+        assert!(!run.archived);
+        assert!(run.baseline.is_empty());
+        assert_eq!(run.change, None);
+        assert!(run.spec_reviews.is_empty());
+        assert!(run.diff_reviews.is_empty());
+        assert_eq!(run.spec_feedback, None);
+        assert!(!run.redrafted);
+        assert!(!run.diff_fixed);
+        assert_eq!(run.result, None);
+        assert!(run.calls.is_empty());
+        assert_eq!(run.help, None);
+        assert_eq!(run.phase, Phase::AwaitingSpec);
+
+        let change: Change = serde_json::from_value(json!({
+            "id": "cambio",
+            "title": "Título"
+        }))
+        .unwrap();
+        assert!(!change.skip_specs);
+        assert!(change.open_questions.is_empty());
+        assert!(change.tasks.is_empty());
+
+        let task: Task = serde_json::from_value(json!({
+            "title": "T",
+            "instructions": "I"
+        }))
+        .unwrap();
+        assert!(task.files.is_empty());
+        assert_eq!(task.commit, None);
+        assert_eq!(task.last_failure, None);
+
+        let review: Review = serde_json::from_value(json!({
+            "kind": "design",
+            "round": 1,
+            "summary": "S"
+        }))
+        .unwrap();
+        assert!(review.findings.is_empty());
+
+        let feedback: Feedback = serde_json::from_value(json!({
+            "comment": "C"
+        }))
+        .unwrap();
+        assert!(!feedback.after_code);
+    }
+
+    #[test]
+    fn modelos_por_omision() {
+        let models = Models::default();
+        assert_eq!(models.drafter.cli, ExecCli::Claude);
+        assert_eq!(models.drafter.model, "claude-opus-5-6");
+        assert_eq!(models.reviewer.cli, ExecCli::Claude);
+        assert_eq!(models.reviewer.model, "claude-opus-5-6");
+        assert_eq!(models.implementer.cli, ExecCli::OpenCode);
+        assert_eq!(models.implementer.model, "opencode-go/deepseek-v4.1-flash");
+        assert_eq!(ProjectConfig::default().check_timeout_secs, 1800);
+    }
+
+    #[test]
+    fn ids_validos_e_invalidos() {
+        for id in [
+            "20261224-101112-a1b2",
+            "00000000-000000-0000",
+            "20261224-235959-ffff",
+        ] {
+            assert!(is_valid_id(id), "{id}");
+        }
+        for id in [
+            "",
+            "../x",
+            "/tmp/20261224-101112-a1b2",
+            "20261224-101112-a1b",
+            "20261224-101112-a1b2c",
+            "20261224-101112-A1B2",
+            "20261224-101112-zzzz",
+            "2026122-101112-a1b2",
+            "20261224_101112-a1b2",
+            "20261224-101112-a1b2/../x",
+            "20261224-101112-a1b2\n",
+        ] {
+            assert!(!is_valid_id(id), "{id}");
+        }
+
+        let generated = new_id().unwrap();
+        assert!(is_valid_id(&generated), "{generated}");
+        let generated2 = new_id().unwrap();
+        assert!(is_valid_id(&generated2), "{generated2}");
+        assert!(now_rfc3339().unwrap().contains('T'));
+    }
+}
