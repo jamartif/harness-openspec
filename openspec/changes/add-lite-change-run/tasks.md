@@ -15,7 +15,7 @@
 
 ## 2. Agentes y estado
 
-- [ ] 2.1 Añadir los adaptadores en `crates/agents/src/exec/` (`mod.rs`, `claude.rs`, `opencode.rs`); verificar con CLI falsas que guarden sus argumentos, entorno y stdin: argumentos exactos por acceso, respuesta con y sin esquema, modelo no disponible, JSON con código 1, coste 0, límite, cancelación y CLI ausente; y añadir una prueba `#[ignore]` que repita la sonda de permisos con las CLI reales, incluido buscar con `grep` en un `.env`
+- [x] 2.1 Añadir los adaptadores en `crates/agents/src/exec/` (`mod.rs`, `claude.rs`, `opencode.rs`); verificar con CLI falsas que guarden sus argumentos, entorno y stdin: argumentos exactos por acceso, respuesta con y sin esquema, modelo no disponible, JSON con código 1, coste 0, límite, cancelación y CLI ausente; y añadir una prueba `#[ignore]` que repita la sonda de permisos con las CLI reales, incluido buscar con `grep` en un `.env`
 - [ ] 2.2 Crear `crates/core` con `model.rs` (tipos), `store.rs`, `prompts.rs` y `prompts/*.md`; verificar la serialización exacta de `Run` y de cada fase, la escritura atómica, la lista con una ejecución dañada y la sustitución en una sola pasada
 - [ ] 2.3 Añadir a `crates/core` `openspec.rs` (iniciar, escribir el borrador, validar, marcar tarea, archivar), `checks.rs` y `findings.rs` (validez de citas, tests modificados); verificar con funciones puras, con un `openspec` falso y con una prueba `#[ignore]` que use el real
 
