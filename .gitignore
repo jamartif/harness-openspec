@@ -1,0 +1,22 @@
+# Rust
+target/
+
+# Interfaz
+node_modules/
+ui/dist/
+
+# Tauri
+src-tauri/gen/
+
+# Secretos
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.key
+
+# Local
+.DS_Store
+.claude/settings.local.json
+/.egm/

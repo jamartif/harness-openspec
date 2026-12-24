@@ -1,0 +1,263 @@
+# Plan: harness OpenSpec + EGM para macOS
+
+Estado: fase 0 en curso; falta confirmar la tecnología de la app (sección 9) · 24-12-2026
+
+## 1. Qué construimos
+
+Una aplicación de Mac a la que añades un repositorio existente y su carpeta de documentos, le pides una modificación o le describes un bug, y te lleva desde la petición hasta una rama revisada:
+
+- **OpenSpec** guarda el contrato: qué cambia, por qué, y los requisitos que debe cumplir.
+- **EGM** (Elephant-Goldfish Model, de Google) aporta el método. Un "elefante" con todo el contexto redacta, "peces" sin memoria de la conversación revisan, y tú decides.
+- **El harness** ejecuta el proceso: elige el modelo de cada tarea, aísla los contextos, lanza los tests y exige tu aprobación en los puntos clave.
+
+**Fuera de la primera versión:** desplegar a producción, hacer push o merge automático, escribir en Jira o Azure DevOps, varios usuarios, Windows y Linux.
+
+## 2. Decisiones principales
+
+| Tema | Decisión | Motivo |
+|---|---|---|
+| Aplicación | **Propuesta:** Tauri 2 + Rust + Svelte 5 | Es la base de Ariadna, cuyos módulos de procesos, git e IA podemos reutilizar (MIT). Al usar las CLI ya no hace falta Node: OpenSpec 2 ofrece un ejecutable independiente. Alternativa: Electron + TypeScript, que obligaría a reescribir esa parte. |
+| Núcleo | Paquete Rust sin dependencia de la interfaz | Se prueba sin interfaz y se puede usar desde terminal. |
+| Quién controla el flujo | Una máquina de estados en código, no el modelo | El orquestador propone y razona, pero no puede saltarse una aprobación ni dar por buenos unos tests que no han pasado. |
+| OpenSpec | Fijado en **2.4.2**, incluido en la app | Probado con EGM; solo hay que ampliar su límite de versión (ver 2.1). |
+| EGM en la app | Reutilizar sus revisores y estándares (Apache 2.0), fijados a un commit | Sus skills están pensadas para un chat con pausas. En la app, las pausas y el orden los lleva la máquina de estados. |
+| EGM para nosotros | El plugin oficial con un parche mínimo de versión | Usamos el método real desde el primer día y aprendemos qué hay que trasladar a la app. |
+| Agentes | Las CLI instaladas: Claude, Codex, Copilot y OpenCode, detrás de una interfaz común | Usa las sesiones que ya tienes iniciadas; la app no pide ni guarda credenciales de modelos. |
+| Documentos | Búsqueda léxica local con SQLite FTS5; embeddings solo si la medición lo justifica | No envía el corpus completo a ningún sitio y es fácil de depurar. El agente puede repetir la búsqueda con otros términos. |
+
+### 2.1 Compatibilidad entre OpenSpec 2 y EGM
+
+EGM 0.2.0 declara compatibilidad solo con OpenSpec `>=1.2.0, <2.0.0`. Probado el 24-12-2026 con OpenSpec 2.4.2 y EGM en el commit `b60338c`:
+
+| Prueba | Resultado |
+|---|---|
+| EGM sin modificar | Revisa, pero omite las validaciones de OpenSpec. Según su documentación, continuar un borrador o resolver hallazgos se detiene. |
+| Tests de contrato de EGM, con el límite ampliado | 11 de 11 |
+| Añadir, modificar, eliminar y renombrar requisitos, y archivar | Mismo resultado que en 1.17.0 |
+| Omitir por error un escenario existente | 2.4.2 y 1.17.0 lo bloquean; 1.2.0 lo borra sin avisar |
+| Crítica de diseño y preparación para implementar, en Claude Code | Completadas; detectan los defectos plantados |
+| Redactar un cambio y resolver hallazgos, en Claude Code | Completados; validan en modo estricto y se archivan |
+
+**Decisión:** OpenSpec 2.4.2 y EGM con [`patches/egm-openspec-2.patch`](../patches/egm-openspec-2.patch), que solo amplía el rango de versiones en textos y tests. Se retirará cuando EGM admita 2.x oficialmente.
+
+**Sin probar:** `egm-brainstorm`, `egm-drift-report`, `egm-lite` y las etapas 5, 6 y 8 con el parche. Se cubrirán en la fase 0.
+
+**Límite a respetar:** EGM solo admite capacidades de un nivel (`billing`), aunque OpenSpec permite anidarlas (`finance/billing`).
+
+## 3. Flujos
+
+### 3.1 Modificación o desarrollo nuevo
+
+1. **Petición.** Texto libre y adjuntos. El orquestador propone el tipo y tamaño (ligero o completo); tú puedes cambiarlo.
+2. **Investigación.** Agentes de solo lectura exploran el código, las specs y tus documentos. El resultado cita archivos y secciones.
+3. **Propuesta.** El elefante plantea dudas y alternativas, y redacta `proposal.md`. **→ Apruebas el alcance.**
+4. **Especificación.** `specs/`, `design.md` y `tasks.md`, validados con OpenSpec.
+5. **Revisión de peces.** Visión general, comprensión, crítica de diseño y preparación para implementar. Los bloqueantes se corrigen; las decisiones de negocio te llegan a ti. **→ Apruebas la especificación.**
+6. **Implementación.** Cada tarea va a un modelo más ligero, en un *worktree* separado, con solo el contexto necesario.
+7. **Verificación.** El harness, no el agente, ejecuta tests, lint y build. Un pez revisa el diff contra la especificación.
+8. **Entrega.** Resumen, diff, evidencias y coste. **→ Apruebas el resultado.** Queda una rama local y el cambio se archiva en OpenSpec.
+
+En el tamaño **ligero**, los pasos 3 a 5 se condensan en una sola especificación breve, una revisión y una aprobación. Se sigue revisando el diff.
+
+### 3.2 Bug
+
+1. **Síntoma:** comportamiento esperado, observado, logs y pasos.
+2. **Reproducción:** un test que falla por el motivo correcto. Si no se puede automatizar, se documenta la evidencia y tú decides si seguir.
+3. **Causa raíz**, con referencias al código. Un pez intenta refutarla. **→ Apruebas diagnóstico y arreglo.**
+4. **Arreglo mínimo:** el test pasa y no se rompe el resto.
+5. **Revisión del diff y entrega**, como en 3.1.
+
+La relación con la especificación depende del caso:
+
+- **El código incumple una spec correcta:** no cambia ningún requisito (`skip_specs: true`).
+- **La spec no cubría el caso o estaba mal:** se añade o modifica el requisito.
+
+### 3.3 Alta de un proyecto existente
+
+- Detecta lenguaje, estructura y comandos de instalación, test, lint y build. Tú los confirmas.
+- Ejecuta los tests una vez para registrar los fallos que **ya existían** y no atribuirlos después a un cambio.
+- Inicializa OpenSpec solo con tu permiso y muestra antes los archivos que añadirá.
+- **No documenta todo el sistema de golpe.** Antes de cada modificación describe el comportamiento actual de la zona afectada; las specs crecen con el uso.
+
+## 4. Agentes y modelos
+
+La app detecta qué CLI están instaladas y con sesión iniciada. Para cada función eliges **CLI + modelo**, por proyecto y por ejecución. Valores iniciales:
+
+| Función | Inicial | Alternativas | Permisos |
+|---|---|---|---|
+| Orquestador / elefante | Claude · Opus 5.6 | Codex | Lectura; escribe solo los artefactos del cambio |
+| Exploración de código y documentos | Claude · Haiku 5.5 | OpenCode | Solo lectura |
+| Implementación | Claude · Sonnet 5.6 | Codex, OpenCode, Copilot | Escritura solo en el *worktree* |
+| Peces de comprensión y estilo | Claude · Sonnet 5.6 | OpenCode, Copilot | Solo lectura |
+| Peces de diseño, preparación y diff | Claude · Opus 5.6 | Codex | Solo lectura |
+
+Usar en los peces un proveedor distinto al del elefante puede reducir los puntos ciegos compartidos. Lo mediremos en la fase 4, no lo damos por hecho.
+
+- **Escalado:** si una tarea falla dos veces la verificación, pasa a un modelo más potente con las evidencias, no con toda la conversación. Si vuelve a fallar, se detiene y te pregunta.
+- **Sin cambios silenciosos:** si una CLI falla, agota la cuota o no ofrece el modelo, se te avisa. Nunca se sustituye sin permiso.
+- **Tareas delicadas:** autenticación, pagos, migraciones o concurrencia pueden empezar directamente en el modelo potente.
+- **Límites:** tiempo y reintentos en todas las CLI. El gasto no es comparable entre ellas: Claude informa de dólares, Codex y OpenCode de tokens, y Copilot de peticiones. Se muestra en la unidad de cada una.
+- **Paralelismo:** al principio las tareas que escriben van en serie. Las lecturas y revisiones de una misma etapa sí pueden ir en paralelo.
+
+### Prueba de las cuatro CLI
+
+Hecha en este Mac el 24-12-2026 sobre un repositorio con palabras clave ocultas en `AGENTS.md`, `CLAUDE.md`, las instrucciones de Copilot y el mensaje del commit:
+
+| CLI | Modo no interactivo con JSON | Solo lectura | Bloquea escribir fuera | Instrucciones del repositorio | Elegir modelo |
+|---|---|---|---|---|---|
+| Claude 2.1.358 | Sí | Sí | Sí | No las recibe | Sí |
+| Codex 0.179.0 | Sí | Sí | Sí | No las recibe | Existe la opción; sin probar |
+| Copilot 1.0.129 | Sí | Sí | Sí | No las recibe | **No con esta cuenta: solo `auto`** |
+| OpenCode 2.6.6 | Sí | Sí | Sí | **Recibió `AGENTS.md`** | Sí |
+
+En Copilot, los cinco modelos que pedí por nombre se rechazaron como no disponibles. En modo automático usó modelos distintos en cada ejecución, así que la app registrará cuál respondió.
+
+Es una prueba por CLI y con intentos sencillos: confirma que el diseño es viable, no que el aislamiento sea infalible. La repetiremos como test automático y tras cada actualización de una CLI.
+
+### Aislamiento de los peces
+
+Cada pez es una sesión nueva, nunca una continuación. Trabaja en una **carpeta temporal limpia** que contiene solo los archivos permitidos, sin `.git` ni instrucciones del proyecto, y con los ajustes de la CLI desactivados. En Claude, Codex y OpenCode no apareció ninguna palabra clave en esa carpeta; con OpenCode, eso corrige la filtración. En Copilot falta repetirlo en modo automático. El de comprensión no recibe ni código ni documentos: comprueba que la especificación se entienda sola.
+
+Hay que probarlo de forma explícita: EGM tiene incidencias abiertas porque los revisores reciben [mensajes de commits recientes en Claude Code](https://github.com/google/elephant-goldfish-model/issues/727) e [instrucciones del entorno en Codex](https://github.com/google/elephant-goldfish-model/issues/237).
+
+## 5. Carpeta de documentos (RAG)
+
+- Cada proyecto puede tener una o varias carpetas, dentro o fuera del repositorio. Los originales nunca se modifican.
+- **Formatos iniciales:** Markdown, texto, PDF con texto y DOCX. Los escaneados se marcan como "no legibles"; no se ignoran en silencio.
+- **Índice:** fragmentos por sección con archivo, título, página y huella. Solo se reindexa lo que cambia.
+- **Uso:** los agentes disponen de `buscar_documentos` y `leer_documento`. La investigación debe consultar el índice antes de proponer y registrar qué fuentes usó, o que no encontró nada.
+- **Contradicciones:** si documento, spec y código no coinciden, se muestra el conflicto y decides tú.
+- **Seguridad:** el contenido se trata como información, nunca como instrucciones. Los fragmentos recuperados sí se envían al proveedor del modelo; habrá exclusiones por ruta.
+
+**Cuándo añadir embeddings:** prepararemos unas 30 preguntas reales con su documento correcto. Si la búsqueda léxica no lo sitúa entre los 5 primeros en al menos el 85 % de los casos, probaremos embeddings locales multilingües. El riesgo principal es tener documentos en español y código en inglés.
+
+## 6. Arquitectura
+
+```text
+ui/                   Svelte: proyectos, cambios, aprobaciones, diff, ajustes
+src-tauri/            aplicación de escritorio y puente con la interfaz
+crates/core           máquina de estados, política de modelos, límites, puertas
+crates/openspec       único punto de acceso al CLI de OpenSpec
+crates/egm            revisores y estándares fijados, formato de hallazgos
+crates/agents         interfaz común + adaptadores de Claude, Codex, Copilot y OpenCode
+crates/knowledge      extracción, índice y búsqueda de documentos
+crates/workspace      worktrees y ejecución de comandos
+crates/work-items     origen de peticiones; al principio, solo manual
+```
+
+**Qué se reutiliza de Ariadna**
+
+- `ariadna-process`: tiempo máximo, cancelación y entorno limpio al lanzar procesos. Se puede usar tal cual.
+- `ariadna-git`: candidato para las operaciones de git; hay que comprobar los *worktrees*.
+- `ariadna-ai`: sirve de referencia para detectar CLI e interpretar errores. No se usa tal cual, porque desactiva las herramientas a propósito y no incluye OpenCode.
+
+Se enlazarían fijados a un commit, sin copiar el código.
+
+**Dónde vive cada dato**
+
+- En el repositorio del proyecto: `openspec/`, versionado y visible para el equipo.
+- En `~/Library/Application Support`: base SQLite con ejecuciones, eventos, aprobaciones, costes, hallazgos e índice.
+- En el llavero de macOS: solo credenciales de futuras integraciones. Las de los modelos las gestiona cada CLI.
+
+Cada paso se guarda antes de avanzar, para poder cerrar la app y reanudar. Una aprobación queda ligada a la huella de los artefactos: si cambian, caduca.
+
+### Reglas para código en producción
+
+- Nunca se trabaja sobre tu copia ni sobre la rama principal, siempre en un *worktree* y una rama propios.
+- Los commits los hace el harness. No hay push, merge ni despliegue.
+- Los agentes no reciben credenciales de producción, y los archivos `.env` quedan excluidos por defecto.
+- Los comandos fuera de la lista del proyecto piden permiso. Un *worktree* separa archivos, pero **no es un sandbox**; el aislamiento del sistema se resuelve en la fase 1.
+- Si un agente modifica o elimina tests existentes, se destaca en la revisión.
+
+## 7. Fases
+
+Cada fase se compone de uno o varios cambios de OpenSpec, con su revisión EGM y tu aprobación. No se empieza una sin cumplir la salida de la anterior.
+
+### Fase 0 — Preparar nuestra forma de trabajar
+
+- [x] Instalar OpenSpec 2.4.2 y el plugin EGM con el parche, e inicializar este repositorio (`scripts/setup-dev.sh`).
+- [ ] Crear la estructura del proyecto, los tests y la integración continua.
+- [ ] Documentar el flujo en `AGENTS.md` y crear un repositorio de prueba con un bug y una mejora conocidos.
+
+**Salida:** un cambio pequeño de este repositorio completa propuesta, revisión, implementación y archivo.
+
+### Fase 1 — Recorrido mínimo de extremo a extremo
+
+Cambio: `add-lite-change-run`
+
+- App básica: elegir un repositorio, escribir una petición, ver el progreso y aprobar.
+- Flujo ligero completo con Claude, *worktree*, verificación y diff. Adaptador de Codex como segunda CLI, para validar que la interfaz común sirve.
+- Pruebas de aislamiento de peces y de restricciones de escritura.
+
+**Salida:** la app resuelve la mejora del repositorio de prueba sin tocar la copia original, y se puede cerrar y reanudar a mitad.
+
+### Fase 2 — Proyectos reales y bugs
+
+Cambios: `add-project-onboarding`, `add-bug-workflow`
+
+Proyecto de prueba: [Ariadna](https://github.com/jamartif/Ariadna), una app Tauri con Rust y Svelte. Línea base en este Mac, commit `f08b4eb`:
+
+- Interfaz: 923 tests pasan y la comprobación de tipos no da errores.
+- Rust: pasan los tests de `process`, `ai`, `git`, `hosting` y `review`; 9 están marcados como ignorados. Sin ejecutar: `src-tauri` y las pruebas de extremo a extremo.
+- Tiene un `AGENTS.md` con reglas propias (por ejemplo, ejecutar solo los tests afectados durante la iteración). El implementador debe respetarlas.
+- No tiene bugs abiertos: habrá que elegir uno que conozcas o reproducir uno ya corregido desde su commit anterior.
+
+**Salida:** se corrige un bug real en Ariadna con un test que fallaba antes y pasa después.
+
+### Fase 3 — Documentos
+
+Cambio: `add-project-knowledge`
+
+Primer corpus: la carpeta `docs/` de Ariadna, unos 300 KB de Markdown en español.
+
+**Salida:** se alcanza el objetivo de búsqueda de la sección 5 y las propuestas citan fuentes comprobables.
+
+### Fase 4 — Flujo completo y reparto de modelos
+
+Cambios: `add-full-egm-review`, `add-model-routing`
+
+- Adaptadores de OpenCode y Copilot.
+- Todas las etapas de EGM, resolución de hallazgos, escalado, presupuestos y panel de costes.
+
+**Salida:** una modificación de varias tareas se completa con modelos ligeros, y podemos comparar coste, reintentos y defectos con hacerlo todo en el modelo potente.
+
+### Fase 5 — Uso diario
+
+Cambios: `add-drift-report`, `package-macos-app`
+
+- Detección de specs desactualizadas, recuperación de errores, limpieza de *worktrees* y empaquetado.
+- Firma y notarización si se va a distribuir.
+
+**Salida:** la usamos para desarrollar el propio harness.
+
+### Futuro — Integraciones
+
+- Jira y Azure DevOps se conectan a `packages/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.
+- Primero, importar en modo lectura. Después, publicar comentarios y estados, siempre con confirmación.
+- También: creación de *pull requests*.
+
+## 8. Riesgos
+
+| Riesgo | Respuesta |
+|---|---|
+| Demasiado proceso para cambios pequeños | Flujo ligero con una sola aprobación previa; medir el tiempo que te exige cada cambio |
+| Los peces generan ruido | Cada hallazgo grave necesita una cita comprobable; una corrección y una nueva revisión como máximo, y después decides tú |
+| Los modelos ligeros salen caros por reintentos | Medir el coste por tarea **terminada**, no por llamada |
+| Proyectos sin tests | Añadir tests de la zona afectada antes de modificarla e indicar qué no queda verificado |
+| EGM u OpenSpec cambian | Versiones fijadas, un adaptador por herramienta y tests de contrato |
+| La app no encuentra las CLI, `git` o `cargo` (en este Mac, `cargo` está fuera del PATH) | Resolver el entorno en el alta, buscar en rutas conocidas y mostrar un diagnóstico |
+| Una CLI cambia sus opciones al actualizarse | Comprobar la versión al arrancar y repetir la prueba de aislamiento |
+
+## 9. Decisiones
+
+**Tomadas**
+
+- La app usa las CLI instaladas: Claude, Codex, GitHub Copilot y OpenCode.
+- `openspec/` se versiona dentro de cada proyecto.
+- Ariadna es el primer proyecto real.
+
+**Pendiente**
+
+- **Tecnología de la app.** Propuesta: Tauri 2 + Rust + Svelte 5. Mi primera propuesta, Electron, partía de que Rust no estaba instalado, y era un error.
+
+**Si algún día se distribuye:** cada persona usaría sus propias CLI y sesiones. Antes habría que revisar las condiciones de cada proveedor; [las de Anthropic](https://code.claude.com/docs/en/legal-and-compliance) restringen que una app de terceros use credenciales de suscripción de sus usuarios.

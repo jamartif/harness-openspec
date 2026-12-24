@@ -1,0 +1,204 @@
+diff --git a/README.md b/README.md
+index 95d211d..630d812 100644
+--- a/README.md
++++ b/README.md
+@@ -141,7 +141,7 @@ See the [workflow guide](docs/getting_started.md) for the full process, includin
+ 
+ Goldfish reviews require fresh subagent contexts. If your agent cannot create them, EGM stops the review. A review does not replace tests or human judgment. See [supported environments and verification limits](docs/harnesses.md#support-status--contributing-other-harnesses).
+ 
+-By default, EGM works on single-file Markdown design documents under `docs/designs/` (`classic` mode, zero external CLI required). Repositories using OpenSpec can optionally use the same skills in place on OpenSpec Change bundles (`openspec/changes/<slug>/`, `lite` or `full`) when `@fission-ai/openspec` (`>= 1.2.0, < 2.0.0`) is installed on `PATH`; see the [format resolver](resources/formats/resolver.md).
++By default, EGM works on single-file Markdown design documents under `docs/designs/` (`classic` mode, zero external CLI required). Repositories using OpenSpec can optionally use the same skills in place on OpenSpec Change bundles (`openspec/changes/<slug>/`, `lite` or `full`) when `@fission-ai/openspec` (`>= 1.2.0, < 3.0.0`) is installed on `PATH`; see the [format resolver](resources/formats/resolver.md).
+ 
+ ## Choose a skill
+ 
+diff --git a/docs/faq.md b/docs/faq.md
+index d1d6253..081a44c 100644
+--- a/docs/faq.md
++++ b/docs/faq.md
+@@ -32,7 +32,7 @@ zero external CLIs and remain the first option in greenfield and hybrid
+ selection so EGM works out of the box without bundling third-party runtimes.
+ 
+ Optional OpenSpec Change mode (`lite` or `full`) requires
+-`@fission-ai/openspec` (`>= 1.2.0, < 2.0.0`) on `PATH` and shell access in the
++`@fission-ai/openspec` (`>= 1.2.0, < 3.0.0`) on `PATH` and shell access in the
+ parent session. If the CLI or shell is unavailable:
+ 
+ *   Starting a **new** feature warns and lets you proceed in `classic` mode
+diff --git a/docs/getting_started.md b/docs/getting_started.md
+index f0a75b4..44227d9 100644
+--- a/docs/getting_started.md
++++ b/docs/getting_started.md
+@@ -61,7 +61,7 @@ place on OpenSpec Change bundles under `openspec/changes/<slug>/`—either `lite
+ (`proposal.md`, delta `specs/<capability>/spec.md`, `design.md`) or `full`
+ (adding `tasks.md` and Implementation Readiness review). OpenSpec authoring,
+ CLI-backed review, and resolution require `@fission-ai/openspec`
+-(`>= 1.2.0, < 2.0.0`) on `PATH`; see
++(`>= 1.2.0, < 3.0.0`) on `PATH`; see
+ [Harnesses](harnesses.md#support-status--contributing-other-harnesses)
+ for fallback behavior when the CLI or shell is unavailable.
+ 
+diff --git a/docs/harnesses.md b/docs/harnesses.md
+index 0385b42..58e3420 100644
+--- a/docs/harnesses.md
++++ b/docs/harnesses.md
+@@ -199,7 +199,7 @@ parent-turn isolation and host-instruction exclusion are separate results.
+ **Optional OpenSpec Change mode (`resources/formats/openspec.md`)**: Authoring
+ (`/egm-brainstorm` Step 4, `/egm-draft`), full CLI-backed `/egm-review`, and
+ `/egm-resolve` on `openspec/changes/<slug>/` require a parent session with shell
+-tool access and `@fission-ai/openspec` (`>= 1.2.0, < 2.0.0`) on `PATH` outside
++tool access and `@fission-ai/openspec` (`>= 1.2.0, < 3.0.0`) on `PATH` outside
+ the repository root. On shell-less profiles (such as the experimental
+ `com.github.copilot/agents/egm.agent.md` profile) or hosts without `openspec`:
+ 
+diff --git a/docs/privacy.md b/docs/privacy.md
+index 1ed680a..b612620 100644
+--- a/docs/privacy.md
++++ b/docs/privacy.md
+@@ -45,7 +45,7 @@ server and installs no permission-approval hook.
+ 
+ The source repository also contains opt-in integration tests and fixture checks.
+ During `pytest tests/unit`, the OpenSpec fixture tests run automatically
+-whenever a supported `openspec` binary (`>= 1.2.0, < 2.0.0`) is available on
++whenever a supported `openspec` binary (`>= 1.2.0, < 3.0.0`) is available on
+ `PATH` (and fail if absent when `EGM_REQUIRE_OPENSPEC_CLI=1`). Opt-in
+ integration tests invoke host or format CLIs when explicitly enabled and inspect
+ outputs produced by their own test sessions to verify reviewer isolation and
+diff --git a/resources/formats/openspec.md b/resources/formats/openspec.md
+index c73ae02..5a6e6fc 100644
+--- a/resources/formats/openspec.md
++++ b/resources/formats/openspec.md
+@@ -8,7 +8,7 @@
+ - `mode`: `change`
+ - `profiles`: `[lite, full]`
+ - `cli_required`: `true`
+-- `supported_cli_version`: `>=1.2.0, <2.0.0` (verified on `1.2.0`; OpenSpec `2.x` is not yet supported in v1; install via `npm install -g @fission-ai/openspec@^1.2.0`)
++- `supported_cli_version`: `>=1.2.0, <3.0.0` (verified on `1.2.0`; OpenSpec `3.x` is not yet supported in v1; install via `npm install -g @fission-ai/openspec@^2.4.2`)
+ - `schema`: `spec-driven` (built-in `package`-sourced schema only in v1)
+ 
+ ## Detection Markers
+@@ -45,11 +45,11 @@ See `resources/formats/resolver.md` (`Target Path Classification` and
+   - **RFC artifact & location (Step 4 Option 0 or Option 1 handoff)**:
+     `openspec/changes/<slug>/proposal.md`. Execute in order:
+     1. Run Step 4 preflight **strictly before** mutating the workspace: verify
+-       shell access, `openspec` `>= 1.2.0, < 2.0.0` on `PATH` outside the
++       shell access, `openspec` `>= 1.2.0, < 3.0.0` on `PATH` outside the
+        repository root, literal `spec-driven` in `openspec/config.yaml` and
+        `openspec/config.yml` (if either is present), and
+        `openspec templates --schema spec-driven --json` (`package` source for
+-       all four artifacts). If shell or a supported `openspec` (`>= 1.2.0, < 2.0.0`)
++       all four artifacts). If shell or a supported `openspec` (`>= 1.2.0, < 3.0.0`)
+        is unavailable, apply the Missing-Shell / Missing-CLI Failure Matrix
+        below (warn and allow proceeding in `classic` only after explicit user
+        acknowledgment that output will not be in OpenSpec format).
+@@ -78,7 +78,7 @@ See `resources/formats/resolver.md` (`Target Path Classification` and
+     header resolution (Step 1.5), `Target Directory` selection, `SITEMAP.md` /
+     `README.md` registration, and `*Drafted with EGM*` watermarking.
+   - **Step 1 Preflight & Setup**: Run the Validation Commands preflight below.
+-    If shell or a supported `openspec` (`>= 1.2.0, < 2.0.0`) is missing: allow
++    If shell or a supported `openspec` (`>= 1.2.0, < 3.0.0`) is missing: allow
+     acknowledged `classic` fallback for a **new** feature (explicit user
+     acknowledgment), or **halt** when resuming an existing
+     `openspec/changes/<slug>/` bundle. If starting a new change without
+@@ -226,15 +226,15 @@ See `resources/formats/resolver.md` (`Target Path Classification` and
+ 
+ ### Missing-Shell / Missing-CLI / Crash Failure Matrix
+ 
+-| Scenario | Missing Shell Tool | Missing `openspec` or Unsupported Version (`< 1.2.0` or `>= 2.0.0`) | Non-Zero Crash / Unparseable JSON |
++| Scenario | Missing Shell Tool | Missing `openspec` or Unsupported Version (`< 1.2.0` or `>= 3.0.0`) | Non-Zero Crash / Unparseable JSON |
+ | :--- | :--- | :--- | :--- |
+-| **Greenfield repo (new feature)** | Warn clearly; offer `classic` (`docs/designs/<feature>.md`). | Warn with `npm install -g @fission-ai/openspec@^1.2.0` (v1 supports OpenSpec `1.x` only); offer `classic`. | Halt with command, exit code, and raw stderr/stdout. |
+-| **Existing OpenSpec repo — new feature (`/egm-brainstorm` Step 4 or new `/egm-draft`)** | Warn clearly; allow proceeding in `classic` **after explicit user acknowledgment** that output will not be in OpenSpec format. | Warn with `npm install -g @fission-ai/openspec@^1.2.0` install/pin hint (v1 supports `>= 1.2.0, < 2.0.0`); allow proceeding in `classic` **after explicit user acknowledgment** that output will not be in OpenSpec format. | Halt with command, exit code, and raw stderr/stdout. |
+-| **Existing Change bundle — `/egm-review`** | Offer: (1) abort with shell-profile guidance, or (2) run report-only semantic Goldfish review (skipping CLI calls and bypassing `egm-review-loop` Step 2.3 `egm-resolve` handoff; file-only parity/header/sibling checks still run) stamped with `"CLI validation skipped"`. | Offer: (1) abort with `npm install -g @fission-ai/openspec@^1.2.0` hint, or (2) run report-only semantic Goldfish review (skipping CLI calls and bypassing `egm-review-loop` Step 2.3 `egm-resolve` handoff; file-only parity/header/sibling checks still run) stamped with `"CLI validation skipped"`. | Halt with command, exit code, and raw stderr/stdout. |
+-| **Existing Change bundle — `/egm-resolve` or resuming `/egm-draft`** | Halt with shell-profile remediation. | Halt with `npm install -g @fission-ai/openspec@^1.2.0` remediation (v1 supports `>= 1.2.0, < 2.0.0`). | Halt with command, exit code, and raw stderr/stdout. |
++| **Greenfield repo (new feature)** | Warn clearly; offer `classic` (`docs/designs/<feature>.md`). | Warn with `npm install -g @fission-ai/openspec@^2.4.2` (v1 supports OpenSpec `1.x` and `2.x`); offer `classic`. | Halt with command, exit code, and raw stderr/stdout. |
++| **Existing OpenSpec repo — new feature (`/egm-brainstorm` Step 4 or new `/egm-draft`)** | Warn clearly; allow proceeding in `classic` **after explicit user acknowledgment** that output will not be in OpenSpec format. | Warn with `npm install -g @fission-ai/openspec@^2.4.2` install/pin hint (v1 supports `>= 1.2.0, < 3.0.0`); allow proceeding in `classic` **after explicit user acknowledgment** that output will not be in OpenSpec format. | Halt with command, exit code, and raw stderr/stdout. |
++| **Existing Change bundle — `/egm-review`** | Offer: (1) abort with shell-profile guidance, or (2) run report-only semantic Goldfish review (skipping CLI calls and bypassing `egm-review-loop` Step 2.3 `egm-resolve` handoff; file-only parity/header/sibling checks still run) stamped with `"CLI validation skipped"`. | Offer: (1) abort with `npm install -g @fission-ai/openspec@^2.4.2` hint, or (2) run report-only semantic Goldfish review (skipping CLI calls and bypassing `egm-review-loop` Step 2.3 `egm-resolve` handoff; file-only parity/header/sibling checks still run) stamped with `"CLI validation skipped"`. | Halt with command, exit code, and raw stderr/stdout. |
++| **Existing Change bundle — `/egm-resolve` or resuming `/egm-draft`** | Halt with shell-profile remediation. | Halt with `npm install -g @fission-ai/openspec@^2.4.2` remediation (v1 supports `>= 1.2.0, < 3.0.0`). | Halt with command, exit code, and raw stderr/stdout. |
+ | **`/egm-drift-report`** | Unaffected (CLI-free). | Unaffected (CLI-free). | N/A (CLI-free). |
+ 
+-### CLI Execution Rules (Verified on `1.2.0`; Supported: `>= 1.2.0, < 2.0.0`)
++### CLI Execution Rules (Verified on `1.2.0`; Supported: `>= 1.2.0, < 3.0.0`)
+ 
+ Execute every command strictly in the root Elephant session from
+ `cwd = <OPENSPEC_ROOT>`. Resolve `openspec` from non-relative `PATH` entries
+@@ -256,7 +256,7 @@ report the command, exit code, and raw stderr/stdout.
+ 
+ | Command | Exit Codes | Predicate |
+ | :--- | :--- | :--- |
+-| `openspec --version` | `0` ok | Parse semver `major.minor.patch` and require `(1, 2, 0) <= version < (2, 0, 0)`. Reject `< 1.2.0` and `>= 2.0.0` (OpenSpec `2.x` is not yet supported in v1). |
++| `openspec --version` | `0` ok | Parse semver `major.minor.patch` and require `(1, 2, 0) <= version < (3, 0, 0)`. Reject `< 1.2.0` and `>= 3.0.0` (OpenSpec `3.x` is not yet supported in v1). |
+ | `openspec templates --schema spec-driven --json` | `0` ok; `1` error | Keys `== {"proposal", "specs", "design", "tasks"}` and `all(v.source == "package")`. |
+ | `openspec new change <slug> --schema spec-driven` | `0` created; `1` invalid/exists | Creates `openspec/changes/<slug>/` + `.openspec.yaml` (never run `openspec init`). On exit `1`, show the collision prompt **only** when `openspec/changes/<slug>/` already exists; otherwise halt with the raw CLI error. |
+ | `openspec status --change <slug> --json` | `0` ok; `1` error | `schemaName == "spec-driven"`, `{a.id} == {"proposal", "specs", "design", "tasks"}`, expected `outputPath`s (`proposal.md`, `specs/**/*.md`, `design.md`, `tasks.md`). Do not require `isComplete == true`. |
+@@ -268,7 +268,7 @@ report the command, exit code, and raw stderr/stdout.
+ 
+ 1. **Step 1 Preflight** (`egm-review`, `egm-resolve`, `egm-draft`; Step 4 for
+    `egm-brainstorm`):
+-   - Check shell and `openspec >= 1.2.0, < 2.0.0` resolved from non-relative
++   - Check shell and `openspec >= 1.2.0, < 3.0.0` resolved from non-relative
+      `PATH` entries with symlink-resolved (`realpath`) absolute executable path
+      outside repo root (apply failure matrix above on missing shell, missing or
+      unsupported CLI version, or CLI crash).
+diff --git a/tests/unit/test_format_modules.py b/tests/unit/test_format_modules.py
+index 678d839..d802c0e 100644
+--- a/tests/unit/test_format_modules.py
++++ b/tests/unit/test_format_modules.py
+@@ -151,8 +151,8 @@ def test_symmetric_format_delegation_contract() -> None:
+       encoding="utf-8"
+   )
+   for expected in (
+-      ">=1.2.0, <2.0.0",
+-      "@fission-ai/openspec@^1.2.0",
++      ">=1.2.0, <3.0.0",
++      "@fission-ai/openspec@^2.4.2",
+       "OPENSPEC_TELEMETRY=0",
+       "NO_COLOR=1",
+       "CI=1",
+@@ -195,9 +195,9 @@ def test_symmetric_format_delegation_contract() -> None:
+       "openspec.md must not reference unbundled workspace-relative .windsurf/rules/egm.md"
+   )
+   assert re.search(
+-      r"npm install -g @fission-ai/openspec(?!@\^1\.2\.0\b)", openspec_text
++      r"npm install -g @fission-ai/openspec(?!@\^2\.4\.2\b)", openspec_text
+   ) is None, (
+-      "openspec.md must pin every install hint to @fission-ai/openspec@^1.2.0 in v1"
++      "openspec.md must pin every install hint to @fission-ai/openspec@^2.4.2 in v1"
+   )
+   wired_found = {
+       skill_path.parent.name
+@@ -400,7 +400,7 @@ def test_agents_multi_file_scope_citation_and_scratch_contract() -> None:
+ 
+ FIXTURES = ROOT / "tests/fixtures/openspec"
+ MIN_OPENSPEC_VERSION = (1, 2, 0)
+-MAX_OPENSPEC_VERSION_EXCLUSIVE = (2, 0, 0)
++MAX_OPENSPEC_VERSION_EXCLUSIVE = (3, 0, 0)
+ 
+ 
+ @functools.lru_cache(maxsize=1)
+@@ -433,7 +433,7 @@ def _openspec_cli_status() -> tuple[str | None, tuple[int, int, int] | None, str
+     return (
+         openspec_bin,
+         version,
+-        f"openspec {ver_str} outside supported v1 range >=1.2.0, <2.0.0",
++        f"openspec {ver_str} outside supported v1 range >=1.2.0, <3.0.0",
+     )
+   return openspec_bin, version, ""
+ 
+@@ -446,7 +446,7 @@ def openspec_cli() -> str:
+     if os.environ.get("EGM_REQUIRE_OPENSPEC_CLI") != "1":
+       pytest.skip(reason)
+     raise AssertionError(
+-        f"Supported openspec CLI (>=1.2.0, <2.0.0) required while "
++        f"Supported openspec CLI (>=1.2.0, <3.0.0) required while "
+         f"EGM_REQUIRE_OPENSPEC_CLI=1: {reason}"
+     )
+   assert openspec_bin is not None
+@@ -469,7 +469,7 @@ def _extract_json(stdout: str) -> dict:
+ def _run_openspec(
+     openspec_bin: str, args: list[str], cwd: Path
+ ) -> subprocess.CompletedProcess[str]:
+-  """Invoke a supported openspec CLI (>=1.2.0, <2.0.0) from PATH."""
++  """Invoke a supported openspec CLI (>=1.2.0, <3.0.0) from PATH."""
+   env = {**os.environ, "OPENSPEC_TELEMETRY": "0", "NO_COLOR": "1", "CI": "1"}
+   return subprocess.run(
+       [openspec_bin, *args],
