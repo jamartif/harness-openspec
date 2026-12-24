@@ -3,7 +3,8 @@
   import Markdown from './Markdown.svelte';
 
   type Props = {
-    documents: Document[];
+    /** Con `title` no es un archivo: se muestra ese rótulo y su Markdown. */
+    documents: (Document & { title?: string })[];
   };
 
   let { documents }: Props = $props();
@@ -16,10 +17,14 @@
     {#each documents as document, index (document.path)}
       <details class="document-item" open={index === 0}>
         <summary>
-          <code class="document-path">{document.path}</code>
+          {#if document.title}
+            <strong>{document.title}</strong>
+          {:else}
+            <code class="document-path">{document.path}</code>
+          {/if}
         </summary>
         <div class="document-content">
-          {#if document.path.endsWith('.md')}
+          {#if document.title || document.path.endsWith('.md')}
             <Markdown source={document.content} />
           {:else}
             <pre>{document.content}</pre>

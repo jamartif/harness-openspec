@@ -98,6 +98,8 @@ export type Project = {
 
 export type Phase =
   | { name: 'preparing' }
+  | { name: 'scoping' }
+  | { name: 'awaitingScope' }
   | { name: 'drafting' }
   | { name: 'reviewingSpec' }
   | { name: 'awaitingSpec' }
@@ -120,6 +122,43 @@ export type ChangedFile = {
 };
 
 export type RunKind = 'change' | 'bug';
+
+export type Depth = 'quick' | 'full';
+
+export type Alternative = {
+  name: string;
+  description: string;
+  tradeoffs: string;
+};
+
+export type ScopeQuestion = { question: string; assumption: string };
+
+export type ScopeProposal = {
+  goal: string;
+  included: string[];
+  excluded: string[];
+  alternatives: Alternative[];
+  recommended: number;
+  questions: ScopeQuestion[];
+};
+
+export type ScopeDecision = {
+  alternative: number;
+  answers: string[];
+  comment: string;
+};
+
+export type Scoping = {
+  revision: number;
+  proposal: ScopeProposal;
+  decision?: ScopeDecision | null;
+  feedback?: string | null;
+  amendments?: string[];
+};
+
+export type ScopeInput =
+  | ({ kind: 'approve'; revision: number } & ScopeDecision)
+  | { kind: 'requestChanges'; revision: number; comment: string };
 
 export type Diagnosis = {
   expected: string;
@@ -150,7 +189,12 @@ export type Finding = {
   suggestion: string;
 };
 
-export type ReviewKind = 'comprehension' | 'design' | 'diff';
+export type ReviewKind =
+  | 'comprehension'
+  | 'simplicity'
+  | 'design'
+  | 'readiness'
+  | 'diff';
 
 export type Review = {
   kind: ReviewKind;
@@ -251,6 +295,8 @@ export type Run = {
   createdAt: string;
   request: string;
   kind?: RunKind;
+  depth?: Depth;
+  scoping?: Scoping | null;
   project: ProjectConfig;
   models: Models;
   phase: Phase;
@@ -341,6 +387,7 @@ export type RunSummary = {
   request: string;
   title: string | null;
   kind?: RunKind;
+  depth?: Depth;
   phase: Phase;
   working: boolean;
   taskCount: number;
@@ -525,8 +572,16 @@ export async function startRun(
   projectId: string,
   request: string,
   kind: RunKind = 'change',
+  depth: Depth = 'quick',
 ): Promise<string> {
-  return call<string>('start_run', { projectId, request, kind });
+  return call<string>('start_run', { projectId, request, kind, depth });
+}
+
+export async function decideScope(
+  id: string,
+  decision: ScopeInput,
+): Promise<void> {
+  return call<void>('decide_scope', { id, decision });
 }
 
 export async function resumeRun(id: string): Promise<void> {

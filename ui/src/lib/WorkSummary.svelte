@@ -32,7 +32,11 @@
   const nextPhrase = $derived.by(() => {
     if (!isWorkPhase(run.phase)) return '';
     switch (run.phase.name) {
+      case 'scoping':
+        return 'Después podrás decidir el alcance.';
       case 'preparing':
+        if (run.depth === 'full') return 'Después podrás decidir el alcance.';
+        return 'Después podrás leer la propuesta y decidir.';
       case 'drafting':
       case 'reviewingSpec':
         return 'Después podrás leer la propuesta y decidir.';

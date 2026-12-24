@@ -290,6 +290,12 @@ Cambios: `add-full-egm-review`, `add-model-routing`
 
 **Salida:** una modificación de varias tareas se completa con modelos ligeros, y podemos comparar coste, reintentos y defectos con hacerlo todo en el modelo potente.
 
+**Reparto de modelos** (`add-model-routing`, 24-12-2026, en la ventana con agentes reales):
+
+- Una ejecución con límite de 40 000 tokens se detuvo antes de cada fase en que lo superaba y siguió al pulsar «Seguir».
+- Con una comprobación preparada para fallar dos veces, Copilot falló dos intentos y Haiku 5.5, de refuerzo, resolvió el tercero. Los fallos eran simulados: falta ver el refuerzo con una tarea difícil de verdad.
+- La pantalla «Uso» muestra las tareas hechas, cuántas a la primera, cuántas con refuerzo, los tokens y el coste, y dice qué llamadas no informaron.
+
 ### Fase 5 — Uso diario
 
 Cambios: `add-drift-report`, `package-macos-app`

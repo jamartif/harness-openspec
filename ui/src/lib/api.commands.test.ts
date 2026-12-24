@@ -18,6 +18,7 @@ import {
   reviseRun,
   runEvents,
   startRun,
+  decideScope,
   suggestCommands,
   toAppError,
   updateProject,
@@ -170,11 +171,35 @@ describe('comandos de la API', () => {
       projectId: 'p1',
       request: 'Añade envío gratis',
       kind: 'change',
+      depth: 'quick',
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'start_run', {
       projectId: 'p1',
       request: 'El envío falla',
       kind: 'bug',
+      depth: 'quick',
+    });
+  });
+
+  it('envía la revisión completa y la decisión del alcance', async () => {
+    invokeMock.mockResolvedValue('r1');
+
+    await startRun('p1', 'Cambio grande', 'change', 'full');
+    await decideScope('r1', {
+      kind: 'requestChanges',
+      revision: 2,
+      comment: 'Más pequeño',
+    });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'start_run', {
+      projectId: 'p1',
+      request: 'Cambio grande',
+      kind: 'change',
+      depth: 'full',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'decide_scope', {
+      id: 'r1',
+      decision: { kind: 'requestChanges', revision: 2, comment: 'Más pequeño' },
     });
   });
 

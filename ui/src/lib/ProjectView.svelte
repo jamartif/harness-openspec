@@ -1,11 +1,20 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { startRun, toAppError, type Project, type RunSummary } from './api';
   import {
+    startRun,
+    toAppError,
+    type Depth,
+    type Project,
+    type RunSummary,
+  } from './api';
+  import {
+    clearRequestDepthDraft,
     clearRequestDraft,
     clearRequestKindDraft,
+    getRequestDepthDraft,
     getRequestDraft,
     getRequestKindDraft,
+    setRequestDepthDraft,
     setRequestDraft,
     setRequestKindDraft,
     type RequestKind,
@@ -42,6 +51,7 @@
   const initialProject = untrack(() => project);
   let requestText = $state(getRequestDraft(initialProject.id));
   let requestKind = $state<RequestKind>(getRequestKindDraft(initialProject.id));
+  let requestDepth = $state<Depth>(getRequestDepthDraft(initialProject.id));
   let requestError = $state<string | null>(null);
   let submitting = $state(false);
   let visibleFinished = $state(10);
@@ -94,6 +104,7 @@
         currentProjectId = incoming.id;
         requestText = getRequestDraft(incoming.id);
         requestKind = getRequestKindDraft(incoming.id);
+        requestDepth = getRequestDepthDraft(incoming.id);
         requestError = null;
         visibleFinished = 10;
       }
@@ -110,6 +121,11 @@
     setRequestKindDraft(project.id, value);
   }
 
+  function updateDepth(value: Depth) {
+    requestDepth = value;
+    setRequestDepthDraft(project.id, value);
+  }
+
   async function submitRequest() {
     if (submitting) return;
     if (requestText.trim() === '') return;
@@ -118,13 +134,21 @@
     // El usuario puede cambiar de proyecto mientras se envía.
     const projectId = project.id;
     const kind = requestKind;
+    const depth: Depth = kind === 'bug' ? 'quick' : requestDepth;
     try {
-      const runId = await startRun(projectId, requestText.trim(), kind);
+      const runId = await startRun(
+        projectId,
+        requestText.trim(),
+        kind,
+        depth,
+      );
       clearRequestDraft(projectId);
       clearRequestKindDraft(projectId);
+      clearRequestDepthDraft(projectId);
       if (destroyed || projectId !== project.id) return;
       requestText = '';
       requestKind = 'change';
+      requestDepth = 'quick';
       if (onRunStarted) onRunStarted(runId);
       else onOpenRun(runId);
     } catch (error) {
@@ -213,6 +237,34 @@
           <span>Bug</span>
         </label>
       </fieldset>
+      {#if !isBug}
+        <fieldset class="request-kind">
+          <legend class="visually-hidden">Revisión</legend>
+          <span class="group-label" aria-hidden="true">Revisión</span>
+          <label class="kind-option" class:selected={requestDepth === 'quick'}>
+            <input
+              type="radio"
+              name="request-depth"
+              value="quick"
+              checked={requestDepth === 'quick'}
+              onchange={() => updateDepth('quick')}
+              aria-describedby="request-depth-hint"
+            />
+            <span>Rápida</span>
+          </label>
+          <label class="kind-option" class:selected={requestDepth === 'full'}>
+            <input
+              type="radio"
+              name="request-depth"
+              value="full"
+              checked={requestDepth === 'full'}
+              onchange={() => updateDepth('full')}
+              aria-describedby="request-depth-hint"
+            />
+            <span>Completa</span>
+          </label>
+        </fieldset>
+      {/if}
       <span id="request-cmd-hint" class="cmd-hint">Cmd+Intro</span>
       <button
         type="submit"
@@ -222,6 +274,13 @@
         Empezar
       </button>
     </div>
+    {#if !isBug}
+      <p id="request-depth-hint" class="depth-hint">
+        {requestDepth === 'full'
+          ? 'Primero decides el alcance; después, cuatro revisores. Para cambios grandes.'
+          : 'Una propuesta y dos revisores.'}
+      </p>
+    {/if}
   </form>
 
   {#if configDirty || project.config.checks.length === 0}
@@ -469,6 +528,18 @@
   .kind-option:has(input:focus-visible) {
     outline: 2px solid var(--tinta);
     outline-offset: 2px;
+  }
+
+  .group-label {
+    padding: 0 6px;
+    color: var(--tenue);
+    font-size: 12.5px;
+  }
+
+  .depth-hint {
+    margin: 0;
+    color: var(--tenue);
+    font-size: 12.5px;
   }
 
   .cmd-hint {

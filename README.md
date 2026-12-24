@@ -15,9 +15,11 @@ Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el
 
 Con un **bug**, la propuesta lleva además el diagnóstico (qué se espera, qué ocurre y la causa). Después de aprobarla, lo primero que se escribe es un test que lo reproduce: la app comprueba que falla con el código actual y otro agente revisa que falle por ese motivo. El arreglo no puede cambiar ese test. Si no se puede automatizar, la propuesta explica por qué y tú decides.
 
-Si una tarea falla dos veces, la app se detiene y te deja reintentar, cambiar de modelo, corregir la propuesta o descartar.
+Si una tarea falla dos veces y has elegido un **modelo de refuerzo**, ese modelo la intenta una vez más. Si no, o si también falla, la app se detiene y te deja reintentar, cambiar de modelo, corregir la propuesta o descartar.
 
 El color rosa señala siempre lo que espera tu decisión, y el icono del Dock muestra cuántas ejecuciones te esperan.
+
+Puedes poner un **límite de tokens** por ejecución: al alcanzarlo se detiene entre tareas y decides si sigue. La pantalla «Uso» de cada proyecto compara los modelos: tareas hechas, cuántas a la primera, tokens y coste.
 
 Puedes pausar o cerrar la app a mitad: al volver, «Continuar» repite solo el paso interrumpido. Los datos se guardan en `~/Library/Application Support/es.javiermartinez.harness-openspec`.
 
@@ -27,7 +29,7 @@ Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con l
 
 ## Qué está planificado
 
-Un modelo de refuerzo para las tareas que se resisten, uso por proyecto y lectura de Jira y Azure DevOps. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
+Aviso de especificaciones desactualizadas y lectura de Jira y Azure DevOps. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
 
 ## Limitaciones actuales
 
@@ -135,7 +137,7 @@ cargo run --locked -p harness-core --example run -- \
   --check "tests=node --test"
 ```
 
-Con `--bug`, la petición describe un bug y sigue el flujo de reproducción. Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer` y `--implementer` (`cli:modelo`, con `claude`, `codex`, `copilot` u `opencode`) añadir documentos con `--docs CARPETA` y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
+Con `--bug`, la petición describe un bug y sigue el flujo de reproducción. Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer`, `--implementer` y `--escalation` (`cli:modelo`, con `claude`, `codex`, `copilot` u `opencode`) añadir documentos con `--docs CARPETA`, limitar los tokens con `--token-limit N` y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
 
 Durante la ejecución se ven los eventos con su hora y tipo. Cuando el motor espera aprobación muestra la propuesta o el resultado y admite estas órdenes por la entrada estándar:
 

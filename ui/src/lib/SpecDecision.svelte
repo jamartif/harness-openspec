@@ -8,6 +8,15 @@
   import type { ApprovalView } from './api';
   import DecisionBar from './DecisionBar.svelte';
   import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
+  import FindingPicker from './FindingPicker.svelte';
+  import {
+    clearMarked,
+    commentWithFindings,
+    findingKey,
+    loadMarked,
+    saveMarked,
+  } from './findings';
+  import { latestFindings } from './Reviews.svelte';
 
   type Props = {
     view: ApprovalView;
@@ -35,6 +44,9 @@
   const initialRunId = untrack(() => view.run.id);
   let currentRunId = $state(initialRunId);
   let comment = $state(getRunDraft(initialRunId, COMMENT_FIELD));
+  let marked = $state(
+    untrack(() => loadMarked(initialRunId, 'spec', view.run.specReviews ?? [])),
+  );
   let formOpen = $state(false);
   let sending = $state(false);
   let destroyed = false;
@@ -49,6 +61,7 @@
       if (id !== currentRunId) {
         currentRunId = id;
         comment = getRunDraft(id, COMMENT_FIELD);
+        marked = loadMarked(id, 'spec', view.run.specReviews ?? []);
         formOpen = false;
         sending = false;
       }
@@ -56,6 +69,11 @@
   });
 
   const disabled = $derived(busy || sending);
+  const findings = $derived(latestFindings(view.run.specReviews ?? []));
+  const selected = $derived(
+    findings.filter((finding) => marked.includes(findingKey(finding))),
+  );
+  const canSend = $derived(comment.trim() !== '' || selected.length > 0);
   const hasDraft = $derived(comment.trim() !== '');
   const requestLabel = $derived(
     hasDraft ? 'Seguir con tu comentario' : 'Pedir cambios',
@@ -64,6 +82,11 @@
   function updateComment(value: string) {
     comment = value;
     setRunDraft(view.run.id, COMMENT_FIELD, value);
+  }
+
+  function updateMarked(keys: string[]) {
+    marked = keys;
+    saveMarked(view.run.id, 'spec', view.run.specReviews ?? [], keys);
   }
 
   async function openForm() {
@@ -94,14 +117,14 @@
 
   async function sendComment() {
     if (disabled) return;
-    const trimmed = comment.trim();
-    if (trimmed === '') return;
+    if (!canSend) return;
+    const message = commentWithFindings(comment, selected);
     const sentRunId = view.run.id;
     const sentText = comment;
     sending = true;
     let ok = false;
     try {
-      const result = await onRequestChanges(trimmed);
+      const result = await onRequestChanges(message);
       ok = result !== false;
     } catch {
       ok = false;
@@ -110,8 +133,10 @@
     }
     if (ok) {
       clearRunDraft(sentRunId, COMMENT_FIELD);
+      clearMarked(sentRunId, 'spec');
       if (!destroyed && view.run.id === sentRunId) {
         if (comment === sentText) comment = '';
+        marked = [];
         formOpen = false;
       }
     }
@@ -126,14 +151,17 @@
 </script>
 
 {#snippet formContent()}
-  <div class="decision-form field">
-    <label for={`${uid}-comment`}>Comentario para pedir cambios</label>
-    <textarea
-      id={`${uid}-comment`}
-      bind:value={comment}
-      oninput={(event) => updateComment(event.currentTarget.value)}
-      onkeydown={handleKeydown}
-    ></textarea>
+  <div class="decision-form">
+    <FindingPicker {findings} {marked} {disabled} onChange={updateMarked} />
+    <div class="field">
+      <label for={`${uid}-comment`}>Comentario para pedir cambios</label>
+      <textarea
+        id={`${uid}-comment`}
+        bind:value={comment}
+        oninput={(event) => updateComment(event.currentTarget.value)}
+        onkeydown={handleKeydown}
+      ></textarea>
+    </div>
   </div>
 {/snippet}
 
@@ -150,7 +178,7 @@
       type="button"
       class="turn"
       onclick={() => void sendComment()}
-      disabled={disabled || comment.trim() === ''}
+      disabled={disabled || !canSend}
     >
       Enviar
     </button>

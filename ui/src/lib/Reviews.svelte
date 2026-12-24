@@ -1,7 +1,13 @@
 <script module lang="ts">
   import type { Finding, Review, ReviewKind } from './api';
 
-  const KIND_ORDER: ReviewKind[] = ['comprehension', 'design', 'diff'];
+  const KIND_ORDER: ReviewKind[] = [
+    'comprehension',
+    'simplicity',
+    'design',
+    'readiness',
+    'diff',
+  ];
 
   export function latestReviews(reviews: Review[]): Review[] {
     const groups = new Map<ReviewKind, Review[]>();
@@ -42,7 +48,9 @@
 
   const KIND_LABELS: Record<ReviewKind, string> = {
     comprehension: 'Comprensión',
+    simplicity: 'Simplicidad',
     design: 'Diseño',
+    readiness: 'Preparación',
     diff: 'Diff',
   };
 </script>

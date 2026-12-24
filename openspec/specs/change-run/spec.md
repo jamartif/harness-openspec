@@ -77,7 +77,12 @@ The system SHALL implementar las tareas de una en una, ejecutar las comprobacion
 #### Scenario: La tarea rompe un test
 - **WHEN** una comprobación que pasaba falla tras implementar
 - **THEN** el agente recibe la salida del fallo y lo intenta una segunda vez
-- **AND** si falla de nuevo, la ejecución se detiene y pide ayuda sin crear el commit
+- **AND** si falla de nuevo y no hay modelo de refuerzo, la ejecución se detiene y pide ayuda sin crear el commit
+
+#### Scenario: Refuerzo tras dos fallos
+- **WHEN** una tarea falla dos veces y el proyecto tiene modelo de refuerzo
+- **THEN** ese modelo la intenta una vez más con la salida del fallo
+- **AND** si también falla, la ejecución se detiene y pide ayuda sin crear el commit
 
 #### Scenario: El agente no cambia nada
 - **WHEN** un agente termina una tarea sin modificar archivos
@@ -132,12 +137,13 @@ The system SHALL guardar el estado antes de pasar de fase y permitir continuar t
 - **THEN** se terminan sus procesos y la ejecución queda lista para reanudar o descartar
 
 ### Requirement: Modelos elegidos
-The system SHALL usar para cada función la CLI y el modelo configurados. SHALL NOT sustituirlos por otros si fallan.
+The system SHALL usar para cada función la CLI y el modelo configurados. SHALL NOT sustituirlos por otros si fallan, salvo el modelo de refuerzo que el usuario haya configurado y solo tras dos fallos de verificación de una tarea.
 
 #### Scenario: Modelo no disponible
 - **WHEN** la CLI informa de que el modelo no está disponible
 - **THEN** la ejecución se detiene y pide ayuda con ese motivo
 - **AND** permite continuar con otro modelo elegido por el usuario
+- **AND** no recurre al modelo de refuerzo
 
 ### Requirement: Registro de uso
 The system SHALL guardar, para cada llamada a un agente, la función, la CLI, el modelo, la duración y los tokens o el coste que informe la CLI.
@@ -186,7 +192,7 @@ The system SHALL añadir primero un test que reproduzca el bug y SHALL NOT empez
 - **THEN** cuenta como intento fallido con su salida
 
 #### Scenario: No se consigue reproducir
-- **WHEN** fallan los dos intentos de reproducirlo
+- **WHEN** fallan todos los intentos de reproducirlo, incluido el de refuerzo si lo hay
 - **THEN** la ejecución pide ayuda y el usuario puede corregir la propuesta
 
 #### Scenario: Bug sin test posible
@@ -210,7 +216,7 @@ The system SHALL rechazar un arreglo que cambie los archivos de test de la repro
 - **THEN** se permite y el resultado avisa de que la salida guardada ya no demuestra el arreglo
 
 ### Requirement: Corregir la propuesta tras un fallo
-The system SHALL permitir, cuando la implementación se detiene pidiendo ayuda, volver a redactar la propuesta con el fallo y un comentario opcional del usuario. SHALL conservar las tareas ya guardadas y pedir de nuevo la aprobación.
+The system SHALL permitir, cuando la implementación se detiene por un fallo, volver a redactar la propuesta con el fallo y un comentario opcional del usuario. SHALL conservar las tareas ya guardadas y pedir de nuevo la aprobación.
 
 #### Scenario: Diagnóstico equivocado
 - **WHEN** no se consigue reproducir el bug y el usuario pide corregir la propuesta con un comentario
@@ -219,6 +225,10 @@ The system SHALL permitir, cuando la implementación se detiene pidiendo ayuda, 
 
 #### Scenario: Ayuda en otra fase
 - **WHEN** la ejecución pide ayuda antes de tener una propuesta aprobada
+- **THEN** no se ofrece corregir la propuesta
+
+#### Scenario: Parada por el límite
+- **WHEN** la ejecución se detuvo por su límite de tokens
 - **THEN** no se ofrece corregir la propuesta
 
 ### Requirement: Resumen para decidir
@@ -268,3 +278,21 @@ The system SHALL mostrar antes de aprobar las contradicciones que el redactor en
 #### Scenario: Documento y código no coinciden
 - **WHEN** un documento fija un valor distinto del que usa el código
 - **THEN** el resumen muestra la diferencia y en qué se ha basado la propuesta
+
+### Requirement: Límite de tokens por ejecución
+The system SHALL detener una ejecución con límite antes de empezar una fase o una tarea si los tokens informados desde el inicio, o desde la última vez que el usuario decidió seguir, alcanzan ese límite. SHALL NOT interrumpir una tarea a medias.
+
+#### Scenario: Límite alcanzado
+- **WHEN** una tarea termina y la ejecución ha alcanzado su límite
+- **THEN** la ejecución se detiene antes de la siguiente, conserva lo hecho y pide ayuda
+
+#### Scenario: Tokens sin informar
+- **WHEN** alguna llamada no informó de sus tokens
+- **THEN** el motivo de la parada dice cuántas no se han contado
+
+### Requirement: Registro de intentos
+The system SHALL guardar, para cada intento verificado de una tarea, el modelo que lo hizo, si fue el de refuerzo y si pasó la verificación.
+
+#### Scenario: Tarea resuelta por el refuerzo
+- **WHEN** el modelo de refuerzo resuelve una tarea
+- **THEN** quedan registrados los dos intentos fallidos y el que la resolvió, con sus modelos

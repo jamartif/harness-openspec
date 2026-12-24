@@ -1,3 +1,5 @@
+import type { Depth } from './api';
+
 const STORAGE_KEY = 'harness-openspec:drafts';
 
 type DraftStore = {
@@ -185,4 +187,18 @@ export function setRequestKindDraft(
 
 export function clearRequestKindDraft(projectId: string): void {
   clearProjectDraft(projectId, 'requestKind');
+}
+
+export function getRequestDepthDraft(projectId: string): Depth {
+  return getProjectDraft(projectId, 'requestDepth') === 'full'
+    ? 'full'
+    : 'quick';
+}
+
+export function setRequestDepthDraft(projectId: string, depth: Depth): void {
+  setProjectDraft(projectId, 'requestDepth', depth);
+}
+
+export function clearRequestDepthDraft(projectId: string): void {
+  clearProjectDraft(projectId, 'requestDepth');
 }

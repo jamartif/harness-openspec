@@ -7,4 +7,4 @@ Dependencias: 1.1 y 1.2 pueden ir a la vez; 2.1, al final.
 
 ## 2. Cierre
 
-- [ ] 2.1 (Orquestador) En la ventana: una tarea que necesita refuerzo, una ejecución que llega al límite y la pantalla de uso; actualizar `README.md` y `docs/PLAN.md`
+- [x] 2.1 (Orquestador) En la ventana: una tarea que necesita refuerzo, una ejecución que llega al límite y la pantalla de uso; actualizar `README.md` y `docs/PLAN.md`
