@@ -1,0 +1,257 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  addProject,
+  approvalView,
+  decideRun,
+  discardRun,
+  getRun,
+  listProjects,
+  listRuns,
+  pauseRun,
+  pickFolder,
+  projectBranches,
+  removeProject,
+  resumeRun,
+  retryRun,
+  runEvents,
+  startRun,
+  toAppError,
+  updateProject,
+  type Decision,
+} from './api';
+import { defaultModels, makeProject } from '../test/fixtures';
+
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: invokeMock,
+}));
+
+beforeEach(() => {
+  invokeMock.mockReset();
+});
+
+describe('comandos de la API', () => {
+  it('lista proyectos sin argumentos', async () => {
+    const projects = [makeProject()];
+    invokeMock.mockResolvedValueOnce(projects);
+
+    await expect(listProjects()).resolves.toEqual(projects);
+    expect(invokeMock).toHaveBeenCalledWith('list_projects');
+  });
+
+  it('abre el selector de carpeta y admite cancelación', async () => {
+    invokeMock.mockResolvedValueOnce(null);
+
+    await expect(pickFolder()).resolves.toBeNull();
+    expect(invokeMock).toHaveBeenCalledWith('pick_folder');
+  });
+
+  it('añade un proyecto con la ruta', async () => {
+    const project = makeProject();
+    invokeMock.mockResolvedValueOnce({ project, existing: false });
+
+    await expect(addProject('/tmp/proyecto')).resolves.toEqual({
+      project,
+      existing: false,
+    });
+    expect(invokeMock).toHaveBeenCalledWith('add_project', {
+      path: '/tmp/proyecto',
+    });
+  });
+
+  it('pide las ramas con el identificador', async () => {
+    invokeMock.mockResolvedValueOnce({ branches: ['main'], current: 'main' });
+
+    await expect(projectBranches('p1')).resolves.toEqual({
+      branches: ['main'],
+      current: 'main',
+    });
+    expect(invokeMock).toHaveBeenCalledWith('project_branches', { id: 'p1' });
+  });
+
+  it('actualiza el proyecto completo', async () => {
+    const project = makeProject();
+    invokeMock.mockResolvedValueOnce(project);
+
+    await expect(updateProject(project)).resolves.toEqual(project);
+    expect(invokeMock).toHaveBeenCalledWith('update_project', { project });
+  });
+
+  it('quita un proyecto por identificador', async () => {
+    invokeMock.mockResolvedValueOnce(undefined);
+
+    await expect(removeProject('p1')).resolves.toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledWith('remove_project', { id: 'p1' });
+  });
+
+  it('lista ejecuciones con projectId en camelCase', async () => {
+    invokeMock.mockResolvedValueOnce({ items: [], warnings: [] });
+
+    await expect(listRuns('p1')).resolves.toEqual({ items: [], warnings: [] });
+    expect(invokeMock).toHaveBeenCalledWith('list_runs', { projectId: 'p1' });
+  });
+
+  it('obtiene una ejecución con su estado', async () => {
+    const details = {
+      run: { id: 'r1' },
+      working: true,
+      workingSince: '2026-12-24T10:00:00Z',
+      lastError: null,
+    };
+    invokeMock.mockResolvedValueOnce(details);
+
+    await expect(getRun('r1')).resolves.toEqual(details);
+    expect(invokeMock).toHaveBeenCalledWith('get_run', { id: 'r1' });
+  });
+
+  it('pide los sucesos desde una posición', async () => {
+    invokeMock.mockResolvedValueOnce({ events: [], total: 0 });
+
+    await expect(runEvents('r1', 7)).resolves.toEqual({ events: [], total: 0 });
+    expect(invokeMock).toHaveBeenCalledWith('run_events', {
+      id: 'r1',
+      after: 7,
+    });
+  });
+
+  it('pide la vista de aprobación', async () => {
+    const view = {
+      run: { id: 'r1' },
+      tree: 'abc',
+      documents: [],
+      patch: null,
+    };
+    invokeMock.mockResolvedValueOnce(view);
+
+    await expect(approvalView('r1')).resolves.toEqual(view);
+    expect(invokeMock).toHaveBeenCalledWith('approval_view', { id: 'r1' });
+  });
+
+  it('inicia una ejecución con proyecto y petición', async () => {
+    invokeMock.mockResolvedValueOnce('r1');
+
+    await expect(startRun('p1', 'Añade envío gratis')).resolves.toBe('r1');
+    expect(invokeMock).toHaveBeenCalledWith('start_run', {
+      projectId: 'p1',
+      request: 'Añade envío gratis',
+    });
+  });
+
+  it('reanuda, pausa y descarta con el identificador', async () => {
+    invokeMock.mockResolvedValue(undefined);
+
+    await resumeRun('r1');
+    await pauseRun('r1');
+    await discardRun('r1');
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'resume_run', { id: 'r1' });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'pause_run', { id: 'r1' });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'discard_run', { id: 'r1' });
+  });
+
+  it('envía la decisión de aprobación o cambios', async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const approve: Decision = { kind: 'approve', tree: 'abc' };
+    const requestChanges: Decision = {
+      kind: 'requestChanges',
+      tree: 'def',
+      comment: 'Cambia el alcance',
+      scope: 'spec',
+    };
+
+    await decideRun('r1', approve);
+    await decideRun('r2', requestChanges);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'decide_run', {
+      id: 'r1',
+      decision: approve,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'decide_run', {
+      id: 'r2',
+      decision: requestChanges,
+    });
+  });
+
+  it('reintenta con modelos o con null', async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const models = defaultModels();
+
+    await retryRun('r1', models);
+    await retryRun('r2', null);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'retry_run', {
+      id: 'r1',
+      models,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'retry_run', {
+      id: 'r2',
+      models: null,
+    });
+  });
+
+  it('convierte un rechazo estructurado del backend en AppError', async () => {
+    invokeMock.mockRejectedValueOnce({
+      code: 'invalid',
+      message: 'Revisa los campos.',
+      fields: { name: 'Falta el nombre.' },
+    });
+
+    await expect(updateProject(makeProject())).rejects.toEqual({
+      code: 'invalid',
+      message: 'Revisa los campos.',
+      fields: { name: 'Falta el nombre.' },
+    });
+  });
+
+  it('convierte cualquier otro rechazo en un AppError visible', async () => {
+    invokeMock.mockRejectedValueOnce(new Error('fallo inesperado'));
+
+    await expect(listProjects()).rejects.toEqual({
+      code: 'other',
+      message: 'fallo inesperado',
+    });
+  });
+});
+
+describe('toAppError', () => {
+  it('conserva código, mensaje y campos válidos', () => {
+    expect(
+      toAppError({
+        code: 'busy',
+        message: 'Hay una ejecución en marcha.',
+        fields: { name: 'Mal', otro: 3 },
+      }),
+    ).toEqual({
+      code: 'busy',
+      message: 'Hay una ejecución en marcha.',
+      fields: { name: 'Mal' },
+    });
+  });
+
+  it('normaliza códigos desconocidos y mensajes ausentes', () => {
+    expect(toAppError({ code: 'raro', message: '' })).toEqual({
+      code: 'other',
+      message: 'Ha ocurrido un error inesperado.',
+    });
+    expect(toAppError({})).toEqual({
+      code: 'other',
+      message: 'Ha ocurrido un error inesperado.',
+    });
+  });
+
+  it('acepta cadenas, Error y valores sin mensaje', () => {
+    expect(toAppError('texto del backend')).toEqual({
+      code: 'other',
+      message: 'texto del backend',
+    });
+    expect(toAppError(new Error('mensaje'))).toEqual({
+      code: 'other',
+      message: 'mensaje',
+    });
+    expect(toAppError(42)).toEqual({
+      code: 'other',
+      message: 'Ha ocurrido un error inesperado.',
+    });
+  });
+});

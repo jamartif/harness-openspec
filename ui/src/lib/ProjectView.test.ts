@@ -1,0 +1,415 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { getRequestDraft, setRequestDraft } from './drafts';
+import { makeProject, makeRunSummary } from '../test/fixtures';
+import type { Project, RunList } from './api';
+
+const {
+  listRunsMock,
+  startRunMock,
+  projectBranchesMock,
+  updateProjectMock,
+  removeProjectMock,
+} = vi.hoisted(() => ({
+  listRunsMock: vi.fn(),
+  startRunMock: vi.fn(),
+  projectBranchesMock: vi.fn(),
+  updateProjectMock: vi.fn(),
+  removeProjectMock: vi.fn(),
+}));
+
+vi.mock('./api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./api')>();
+  return {
+    ...actual,
+    listRuns: listRunsMock,
+    startRun: startRunMock,
+    projectBranches: projectBranchesMock,
+    updateProject: updateProjectMock,
+    removeProject: removeProjectMock,
+  };
+});
+
+import ProjectView from './ProjectView.svelte';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  listRunsMock.mockReset();
+  startRunMock.mockReset();
+  projectBranchesMock.mockReset();
+  updateProjectMock.mockReset();
+  removeProjectMock.mockReset();
+  listRunsMock.mockResolvedValue({ items: [], warnings: [] });
+  projectBranchesMock.mockResolvedValue({
+    branches: ['main', 'dev'],
+    current: 'main',
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function renderView(options: {
+  project?: Project;
+  openSettingsInitially?: boolean;
+  onOpenRun?: (id: string) => void;
+} = {}) {
+  const project = options.project ?? makeProject();
+  const onOpenRun = options.onOpenRun ?? vi.fn();
+  const onProjectUpdated = vi.fn();
+  const onProjectRemoved = vi.fn();
+  const props = {
+    project,
+    openSettingsInitially: options.openSettingsInitially ?? false,
+    onOpenRun,
+    onProjectUpdated,
+    onProjectRemoved,
+  };
+  const view = render(ProjectView, props);
+  return { ...view, project, onOpenRun, props };
+}
+
+describe('ProjectView', () => {
+  it('muestra las ejecuciones con su estado y los avisos de lectura', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    const runPaused = makeRunSummary({
+      id: 'r1',
+      request: 'Cambio en pausa',
+      phase: { name: 'preparing' },
+      working: false,
+    });
+    const runAwaiting = makeRunSummary({
+      id: 'r2',
+      title: 'Cambio listo',
+      request: 'Petición larga',
+      phase: { name: 'awaitingSpec' },
+      working: false,
+    });
+    listRunsMock.mockResolvedValueOnce({
+      items: [runPaused, runAwaiting],
+      warnings: ['se omite la ejecución rota'],
+    });
+    const { onOpenRun } = renderView({ project });
+
+    expect(await screen.findByText('se omite la ejecución rota')).toBeInTheDocument();
+    expect(screen.getByText('Cambio en pausa')).toBeInTheDocument();
+    expect(screen.getByText('Cambio listo')).toBeInTheDocument();
+    expect(screen.getByText('En pausa')).toBeInTheDocument();
+    expect(screen.getByText('Espera tu aprobación')).toBeInTheDocument();
+    expect(listRunsMock).toHaveBeenCalledWith(project.id);
+
+    await user.click(screen.getByRole('button', { name: /Cambio listo/ }));
+    expect(onOpenRun).toHaveBeenCalledWith('r2');
+  });
+
+  it('muestra el error si no se pueden leer las ejecuciones', async () => {
+    listRunsMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudieron leer las ejecuciones.',
+    });
+    renderView();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudieron leer las ejecuciones.',
+    );
+    expect(screen.getByText('Todavía no hay ejecuciones en este proyecto.')).toBeInTheDocument();
+  });
+
+  it('no envía una petición vacía o con espacios', async () => {
+    const user = userEvent.setup();
+    renderView();
+
+    const button = screen.getByRole('button', { name: 'Empezar' });
+    const textarea = screen.getByLabelText('¿Qué quieres cambiar?');
+    expect(button).toBeDisabled();
+
+    await user.type(textarea, '   ');
+    expect(button).toBeDisabled();
+    await fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true });
+    expect(startRunMock).not.toHaveBeenCalled();
+  });
+
+  it('envía la petición con Cmd+Intro, borra el borrador y abre la ejecución', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    startRunMock.mockResolvedValueOnce('r1');
+    const { onOpenRun } = renderView({ project });
+
+    const textarea = screen.getByLabelText('¿Qué quieres cambiar?');
+    await user.type(textarea, 'Añade envío gratis');
+    expect(getRequestDraft(project.id)).toBe('Añade envío gratis');
+
+    await fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true });
+
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        project.id,
+        'Añade envío gratis',
+      ),
+    );
+    expect(onOpenRun).toHaveBeenCalledWith('r1');
+    expect(getRequestDraft(project.id)).toBe('');
+    expect(textarea).toHaveValue('');
+  });
+
+  it('si falla el envío, muestra el motivo y conserva el texto y el borrador', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    startRunMock.mockRejectedValueOnce({
+      code: 'busy',
+      message: 'Ya hay una ejecución en marcha en este proyecto.',
+    });
+    const { onOpenRun } = renderView({ project });
+
+    const textarea = screen.getByLabelText('¿Qué quieres cambiar?');
+    await user.type(textarea, 'Cambio importante');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Ya hay una ejecución en marcha en este proyecto.',
+    );
+    expect(textarea).toHaveValue('Cambio importante');
+    expect(getRequestDraft(project.id)).toBe('Cambio importante');
+    expect(onOpenRun).not.toHaveBeenCalled();
+  });
+
+  it('evita el doble envío mientras la petición está en curso', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<string>();
+    startRunMock.mockReturnValueOnce(pending.promise);
+    const { onOpenRun } = renderView();
+
+    const textarea = screen.getByLabelText('¿Qué quieres cambiar?');
+    await user.type(textarea, 'Cambio');
+    const button = screen.getByRole('button', { name: 'Empezar' });
+    await user.click(button);
+
+    expect(startRunMock).toHaveBeenCalledTimes(1);
+    expect(button).toBeDisabled();
+    await fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true });
+    await fireEvent.click(button);
+    expect(startRunMock).toHaveBeenCalledTimes(1);
+
+    pending.resolve('r1');
+    await waitFor(() => expect(onOpenRun).toHaveBeenCalledWith('r1'));
+  });
+
+  it('no toca el borrador de otro proyecto si se cambia durante el envío', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<string>();
+    startRunMock.mockReturnValueOnce(pending.promise);
+    const first = makeProject({ id: 'p1' });
+    const second = makeProject({ id: 'p2' });
+    setRequestDraft('p2', 'Texto del segundo');
+    const { onOpenRun, rerender } = renderView({ project: first });
+
+    await user.type(screen.getByLabelText('¿Qué quieres cambiar?'), 'Cambio');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    await rerender({ project: second });
+    pending.resolve('r1');
+    await flushMicrotasks();
+
+    expect(getRequestDraft('p1')).toBe('');
+    expect(getRequestDraft('p2')).toBe('Texto del segundo');
+    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toHaveValue(
+      'Texto del segundo',
+    );
+    expect(onOpenRun).not.toHaveBeenCalled();
+  });
+
+  it('recupera el borrador al volver a montar la vista', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    const first = renderView({ project });
+
+    const textarea = screen.getByLabelText('¿Qué quieres cambiar?');
+    await user.type(textarea, 'Texto a medias');
+    first.unmount();
+
+    renderView({ project });
+    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toHaveValue(
+      'Texto a medias',
+    );
+  });
+
+  it('abre la configuración sola tras el alta y la pliega cuando se pide', async () => {
+    const user = userEvent.setup();
+    const closed = renderView();
+    await waitFor(() => expect(listRunsMock).toHaveBeenCalled());
+    expect(
+      screen.queryByRole('button', { name: 'Guardar cambios' }),
+    ).not.toBeInTheDocument();
+    closed.unmount();
+
+    renderView({ openSettingsInitially: true });
+    expect(
+      screen.getByRole('button', { name: 'Guardar cambios' }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    expect(
+      screen.queryByRole('button', { name: 'Guardar cambios' }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Configuración' }));
+    expect(
+      screen.getByRole('button', { name: 'Guardar cambios' }),
+    ).toBeInTheDocument();
+  });
+
+  it('refresca cada 3 s solo si alguna trabaja y sin solapar consultas', async () => {
+    vi.useFakeTimers();
+    listRunsMock.mockReset();
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          phase: { name: 'preparing' },
+          working: true,
+        }),
+      ],
+      warnings: [],
+    });
+    renderView();
+
+    await flushMicrotasks();
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Trabajando')).toBeInTheDocument();
+
+    const pending = deferred<RunList>();
+    listRunsMock.mockReturnValueOnce(pending.promise);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+
+    pending.resolve({
+      items: [
+        makeRunSummary({
+          phase: { name: 'preparing' },
+          working: false,
+        }),
+      ],
+      warnings: [],
+    });
+    await flushMicrotasks();
+
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('no programa temporizadores si ninguna ejecución trabaja', async () => {
+    vi.useFakeTimers();
+    listRunsMock.mockReset();
+    listRunsMock.mockResolvedValueOnce({
+      items: [makeRunSummary({ working: false })],
+      warnings: [],
+    });
+    renderView();
+
+    await flushMicrotasks();
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('no deja temporizadores vivos al desmontar', async () => {
+    vi.useFakeTimers();
+    listRunsMock.mockReset();
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          phase: { name: 'preparing' },
+          working: true,
+        }),
+      ],
+      warnings: [],
+    });
+    const view = renderView();
+
+    await flushMicrotasks();
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(listRunsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('descarta la respuesta de otro proyecto al cambiar de proyecto', async () => {
+    const oldProject = makeProject({ id: 'p1', name: 'Uno' });
+    const newProject = makeProject({ id: 'p2', name: 'Dos' });
+    const oldPending = deferred<RunList>();
+    listRunsMock.mockImplementation((projectId: string) => {
+      if (projectId === 'p1') return oldPending.promise;
+      return Promise.resolve({
+        items: [
+          makeRunSummary({ id: 'r2', request: 'Ejecución del proyecto dos' }),
+        ],
+        warnings: [],
+      });
+    });
+    const view = renderView({ project: oldProject });
+
+    await waitFor(() =>
+      expect(listRunsMock).toHaveBeenCalledWith('p1'),
+    );
+
+    await view.rerender({ ...view.props, project: newProject });
+
+    await waitFor(() =>
+      expect(listRunsMock).toHaveBeenCalledWith('p2'),
+    );
+    expect(
+      await screen.findByText('Ejecución del proyecto dos'),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      oldPending.resolve({
+        items: [
+          makeRunSummary({
+            id: 'r1',
+            request: 'Ejecución vieja del proyecto uno',
+            working: true,
+          }),
+        ],
+        warnings: ['aviso del proyecto uno'],
+      });
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.queryByText('Ejecución vieja del proyecto uno'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('aviso del proyecto uno'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText('Ejecución del proyecto dos'),
+    ).toBeInTheDocument();
+  });
+});

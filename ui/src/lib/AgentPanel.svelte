@@ -91,33 +91,6 @@
 </section>
 
 <style>
-  :global(:root) {
-    color-scheme: light dark;
-    --bg: #f4f4f2;
-    --surface: #ffffff;
-    --text: #1b1b1b;
-    --muted: #555555;
-    --border: #767676;
-    --accent: #0b57d0;
-    --accent-text: #ffffff;
-    --problem: #8a3b00;
-    --error: #a3231b;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :global(:root) {
-      --bg: #121212;
-      --surface: #1e1e1e;
-      --text: #f0f0f0;
-      --muted: #bdbdbd;
-      --border: #8c8c8c;
-      --accent: #8ab4f8;
-      --accent-text: #0b2a52;
-      --problem: #ffb59a;
-      --error: #ffb4ab;
-    }
-  }
-
   .agent-panel {
     display: flex;
     flex-direction: column;

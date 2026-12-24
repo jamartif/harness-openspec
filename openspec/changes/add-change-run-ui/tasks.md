@@ -15,7 +15,7 @@
 
 ## 2. Ventana
 
-- [ ] 2.1 En `ui`: `api.ts`, `app.css`, barra lateral, vista y configuración de proyecto; verificar con la llamada a Tauri sustituida los escenarios de `projects` y que se conserva lo escrito, también tras recargar
+- [x] 2.1 En `ui`: `api.ts`, `app.css`, barra lateral, vista y configuración de proyecto; verificar con la llamada a Tauri sustituida los escenarios de `projects` y que se conserva lo escrito, también tras recargar
 - [ ] 2.2 En `ui`: vista de ejecución, aprobaciones, ayuda, entrega y diff; verificar igual los escenarios de `run-window`, cada fila de la tabla de situaciones, `stale`, HTML en los textos y respuestas que llegan tarde
 
 ## 3. Comprobación
