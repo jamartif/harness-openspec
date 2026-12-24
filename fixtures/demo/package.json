@@ -1,0 +1,10 @@
+{
+  "name": "demo-carrito",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Total de un carrito de la compra, sin dependencias.",
+  "scripts": {
+    "test": "node --test"
+  }
+}

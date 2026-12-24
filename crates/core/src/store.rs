@@ -1,0 +1,591 @@
+//! Almacén en disco de las ejecuciones.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+use crate::model::{is_valid_id, now_rfc3339, CoreError, Event, EventKind, Run};
+
+/// Almacén con una carpeta raíz de datos; las ejecuciones viven en `<root>/runs/<id>/`.
+#[derive(Debug, Clone)]
+pub struct Store {
+    root: PathBuf,
+}
+
+/// Bloqueo exclusivo de una ejecución; se libera al soltarlo.
+pub struct RunLock {
+    file: File,
+}
+
+impl Drop for RunLock {
+    /// Un proceso recién lanzado puede heredar el descriptor por un instante:
+    /// cerrarlo no bastaría para liberar el bloqueo.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+impl Store {
+    pub fn new(root: impl AsRef<Path>) -> Self {
+        Self {
+            root: root.as_ref().to_path_buf(),
+        }
+    }
+
+    /// Carpeta que contiene todas las ejecuciones.
+    fn runs_dir(&self) -> PathBuf {
+        self.root.join("runs")
+    }
+
+    /// Carpeta de una ejecución.
+    pub fn run_dir(&self, id: &str) -> Result<PathBuf, CoreError> {
+        validate_id(id)?;
+        Ok(self.runs_dir().join(id))
+    }
+
+    /// Copia privada de una ejecución.
+    pub fn workspace_dir(&self, id: &str) -> Result<PathBuf, CoreError> {
+        Ok(self.run_dir(id)?.join("workspace"))
+    }
+
+    /// Carpeta de las revisiones de una ejecución.
+    pub fn reviews_dir(&self, id: &str) -> Result<PathBuf, CoreError> {
+        Ok(self.run_dir(id)?.join("reviews"))
+    }
+
+    /// Carpeta de los procesos en marcha de una ejecución.
+    pub fn procs_dir(&self, id: &str) -> Result<PathBuf, CoreError> {
+        Ok(self.run_dir(id)?.join("procs"))
+    }
+
+    /// Archivo de bloqueo de una ejecución.
+    pub fn lock_path(&self, id: &str) -> Result<PathBuf, CoreError> {
+        Ok(self.run_dir(id)?.join("lock"))
+    }
+
+    /// Crea la estructura de una ejecución nueva y guarda `run.json`.
+    pub fn create(&self, run: &Run) -> Result<(), CoreError> {
+        validate_id(&run.id)?;
+        let run_dir = self.run_dir(&run.id)?;
+        create_dir_0700(&self.runs_dir())?;
+        create_dir_0700(&run_dir)?;
+        create_dir_0700(&run_dir.join("workspace"))?;
+        create_dir_0700(&run_dir.join("reviews"))?;
+        create_dir_0700(&run_dir.join("procs"))?;
+        self.save(run)
+    }
+
+    /// Guarda el estado de forma atómica: temporal en la misma carpeta, `sync_all` y `rename`.
+    pub fn save(&self, run: &Run) -> Result<(), CoreError> {
+        validate_id(&run.id)?;
+        let mut data = serde_json::to_vec_pretty(run)?;
+        data.push(b'\n');
+
+        let run_dir = self.run_dir(&run.id)?;
+        ensure_dir_0700(&run_dir)?;
+        let target = run_dir.join("run.json");
+
+        let (mut file, temp) = create_temp_file(&run_dir, "run.json")?;
+        let write_result = file.write_all(&data).and_then(|_| file.sync_all());
+        if let Err(err) = write_result {
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            return Err(err.into());
+        }
+        drop(file);
+        if let Err(err) = fs::rename(&temp, &target) {
+            let _ = fs::remove_file(&temp);
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    /// Lee `run.json` de una ejecución.
+    pub fn load(&self, id: &str) -> Result<Run, CoreError> {
+        let path = self.run_dir(id)?.join("run.json");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(CoreError::NotFound(id.to_owned()));
+            }
+            Err(err) => return Err(err.into()),
+        };
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// Lista las ejecuciones legibles, de la más reciente a la más antigua.
+    ///
+    /// Devuelve también un aviso por cada ejecución ilegible, que se omite.
+    pub fn list(&self) -> Result<(Vec<Run>, Vec<String>), CoreError> {
+        let entries = match fs::read_dir(self.runs_dir()) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            Err(err) => return Err(err.into()),
+        };
+
+        let mut runs = Vec::new();
+        let mut warnings = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(err) => {
+                    warnings.push(format!(
+                        "se omite la entrada {}: {err}",
+                        entry.file_name().to_string_lossy()
+                    ));
+                    continue;
+                }
+            };
+            if !metadata.is_dir() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                warnings.push("se omite una ejecución con nombre no UTF-8".to_owned());
+                continue;
+            };
+            match self.load(name) {
+                Ok(run) => runs.push(run),
+                Err(err) => warnings.push(format!("se omite la ejecución {name}: {err}")),
+            }
+        }
+        runs.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        Ok((runs, warnings))
+    }
+
+    /// Añade un evento completo a `events.jsonl`.
+    pub fn append_event(&self, id: &str, kind: EventKind, message: &str) -> Result<(), CoreError> {
+        let path = self.run_dir(id)?.join("events.jsonl");
+        let event = Event {
+            at: now_rfc3339()?,
+            kind,
+            message: message.to_owned(),
+        };
+        let mut line = serde_json::to_vec(&event)?;
+        line.push(b'\n');
+
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(&line)?;
+        Ok(())
+    }
+
+    /// Lee los eventos completos de una ejecución; ignora una última línea incompleta.
+    pub fn events(&self, id: &str) -> Result<Vec<Event>, CoreError> {
+        let path = self.run_dir(id)?.join("events.jsonl");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+        let mut events = Vec::new();
+        for raw in bytes.split_inclusive(|&byte| byte == b'\n') {
+            if !raw.ends_with(b"\n") {
+                // Última línea incompleta (escritura interrumpida): se ignora.
+                break;
+            }
+            let line = &raw[..raw.len() - 1];
+            if line.is_empty() {
+                continue;
+            }
+            // Un corte a mitad de escritura puede estropear una línea; las demás siguen sirviendo.
+            if let Ok(event) = serde_json::from_slice::<Event>(line) {
+                events.push(event);
+            }
+        }
+        Ok(events)
+    }
+
+    /// Toma un bloqueo exclusivo y no bloqueante de la ejecución.
+    pub fn lock(&self, id: &str) -> Result<RunLock, CoreError> {
+        let run_dir = self.run_dir(id)?;
+        if !run_dir.is_dir() {
+            return Err(CoreError::NotFound(id.to_owned()));
+        }
+        let path = run_dir.join("lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        match file.try_lock() {
+            Ok(()) => Ok(RunLock { file }),
+            Err(TryLockError::WouldBlock) => Err(CoreError::Busy),
+            Err(TryLockError::Error(err)) => Err(err.into()),
+        }
+    }
+}
+
+fn validate_id(id: &str) -> Result<(), CoreError> {
+    if is_valid_id(id) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("identificador de ejecución no válido: {id}"),
+        )
+        .into())
+    }
+}
+
+fn create_dir_0700(path: &Path) -> Result<(), CoreError> {
+    let existed = path.exists();
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(path)?;
+    if !existed {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn ensure_dir_0700(path: &Path) -> Result<(), CoreError> {
+    if !path.exists() {
+        create_dir_0700(path)?;
+    }
+    Ok(())
+}
+
+fn create_temp_file(dir: &Path, name: &str) -> Result<(File, PathBuf), CoreError> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..100 {
+        let number = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), number));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => {
+                file.set_permissions(fs::Permissions::from_mode(0o600))?;
+                return Ok((file, path));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no se pudo crear un archivo temporal único",
+    )
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Models, Phase, ProjectConfig};
+    use std::collections::BTreeSet;
+
+    fn sample_run(id: &str, created_at: &str) -> Run {
+        Run {
+            id: id.to_owned(),
+            created_at: created_at.to_owned(),
+            request: "Petición".to_owned(),
+            project: ProjectConfig {
+                repo: PathBuf::from("/tmp/proyecto"),
+                base_branch: "main".to_owned(),
+                setup: Vec::new(),
+                checks: Vec::new(),
+                check_timeout_secs: 1800,
+            },
+            models: Models::default(),
+            phase: Phase::Preparing,
+            base_commit: None,
+            head: None,
+            archived: false,
+            baseline: Vec::new(),
+            change: None,
+            spec_reviews: Vec::new(),
+            diff_reviews: Vec::new(),
+            spec_feedback: None,
+            redrafted: false,
+            diff_fixed: false,
+            result: None,
+            calls: Vec::new(),
+            help: None,
+        }
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn create_guarda_y_load_recupera() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let run = sample_run("20261224-101112-a1b2", "2026-12-24T10:11:12Z");
+        store.create(&run).unwrap();
+
+        assert_eq!(
+            store.run_dir(&run.id).unwrap(),
+            dir.path().join("runs").join(&run.id)
+        );
+        assert_eq!(
+            store.workspace_dir(&run.id).unwrap(),
+            store.run_dir(&run.id).unwrap().join("workspace")
+        );
+        assert_eq!(
+            store.reviews_dir(&run.id).unwrap(),
+            store.run_dir(&run.id).unwrap().join("reviews")
+        );
+        assert_eq!(
+            store.procs_dir(&run.id).unwrap(),
+            store.run_dir(&run.id).unwrap().join("procs")
+        );
+        assert_eq!(
+            store.lock_path(&run.id).unwrap(),
+            store.run_dir(&run.id).unwrap().join("lock")
+        );
+        assert!(store.workspace_dir(&run.id).unwrap().is_dir());
+        assert!(store.reviews_dir(&run.id).unwrap().is_dir());
+        assert!(store.procs_dir(&run.id).unwrap().is_dir());
+
+        assert_eq!(store.load(&run.id).unwrap(), run);
+        assert!(matches!(
+            store.load("20261224-101112-ffff").unwrap_err(),
+            CoreError::NotFound(_)
+        ));
+    }
+
+    #[test]
+    fn ids_invalidos_no_escapan_de_la_carpeta() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let absolute = dir.path().join("absoluta");
+        let absolute_id = absolute.to_str().unwrap();
+        let mut bad_ids = vec!["../x", "/tmp/x", "20261224-101112-ABCD", "x"];
+        bad_ids.push(absolute_id);
+        for bad in bad_ids {
+            let run = sample_run(bad, "2026-12-24T10:11:12Z");
+            assert!(store.create(&run).is_err(), "{bad}");
+            assert!(store.save(&run).is_err(), "{bad}");
+            assert!(store.load(bad).is_err(), "{bad}");
+            assert!(store.run_dir(bad).is_err(), "{bad}");
+            assert!(store.workspace_dir(bad).is_err(), "{bad}");
+            assert!(store.reviews_dir(bad).is_err(), "{bad}");
+            assert!(store.procs_dir(bad).is_err(), "{bad}");
+            assert!(store.lock_path(bad).is_err(), "{bad}");
+            assert!(
+                store.append_event(bad, EventKind::Info, "x").is_err(),
+                "{bad}"
+            );
+            assert!(store.events(bad).is_err(), "{bad}");
+            assert!(store.lock(bad).is_err(), "{bad}");
+        }
+        assert!(!dir.path().join("runs").exists());
+        assert!(!absolute.exists());
+        assert!(!Path::new("/tmp/x").join("run.json").exists());
+    }
+
+    #[test]
+    fn guardado_atomico_sin_temporales_y_conserva_el_anterior_si_falla() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let id = "20261224-101112-a1b2";
+        let mut run = sample_run(id, "2026-12-24T10:11:12Z");
+        store.create(&run).unwrap();
+
+        let run_dir = store.run_dir(id).unwrap();
+        let entries_after_create: BTreeSet<String> = fs::read_dir(&run_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            entries_after_create,
+            ["procs", "reviews", "run.json", "workspace"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
+
+        run.request = "Segunda versión".to_owned();
+        store.save(&run).unwrap();
+        let entries_after_save: BTreeSet<String> = fs::read_dir(&run_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries_after_save, entries_after_create);
+        assert_eq!(store.load(id).unwrap().request, "Segunda versión");
+
+        fs::set_permissions(&run_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let before = fs::read(run_dir.join("run.json")).unwrap();
+        let mut changed = run.clone();
+        changed.request = "No debe guardarse".to_owned();
+        assert!(store.save(&changed).is_err());
+        fs::set_permissions(&run_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read(run_dir.join("run.json")).unwrap(), before);
+        assert_eq!(store.load(id).unwrap().request, "Segunda versión");
+        let entries_after_failure: BTreeSet<String> = fs::read_dir(&run_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries_after_failure, entries_after_create);
+    }
+
+    #[test]
+    fn permisos_de_carpetas_y_archivos() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let id = "20261224-101112-a1b2";
+        let run = sample_run(id, "2026-12-24T10:11:12Z");
+        store.create(&run).unwrap();
+
+        assert_eq!(mode(&store.run_dir(id).unwrap()), 0o700);
+        assert_eq!(mode(&store.workspace_dir(id).unwrap()), 0o700);
+        assert_eq!(mode(&store.reviews_dir(id).unwrap()), 0o700);
+        assert_eq!(mode(&store.procs_dir(id).unwrap()), 0o700);
+        assert_eq!(mode(&store.run_dir(id).unwrap().join("run.json")), 0o600);
+
+        store.append_event(id, EventKind::Info, "hola").unwrap();
+        assert_eq!(
+            mode(&store.run_dir(id).unwrap().join("events.jsonl")),
+            0o600
+        );
+        let _lock = store.lock(id).unwrap();
+        assert_eq!(mode(&store.lock_path(id).unwrap()), 0o600);
+    }
+
+    #[test]
+    fn list_ordena_por_fecha_y_avisa_de_ejecuciones_danadas() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let older = sample_run("20261224-090000-aaaa", "2026-12-24T09:00:00Z");
+        let newer = sample_run("20261224-110000-bbbb", "2026-12-24T11:00:00Z");
+        store.create(&older).unwrap();
+        store.create(&newer).unwrap();
+
+        let broken_id = "20261224-100000-cccc";
+        let broken_dir = store.run_dir(broken_id).unwrap();
+        create_dir_0700(&broken_dir).unwrap();
+        fs::write(broken_dir.join("run.json"), b"{no es json").unwrap();
+
+        let junk_dir = store.runs_dir().join("basura");
+        create_dir_0700(&junk_dir).unwrap();
+
+        let (runs, warnings) = store.list().unwrap();
+        let ids: Vec<&str> = runs.iter().map(|run| run.id.as_str()).collect();
+        assert_eq!(ids, [newer.id.as_str(), older.id.as_str()]);
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().any(|warning| warning.contains(broken_id)));
+        assert!(warnings.iter().any(|warning| warning.contains("basura")));
+    }
+
+    #[test]
+    fn events_escapa_saltos_de_linea_y_ignora_linea_final_incompleta() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let id = "20261224-101112-a1b2";
+        store
+            .create(&sample_run(id, "2026-12-24T10:11:12Z"))
+            .unwrap();
+
+        assert!(store.events(id).unwrap().is_empty());
+        store
+            .append_event(id, EventKind::Warning, "primera\nlínea")
+            .unwrap();
+        store.append_event(id, EventKind::Error, "segunda").unwrap();
+
+        let path = store.run_dir(id).unwrap().join("events.jsonl");
+        let content = fs::read_to_string(&path).unwrap();
+        assert_eq!(content.lines().count(), 2);
+        assert!(!content.contains("primera\nlínea"));
+        assert!(content.contains("primera\\nlínea"));
+
+        let events = store.events(id).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, EventKind::Warning);
+        assert_eq!(events[0].message, "primera\nlínea");
+        assert!(!events[0].at.is_empty());
+        assert_eq!(events[1].kind, EventKind::Error);
+        assert_eq!(events[1].message, "segunda");
+
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"{\"at\":\"2026-12-24T10:00:00Z\",\"kind\":\"inf")
+            .unwrap();
+        drop(file);
+        let events = store.events(id).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].message, "segunda");
+    }
+
+    #[test]
+    fn events_sobrevive_a_un_evento_cortado_en_medio() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path());
+        let id = "20261224-101530-ab12";
+        let dir = store.run_dir(id).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        store.append_event(id, EventKind::Info, "uno").unwrap();
+        let path = dir.join("events.jsonl");
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"{\"at\":\"cor").unwrap();
+        store.append_event(id, EventKind::Info, "pegado").unwrap();
+        store.append_event(id, EventKind::Info, "tres").unwrap();
+        let messages: Vec<_> = store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .map(|event| event.message)
+            .collect();
+        assert_eq!(messages, ["uno", "tres"]);
+    }
+
+    #[test]
+    fn lock_ocupado_devuelve_busy_y_se_libera_al_soltar() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let id = "20261224-101112-a1b2";
+        store
+            .create(&sample_run(id, "2026-12-24T10:11:12Z"))
+            .unwrap();
+
+        let lock_path = store.lock_path(id).unwrap();
+        let lock = store.lock(id).unwrap();
+        let other = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(other);
+        assert!(matches!(store.lock(id), Err(CoreError::Busy)));
+        // Como un proceso hijo que aún conserva el descriptor heredado.
+        let inherited = lock.file.try_clone().unwrap();
+        drop(lock);
+
+        let other = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        other.try_lock().unwrap();
+        drop(other);
+        drop(inherited);
+        let lock = store.lock(id).unwrap();
+        drop(lock);
+        assert!(store.lock(id).is_ok());
+
+        let missing = "20261224-101112-ffff";
+        assert!(matches!(store.lock(missing), Err(CoreError::NotFound(_))));
+    }
+}
