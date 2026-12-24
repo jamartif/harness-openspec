@@ -62,9 +62,9 @@ En el tamaño **ligero**, los pasos 3 a 5 se condensan en una sola especificaci�
 ### 3.2 Bug
 
 1. **Síntoma:** comportamiento esperado, observado, logs y pasos.
-2. **Reproducción:** un test que falla por el motivo correcto. Si no se puede automatizar, se documenta la evidencia y tú decides si seguir.
-3. **Causa raíz**, con referencias al código. Un pez intenta refutarla. **→ Apruebas diagnóstico y arreglo.**
-4. **Arreglo mínimo:** el test pasa y no se rompe el resto.
+2. **Causa raíz**, con referencias al código, y cómo reproducirlo. Los peces intentan refutarla. **→ Apruebas el diagnóstico.**
+3. **Reproducción:** un test que falla por el motivo correcto, comprobado por el harness y por un pez. Si no se puede automatizar, la propuesta lo dice y tú decides si seguir. Va después de aprobar para no ejecutar código de agentes antes de tu primera aprobación.
+4. **Arreglo mínimo:** el test pasa y no se rompe el resto. El arreglo no puede cambiar el test.
 5. **Revisión del diff y entrega**, como en 3.1.
 
 La relación con la especificación depende del caso:
