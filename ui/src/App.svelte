@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import icon from './assets/icon.png';
   import AgentPanel from './lib/AgentPanel.svelte';
   import ProjectSettings from './lib/ProjectSettings.svelte';
   import ProjectView from './lib/ProjectView.svelte';
@@ -463,6 +464,7 @@
         />
       {:else if projects.length === 0}
         <section class="screen welcome" aria-labelledby="welcome-title">
+          <img class="welcome-icon" src={icon} alt="" width="96" height="96" />
           <h1 id="welcome-title" tabindex="-1">
             Cambia tus proyectos sin usar la terminal
           </h1>
@@ -545,6 +547,7 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
+    position: relative;
     overflow-y: auto;
     padding: 22px 24px 24px;
   }
@@ -562,6 +565,13 @@
 
   .welcome {
     max-width: 62ch;
+  }
+
+  .welcome-icon {
+    display: block;
+    width: 96px;
+    height: 96px;
+    margin-bottom: 14px;
   }
 
   .welcome-lead {

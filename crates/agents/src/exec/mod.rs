@@ -1,5 +1,5 @@
 mod claude;
-mod opencode;
+pub(crate) mod opencode;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -35,7 +35,7 @@ impl ExecCli {
         }
     }
 
-    const fn program(self) -> &'static str {
+    pub(crate) const fn program(self) -> &'static str {
         match self {
             ExecCli::Claude => "claude",
             ExecCli::OpenCode => "opencode",
@@ -254,7 +254,7 @@ impl AgentRunner for CliAgentRunner {
     }
 }
 
-fn join_search_path(dirs: &SearchDirs) -> Result<OsString, AgentError> {
+pub(crate) fn join_search_path(dirs: &SearchDirs) -> Result<OsString, AgentError> {
     std::env::join_paths(dirs.as_slice().iter().map(|dir| dir.as_os_str()))
         .map_err(|_| AgentError::Failed("no se pudo construir el PATH de búsqueda".to_owned()))
 }

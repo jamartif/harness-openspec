@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: invokeMock,
 }));
 
-import { detectAgents } from './api';
+import { detectAgents, listModels } from './api';
 
 const reports: AgentReport[] = [
   {
@@ -62,5 +62,34 @@ describe('detectAgents', () => {
     invokeMock.mockRejectedValueOnce(new Error('fallo'));
 
     await expect(detectAgents()).rejects.toThrow('fallo');
+  });
+});
+
+describe('listModels', () => {
+  it('invoca list_models y devuelve las listas por CLI', async () => {
+    const lists = [
+      {
+        cli: 'claude' as const,
+        models: [{ id: 'claude-opus-5-6', name: 'Opus 5.6' }],
+        problem: null,
+      },
+      {
+        cli: 'opencode' as const,
+        models: [],
+        problem: 'timeout' as const,
+      },
+    ];
+    invokeMock.mockResolvedValueOnce(lists);
+
+    const result = await listModels();
+
+    expect(invokeMock).toHaveBeenCalledWith('list_models');
+    expect(result).toEqual(lists);
+  });
+
+  it('propaga el rechazo de invoke', async () => {
+    invokeMock.mockRejectedValueOnce(new Error('fallo'));
+
+    await expect(listModels()).rejects.toThrow('fallo');
   });
 });

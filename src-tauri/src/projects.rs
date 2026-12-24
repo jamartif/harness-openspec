@@ -332,10 +332,7 @@ impl ProjectStore {
             |choice: &mut ModelChoice, role: &str, fields: &mut BTreeMap<String, String>| {
                 choice.model = choice.model.trim().to_owned();
                 if choice.model.is_empty() {
-                    fields.insert(
-                        format!("models.{role}"),
-                        "El modelo es obligatorio.".to_owned(),
-                    );
+                    fields.insert(format!("models.{role}"), "Elige un modelo.".to_owned());
                 }
             };
         normalize_choice(&mut models.drafter, "drafter", &mut fields);
@@ -691,6 +688,12 @@ mod tests {
         let actual: BTreeSet<&str> = fields.keys().map(String::as_str).collect();
         assert_eq!(actual, expected, "{fields:?}");
         assert!(fields.values().all(|message| !message.trim().is_empty()));
+        for role in ["drafter", "reviewer", "implementer"] {
+            assert_eq!(
+                fields.get(&format!("models.{role}")).map(String::as_str),
+                Some("Elige un modelo.")
+            );
+        }
         assert_eq!(store.get(&project.id).unwrap(), project);
 
         let mut valid = project.clone();

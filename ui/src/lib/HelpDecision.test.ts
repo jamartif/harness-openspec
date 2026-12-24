@@ -1,10 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/svelte';
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import HelpDecision from './HelpDecision.svelte';
 import { getRunDraft, setRunDraft } from './drafts';
-import { defaultModels, makeRun } from '../test/fixtures';
+import { resetModels } from './models.svelte';
+import { defaultModelLists, defaultModels, makeRun } from '../test/fixtures';
 import type { Models, Run } from './api';
+
+const { listModelsMock } = vi.hoisted(() => ({ listModelsMock: vi.fn() }));
+
+vi.mock('./api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./api')>();
+  return {
+    ...actual,
+    listModels: listModelsMock,
+  };
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -39,6 +56,9 @@ function helpRun(overrides: Parameters<typeof makeRun>[0] = {}): Run {
 
 beforeEach(() => {
   localStorage.clear();
+  listModelsMock.mockReset();
+  resetModels();
+  listModelsMock.mockResolvedValue(defaultModelLists());
 });
 
 describe('HelpDecision', () => {
@@ -80,6 +100,9 @@ describe('HelpDecision', () => {
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     const first = screen.getByLabelText('CLI para redactar');
     await waitFor(() => expect(first).toHaveFocus());
+    expect(screen.getByText('CLI para redactar')).not.toHaveClass(
+      'visually-hidden',
+    );
     expect(screen.getByLabelText('Modelo para implementar')).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: 'Corregir la propuesta' }),
@@ -93,8 +116,13 @@ describe('HelpDecision', () => {
       'claude',
     );
     const model = screen.getByLabelText('Modelo para implementar');
-    await user.clear(model);
-    await user.type(model, 'modelo-nuevo');
+    expect(model).toHaveValue('');
+    await waitFor(() =>
+      expect(
+        within(model).getByRole('option', { name: 'Sonnet 5.6' }),
+      ).toBeInTheDocument(),
+    );
+    await user.selectOptions(model, 'claude-sonnet-5-6');
     expect(
       screen.getByText('Se usarán los modelos que has cambiado.'),
     ).toBeInTheDocument();
@@ -111,14 +139,19 @@ describe('HelpDecision', () => {
     expect(onRetry).toHaveBeenCalledWith({
       drafter: { cli: 'claude', model: 'claude-opus-5-6' },
       reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
-      implementer: { cli: 'claude', model: 'modelo-nuevo' },
+      implementer: { cli: 'claude', model: 'claude-sonnet-5-6' },
     });
 
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     expect(screen.getByLabelText('CLI para implementar')).toHaveValue('claude');
     expect(screen.getByLabelText('Modelo para implementar')).toHaveValue(
-      'modelo-nuevo',
+      'claude-sonnet-5-6',
     );
+    await user.selectOptions(
+      screen.getByLabelText('CLI para implementar'),
+      'opencode',
+    );
+    expect(screen.getByLabelText('Modelo para implementar')).toHaveValue('');
   });
 
   it('despliega el formulario y muestra los errores de campo junto a su campo', async () => {
@@ -295,14 +328,18 @@ describe('HelpDecision', () => {
     });
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     const model = screen.getByLabelText('Modelo para implementar');
-    await user.clear(model);
-    await user.type(model, 'modelo-d');
+    await waitFor(() =>
+      expect(
+        within(model).getByRole('option', { name: 'glm-5' }),
+      ).toBeInTheDocument(),
+    );
+    await user.selectOptions(model, 'opencode-go/glm-5');
     await user.click(screen.getByRole('button', { name: 'Cerrar' }));
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
     expect(onRetry).toHaveBeenCalledWith({
       drafter: { cli: 'claude', model: 'modelo-a' },
       reviewer: { cli: 'claude', model: 'modelo-b' },
-      implementer: { cli: 'opencode', model: 'modelo-d' },
+      implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
     });
 
     await rerender({

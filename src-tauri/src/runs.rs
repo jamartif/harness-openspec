@@ -259,21 +259,15 @@ fn validate_models(models: Models) -> Result<Models, AppError> {
     let mut fields = std::collections::BTreeMap::new();
     let mut models = models;
     if models.drafter.model.trim().is_empty() {
-        fields.insert(
-            "models.drafter".to_owned(),
-            "El modelo del redactor es obligatorio.".to_owned(),
-        );
+        fields.insert("models.drafter".to_owned(), "Elige un modelo.".to_owned());
     }
     if models.reviewer.model.trim().is_empty() {
-        fields.insert(
-            "models.reviewer".to_owned(),
-            "El modelo del revisor es obligatorio.".to_owned(),
-        );
+        fields.insert("models.reviewer".to_owned(), "Elige un modelo.".to_owned());
     }
     if models.implementer.model.trim().is_empty() {
         fields.insert(
             "models.implementer".to_owned(),
-            "El modelo del implementador es obligatorio.".to_owned(),
+            "Elige un modelo.".to_owned(),
         );
     }
     if !fields.is_empty() {
@@ -1418,6 +1412,7 @@ mod tests {
         let mut bad_models = Models::default();
         bad_models.drafter.model = "  ".to_owned();
         bad_models.reviewer.model = String::new();
+        bad_models.implementer.model = " ".to_owned();
         let err = commands::retry_run(&env.manager, &id, Some(bad_models))
             .await
             .unwrap_err();
@@ -1426,8 +1421,11 @@ mod tests {
         let keys: BTreeSet<&str> = fields.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
-            ["models.drafter", "models.reviewer"].into_iter().collect()
+            ["models.drafter", "models.implementer", "models.reviewer"]
+                .into_iter()
+                .collect()
         );
+        assert!(fields.values().all(|message| message == "Elige un modelo."));
         assert_eq!(env.store.load(&id).unwrap().phase, Phase::NeedsHelp);
 
         let started = Arc::new(Notify::new());

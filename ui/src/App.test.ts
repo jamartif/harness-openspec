@@ -8,7 +8,9 @@ import {
 } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { getRequestDraft, setRequestDraft } from './lib/drafts';
+import { resetModels } from './lib/models.svelte';
 import {
+  defaultModelLists,
   makeProject,
   makeRunSummary,
 } from './test/fixtures';
@@ -27,6 +29,7 @@ const {
   updateProjectMock,
   removeProjectMock,
   suggestCommandsMock,
+  listModelsMock,
 } = vi.hoisted(() => ({
   listProjectsMock: vi.fn(),
   pickFolderMock: vi.fn(),
@@ -40,6 +43,7 @@ const {
   updateProjectMock: vi.fn(),
   removeProjectMock: vi.fn(),
   suggestCommandsMock: vi.fn(),
+  listModelsMock: vi.fn(),
 }));
 
 vi.mock('./lib/api', async (importOriginal) => {
@@ -58,6 +62,7 @@ vi.mock('./lib/api', async (importOriginal) => {
     updateProject: updateProjectMock,
     removeProject: removeProjectMock,
     suggestCommands: suggestCommandsMock,
+    listModels: listModelsMock,
   };
 });
 
@@ -112,6 +117,8 @@ beforeEach(() => {
   updateProjectMock.mockReset();
   removeProjectMock.mockReset();
   suggestCommandsMock.mockReset();
+  listModelsMock.mockReset();
+  resetModels();
 
   listProjectsMock.mockResolvedValue([]);
   pickFolderMock.mockResolvedValue(null);
@@ -123,6 +130,7 @@ beforeEach(() => {
     current: 'main',
   });
   suggestCommandsMock.mockResolvedValue({ setup: [], checks: [] });
+  listModelsMock.mockResolvedValue(defaultModelLists());
 });
 
 afterEach(() => {
@@ -134,12 +142,20 @@ describe('App', () => {
   it('sin proyectos explica la app con tres pasos y ofrece añadir proyecto', async () => {
     render(App);
 
-    expect(
-      await screen.findByRole('heading', {
-        name: 'Cambia tus proyectos sin usar la terminal',
-      }),
-    ).toBeInTheDocument();
+    const heading = await screen.findByRole('heading', {
+      name: 'Cambia tus proyectos sin usar la terminal',
+    });
+    expect(heading).toBeInTheDocument();
     const main = screen.getByRole('main');
+    const icon = main.querySelector('img');
+    expect(icon).not.toBeNull();
+    expect(icon).toHaveAttribute('alt', '');
+    expect(icon).toHaveAttribute('width', '96');
+    expect(icon).toHaveAttribute('height', '96');
+    expect(icon?.getAttribute('src')).not.toBe('');
+    expect(
+      icon!.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
     expect(main).toHaveTextContent(/tú decides antes de que llegue nada a tu repositorio/);
     expect(main).toHaveTextContent('Añades un proyecto git');
     expect(main).toHaveTextContent('Lees el plan');
