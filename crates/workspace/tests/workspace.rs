@@ -810,6 +810,38 @@ async fn sanitize_edits_deshace_rutas_protegidas_y_enlaces() {
 }
 
 #[tokio::test]
+async fn un_archivo_seguido_e_ignorado_no_parece_borrado() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, ".gitignore", ".env\ngenerado.txt\n");
+    write_file(&repo, ".env", "CLAVE=1\n");
+    write_file(&repo, "generado.txt", "uno\n");
+    commit_all(&repo, "inicial");
+    git_ok(&repo, &["add", "-f", ".env", "generado.txt"]);
+    commit_all(&repo, "seguidos e ignorados");
+
+    let (ws, info) = create_workspace(tmp.path(), &repo).await;
+    ws.shield().unwrap();
+    ws.unshield().unwrap();
+    assert!(work_files(&ws).await.is_empty());
+    assert!(ws.diff(&info.base_commit).await.unwrap().files.is_empty());
+
+    write_file(&ws.work(), "generado.txt", "dos\n");
+    let changed = work_files(&ws).await;
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed.get("generado.txt"), Some(&ChangeStatus::Modified));
+    ws.commit("cambio").await.unwrap();
+    let diff = ws.diff(&info.base_commit).await.unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert!(diff.patch.contains("+dos"));
+
+    fs::remove_file(ws.work().join("generado.txt")).unwrap();
+    let removed = work_files(&ws).await;
+    assert_eq!(removed.get("generado.txt"), Some(&ChangeStatus::Deleted));
+}
+
+#[tokio::test]
 async fn changed_files_commit_diff_y_read_tracked_con_rutas_especiales() {
     let tmp = tempdir().unwrap();
     let repo = tmp.path().join("repo");

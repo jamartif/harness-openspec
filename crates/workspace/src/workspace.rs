@@ -363,8 +363,7 @@ impl Workspace {
         let git = self.git();
         let index_path = temp_index_path(&git);
         let _guard = RemoveOnDrop(index_path.clone());
-        git.copy_with_index(&index_path, &[OsString::from("add"), OsString::from("-A")])
-            .await?;
+        snapshot_index(&git, &index_path).await?;
         let tracked = git
             .copy_with_index(
                 &index_path,
@@ -453,8 +452,7 @@ impl Workspace {
         let base_commit = git.resolve_commit(base).await?;
         let index_path = temp_index_path(&git);
         let _guard = RemoveOnDrop(index_path.clone());
-        git.copy_with_index(&index_path, &[OsString::from("add"), OsString::from("-A")])
-            .await?;
+        snapshot_index(&git, &index_path).await?;
         let patch = git
             .copy_with_index(
                 &index_path,
@@ -580,6 +578,19 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+/// Índice temporal con el estado actual de la copia. Parte de HEAD porque `add`
+/// omite lo ignorado: sin él, un archivo seguido e ignorado parecería borrado.
+async fn snapshot_index(git: &GitContext, index_path: &Path) -> Result<(), WorkspaceError> {
+    git.copy_with_index(
+        index_path,
+        &[OsString::from("read-tree"), OsString::from("HEAD")],
+    )
+    .await?;
+    git.copy_with_index(index_path, &[OsString::from("add"), OsString::from("-A")])
+        .await?;
+    Ok(())
 }
 
 fn temp_index_path(git: &GitContext) -> PathBuf {
