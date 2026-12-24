@@ -348,6 +348,6 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 - Ariadna es el primer proyecto real.
 - La app se hace con Tauri 2 + Rust + Svelte 5.
 - Hasta el MVP, las especificaciones y las PR las aprueba Claude tras la revisión EGM y la integración continua. El MVP es: elegir Ariadna, pedir una mejora o un bug, aprobar y recibir una rama verificada.
-- Las tareas de desarrollo las implementan modelos más ligeros: `opencode-go/deepseek-v4.1-flash` hasta la fase 3 y `claude-sonnet-5-6` desde la fase 4; Claude Opus orquesta, verifica y hace los commits.
+- Las tareas de desarrollo las implementan modelos más ligeros: `opencode-go/deepseek-v4.1-flash`, salvo la fase 4 y `add-drift-report`, que hizo `claude-sonnet-5-6`; Claude Opus orquesta, verifica y hace los commits.
 
 **Si algún día se distribuye:** cada persona usaría sus propias CLI y sesiones. Antes habría que revisar las condiciones de cada proveedor; [las de Anthropic](https://code.claude.com/docs/en/legal-and-compliance) restringen que una app de terceros use credenciales de suscripción de sus usuarios.
