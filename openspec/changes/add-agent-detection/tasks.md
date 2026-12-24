@@ -15,7 +15,7 @@
 
 ## 2. Interfaz
 
-- [ ] 2.1 Crear en `ui/` el proyecto Svelte 5 con TypeScript, Vite (puerto 5183) y Vitest, los scripts `dev`, `build`, `check` y `test`, `src/App.svelte` mínimo, y `src/lib/api.ts` con el tipo `AgentReport` y `detectAgents()`, con un test que sustituya `invoke`; verificar que `npm run check`, `npm test` y `npm run build` terminan bien
+- [x] 2.1 Crear en `ui/` el proyecto Svelte 5 con TypeScript, Vite (puerto 5183) y Vitest, los scripts `dev`, `build`, `check` y `test`, `src/App.svelte` mínimo, y `src/lib/api.ts` con el tipo `AgentReport` y `detectAgents()`, con un test que sustituya `invoke`; verificar que `npm run check`, `npm test` y `npm run build` terminan bien
 - [ ] 2.2 Crear `ui/src/lib/AgentPanel.svelte` y mostrarlo en `ui/src/App.svelte`; verificar en `ui/src/lib/AgentPanel.test.ts` cada texto de la tabla del diseño, el orden de las entradas, la carga inicial, el botón desactivado durante la comprobación, la repetición, y el error completo con y sin resultados anteriores
 
 ## 3. Aplicación
