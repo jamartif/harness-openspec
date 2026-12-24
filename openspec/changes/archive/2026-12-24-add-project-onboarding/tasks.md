@@ -8,4 +8,4 @@
 
 ## 3. Comprobación
 
-- [ ] 3.1 (Orquestador) Añadir un clon de Ariadna en la app real, comprobar la propuesta y que sus comandos pasan
+- [x] 3.1 (Orquestador) Añadir un clon de Ariadna en la app real, comprobar la propuesta y que sus comandos pasan

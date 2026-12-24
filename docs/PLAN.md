@@ -1,6 +1,6 @@
 # Plan: harness OpenSpec + EGM para macOS
 
-Estado: aprobado; fases 0 y 1 terminadas · 24-12-2026
+Estado: aprobado; fases 0, 1 y 2 terminadas · 24-12-2026
 
 ## 1. Qué construimos
 
@@ -217,9 +217,23 @@ Proyecto de prueba: [Ariadna](https://github.com/jamartif/Ariadna), una app Taur
 - Interfaz: 923 tests pasan y la comprobación de tipos no da errores.
 - Rust: pasan los tests de `process`, `ai`, `git`, `hosting` y `review`; 9 están marcados como ignorados. Sin ejecutar: `src-tauri` y las pruebas de extremo a extremo.
 - Tiene un `AGENTS.md` con reglas propias (por ejemplo, ejecutar solo los tests afectados durante la iteración). El implementador debe respetarlas.
-- No tiene bugs abiertos: habrá que elegir uno que conozcas o reproducir uno ya corregido desde su commit anterior.
+- No tenía bugs abiertos, así que se usó uno ya corregido (#59, «Preparar todo» falla con un repositorio git anidado) desde su commit anterior, `03c8c46`, en un clon sin acceso al arreglo.
 
 **Salida:** se corrige un bug real en Ariadna con un test que fallaba antes y pasa después.
+
+**Recorrido en la ventana con Ariadna** (24-12-2026, clon, copia de prueba de la app con datos aparte):
+
+- Al añadir el clon, la app propuso `cd ui && npm ci` y cinco comprobaciones (formato, clippy, tests de Rust, tipos y tests de la interfaz). Las seis órdenes pasan en un clon limpio de la versión actual.
+- El diagnóstico dio con la causa real: la barra final de `nested/` se rechaza al validar la ruta y anula la lista entera.
+- Entregado con dos tests de reproducción y cinco de casos límite en otro archivo; las dos tareas salieron a la primera con DeepSeek. Ocho llamadas; Claude informó de 2,51 USD.
+- Comprobado fuera de la app: con el commit del test y sin el arreglo, los 2 tests fallan con `PathEscapesRepository`; con el arreglo pasan los 7. La rama activa y los archivos del clon no cambiaron.
+- `ui: test` ya fallaba en ese commit antiguo. La app lo avisó antes de aprobar y no se lo atribuyó al cambio.
+- La cuota de Claude se agotó a mitad: la app mostró el motivo y «Reintentar» siguió donde estaba.
+- Corregido al verlo: la propuesta pedía ampliar el archivo del test protegido y la ejecución se atascaba; la configuración detectada quedaba fuera de la vista; lo que espera al usuario salía detrás de los sucesos; las salidas guardaban códigos de color; los desplegables seguían siendo más bajos que los campos.
+- «Corregir la propuesta» se probó desde la terminal con la ejecución atascada: la propuesta nueva se implementó a la primera y se entregó.
+- Sin comprobar: elegir la carpeta en el selector de macOS.
+
+**Pendiente de uso diario:** la app no avisa cuando necesita tu decisión y la ventana está tapada.
 
 ### Fase 3 — Documentos
 

@@ -10,4 +10,4 @@
 
 ## 3. Comprobación
 
-- [ ] 3.1 (Orquestador) Corregir en un clon de Ariadna, situado antes de su arreglo, el bug de «Preparar todo» con repositorios anidados; comprobar que el test entregado falla con el código viejo; anotar el resultado y ajustar 3.2 en `docs/PLAN.md`
+- [x] 3.1 (Orquestador) Corregir en un clon de Ariadna, situado antes de su arreglo, el bug de «Preparar todo» con repositorios anidados; comprobar que el test entregado falla con el código viejo; anotar el resultado y ajustar 3.2 en `docs/PLAN.md`
