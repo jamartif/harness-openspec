@@ -319,10 +319,16 @@ fn check_draft_sources(
             let mut seen = HashSet::new();
             for source in sources {
                 if !fragments.iter().any(|fragment| fragment.id == source.id) {
-                    errors.push(format!(
-                        "la fuente «{}» no corresponde a ningún fragmento entregado",
-                        source.id
-                    ));
+                    let ids: Vec<&str> = fragments.iter().map(|item| item.id.as_str()).collect();
+                    errors.push(if ids.is_empty() {
+                        "no se entregó ningún fragmento: sources debe ir vacío".to_owned()
+                    } else {
+                        format!(
+                            "la fuente «{}» no corresponde a ningún fragmento entregado; en id usa uno de estos: {}",
+                            source.id,
+                            ids.join(", ")
+                        )
+                    });
                 }
                 if !seen.insert(source.id.as_str()) {
                     errors.push(format!("la fuente «{}» está repetida", source.id));
@@ -2403,6 +2409,7 @@ mod tests {
         let errors = check_draft(&bad, &rules).join("\n");
         assert!(errors.contains("D9"), "{errors}");
         assert!(errors.contains("no corresponde"), "{errors}");
+        assert!(errors.contains("D1, D2"), "{errors}");
         assert!(errors.contains("repetida"), "{errors}");
         assert!(errors.contains("en blanco"), "{errors}");
 
