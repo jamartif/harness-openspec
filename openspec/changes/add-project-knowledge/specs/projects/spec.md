@@ -13,4 +13,4 @@ The system SHALL permitir añadir y quitar carpetas de documentos por proyecto, 
 
 #### Scenario: Envío al proveedor
 - **WHEN** el usuario ve la sección de documentos
-- **THEN** se le indica que los fragmentos relacionados se envían al proveedor del modelo que redacta
+- **THEN** se le indica que los títulos y fragmentos relacionados se envían al proveedor del modelo que redacta, y que los datos usados quedan en el repositorio y llegan a los modelos que revisan e implementan

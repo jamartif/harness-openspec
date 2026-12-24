@@ -13,7 +13,11 @@ The system SHALL leer los documentos Markdown, de texto, PDF y DOCX de las carpe
 
 #### Scenario: Ruta excluida
 - **WHEN** el usuario excluye `privado`
-- **THEN** ningún archivo de esa carpeta se lee ni se envía a un agente
+- **THEN** la búsqueda no lee sus archivos ni entrega fragmentos suyos, aunque otra carpeta del proyecto los contenga
+
+#### Scenario: Exclusión que no existe
+- **WHEN** una exclusión no coincide con ningún archivo ni carpeta
+- **THEN** se avisa al usuario
 
 ### Requirement: Señalar lo que no se lee
 The system SHALL indicar cada documento admitido que no ha podido leer y el motivo.
