@@ -7,6 +7,8 @@ use harness_agents::{detect_all, AgentId, AgentReport, Problem, SearchDirs, Sess
 use tempfile::tempdir;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// Para las pruebas que no miden el tiempo: con la máquina cargada, 2 s no bastan.
+const AMPLIO: Duration = Duration::from_secs(30);
 
 fn write_cli(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
@@ -87,7 +89,7 @@ async fn las_cuatro_cli_presentes_con_salidas_reales() {
     let copilot = copilot_normal(dir);
     let opencode = opencode_normal(dir);
 
-    let reports = detect_all(&dirs_for(dir), TIMEOUT).await;
+    let reports = detect_all(&dirs_for(dir), AMPLIO).await;
     assert_eq!(
         reports,
         vec![
@@ -126,7 +128,7 @@ async fn las_cuatro_cli_presentes_con_salidas_reales() {
 #[tokio::test]
 async fn ninguna_cli_instalada_devuelve_cuatro_no_instalados_en_orden() {
     let temp = tempdir().unwrap();
-    let reports = detect_all(&dirs_for(temp.path()), TIMEOUT).await;
+    let reports = detect_all(&dirs_for(temp.path()), AMPLIO).await;
     let expected: Vec<AgentReport> = AgentId::ALL
         .iter()
         .map(|&id| AgentReport::not_installed(id))
@@ -252,7 +254,7 @@ else
 fi"#,
     );
 
-    let reports = detect_all(&dirs_for(dir), TIMEOUT).await;
+    let reports = detect_all(&dirs_for(dir), AMPLIO).await;
     assert_eq!(
         reports[0],
         AgentReport::installed(
@@ -273,7 +275,7 @@ async fn ejecutable_que_no_se_puede_lanzar_queda_instalado_con_fallo() {
     fs::write(&path, "#!/no/existe/interprete-de-prueba\n").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let reports = detect_all(&dirs_for(dir), TIMEOUT).await;
+    let reports = detect_all(&dirs_for(dir), AMPLIO).await;
     assert_eq!(
         reports[0],
         AgentReport::installed(
@@ -304,7 +306,7 @@ else
 fi"#,
     );
 
-    let reports = detect_all(&dirs_for(dir), TIMEOUT).await;
+    let reports = detect_all(&dirs_for(dir), AMPLIO).await;
     let json = serde_json::to_string(&reports).unwrap();
     assert!(!json.contains("persona@example.com"));
     assert!(!json.contains("ACME"));
@@ -334,7 +336,7 @@ else
 fi"#,
     );
 
-    let reports = detect_all(&dirs_for(dir), TIMEOUT).await;
+    let reports = detect_all(&dirs_for(dir), AMPLIO).await;
     assert_eq!(
         reports[0],
         AgentReport::installed(
