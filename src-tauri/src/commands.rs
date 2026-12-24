@@ -1,10 +1,10 @@
 //! Comandos de Tauri: capa fina sobre `RunManager` y el selector de carpetas nativo.
 
-use harness_core::{ApprovalView, Models};
+use harness_core::{ApprovalView, Models, RunKind};
 use tauri::State;
 
 use crate::error::AppError;
-use crate::projects::{AddProjectResult, Project, ProjectBranches};
+use crate::projects::{AddProjectResult, CommandSuggestion, Project, ProjectBranches};
 use crate::runs::{DecisionInput, RunDetails, RunEvents, RunList, RunManager};
 
 // ---------------------------------------------------------------------------
@@ -21,6 +21,13 @@ pub async fn add_project(manager: &RunManager, path: &str) -> Result<AddProjectR
 
 pub async fn project_branches(manager: &RunManager, id: &str) -> Result<ProjectBranches, AppError> {
     manager.project_branches(id).await
+}
+
+pub async fn suggest_commands(
+    manager: &RunManager,
+    id: &str,
+) -> Result<CommandSuggestion, AppError> {
+    manager.suggest_commands(id).await
 }
 
 pub async fn update_project(manager: &RunManager, project: Project) -> Result<Project, AppError> {
@@ -55,8 +62,9 @@ pub async fn start_run(
     manager: &RunManager,
     project_id: &str,
     request: &str,
+    kind: RunKind,
 ) -> Result<String, AppError> {
-    manager.start_run(project_id, request).await
+    manager.start_run(project_id, request, kind).await
 }
 
 pub async fn resume_run(manager: &RunManager, id: &str) -> Result<(), AppError> {
@@ -81,6 +89,10 @@ pub async fn retry_run(
     models: Option<Models>,
 ) -> Result<(), AppError> {
     manager.retry_run(id, models).await
+}
+
+pub async fn revise_run(manager: &RunManager, id: &str, comment: &str) -> Result<(), AppError> {
+    manager.revise_run(id, comment).await
 }
 
 pub async fn discard_run(manager: &RunManager, id: &str) -> Result<(), AppError> {
@@ -129,6 +141,14 @@ pub async fn tauri_project_branches(
     id: String,
 ) -> Result<ProjectBranches, AppError> {
     project_branches(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "suggest_commands")]
+pub async fn tauri_suggest_commands(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<CommandSuggestion, AppError> {
+    suggest_commands(manager.inner(), &id).await
 }
 
 #[tauri::command(rename = "update_project")]
@@ -185,8 +205,9 @@ pub async fn tauri_start_run(
     manager: State<'_, RunManager>,
     project_id: String,
     request: String,
+    kind: RunKind,
 ) -> Result<String, AppError> {
-    start_run(manager.inner(), &project_id, &request).await
+    start_run(manager.inner(), &project_id, &request, kind).await
 }
 
 #[tauri::command(rename = "resume_run")]
@@ -217,6 +238,15 @@ pub async fn tauri_retry_run(
     retry_run(manager.inner(), &id, models).await
 }
 
+#[tauri::command(rename = "revise_run")]
+pub async fn tauri_revise_run(
+    manager: State<'_, RunManager>,
+    id: String,
+    comment: String,
+) -> Result<(), AppError> {
+    revise_run(manager.inner(), &id, &comment).await
+}
+
 #[tauri::command(rename = "discard_run")]
 pub async fn tauri_discard_run(manager: State<'_, RunManager>, id: String) -> Result<(), AppError> {
     discard_run(manager.inner(), &id).await
@@ -229,7 +259,7 @@ mod tests {
 
     use crate::commands;
     use harness_agents::AgentError;
-    use harness_core::{CoreError, Decision, Models, Phase, Scope};
+    use harness_core::{CoreError, Decision, Models, Phase, RunKind, Scope};
     use serde_json::{json, Value};
     use tokio::sync::Notify;
 
@@ -337,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn formas_json_exactas_de_todas_las_respuestas() {
-        let env = TestEnv::new();
+        let env = TestEnv::with_extra(&[("package.json", r#"{"scripts":{"test":"node --test"}}"#)]);
         let added = commands::add_project(&env.manager, env.repo.to_str().unwrap())
             .await
             .unwrap();
@@ -366,6 +396,20 @@ mod tests {
         assert_eq!(branches_json["branches"], json!(["main"]));
         assert_eq!(branches_json["current"], "main");
 
+        let suggestion = commands::suggest_commands(&env.manager, &project_id)
+            .await
+            .unwrap();
+        let suggestion_json = serde_json::to_value(&suggestion).unwrap();
+        assert_keys(&suggestion_json, &["checks", "setup"]);
+        assert_eq!(
+            suggestion_json,
+            json!({
+                "setup": [],
+                "checks": [{"name": "test", "command": "npm run test"}],
+            })
+        );
+        assert_keys(&suggestion_json["checks"][0], &["command", "name"]);
+
         let started = Arc::new(Notify::new());
         env.runner.push(
             "drafter",
@@ -373,7 +417,7 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project_id, "Petición")
+        let id = commands::start_run(&env.manager, &project_id, "Petición", RunKind::Change)
             .await
             .unwrap();
         started.notified().await;
@@ -401,16 +445,20 @@ mod tests {
                 "head",
                 "help",
                 "id",
+                "kind",
                 "models",
                 "phase",
                 "project",
                 "redrafted",
+                "reproduction",
                 "request",
                 "result",
                 "specFeedback",
                 "specReviews",
             ],
         );
+        assert_eq!(details_json["run"]["kind"], "change");
+        assert_eq!(details_json["run"]["reproduction"], Value::Null);
 
         let list = commands::list_runs(&env.manager, &project_id)
             .await
@@ -419,8 +467,17 @@ mod tests {
         assert_keys(&list_json, &["items", "warnings"]);
         assert_keys(
             &list_json["items"][0],
-            &["createdAt", "id", "phase", "request", "title", "working"],
+            &[
+                "createdAt",
+                "id",
+                "kind",
+                "phase",
+                "request",
+                "title",
+                "working",
+            ],
         );
+        assert_eq!(list_json["items"][0]["kind"], "change");
         assert_eq!(list_json["items"][0]["title"], Value::Null);
         assert_eq!(list_json["items"][0]["working"], true);
         assert_eq!(list_json["warnings"], json!([]));
@@ -456,7 +513,7 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id2 = commands::start_run(&env.manager, &project_id, "Otra")
+        let id2 = commands::start_run(&env.manager, &project_id, "Otra", RunKind::Change)
             .await
             .unwrap();
         env.manager.wait_idle_for_test(&id2).await;
@@ -470,11 +527,18 @@ mod tests {
             "files": [crate::test_support::changed_file("src/app.js")],
             "modifiedTests": [],
             "extendedTests": ["tests/app.test.js"],
-            "checks": []
+            "checks": [],
+            "reproductionChanged": true
         });
         assert_keys(
             &result_summary,
-            &["checks", "extendedTests", "files", "modifiedTests"],
+            &[
+                "checks",
+                "extendedTests",
+                "files",
+                "modifiedTests",
+                "reproductionChanged",
+            ],
         );
         assert_keys(
             &result_summary["files"][0],
@@ -482,6 +546,228 @@ mod tests {
         );
         let summary: harness_core::ResultSummary = serde_json::from_value(result_summary).unwrap();
         assert_eq!(summary.extended_tests, vec!["tests/app.test.js"]);
+        assert!(summary.reproduction_changed);
+        let summary_json = serde_json::to_value(&summary).unwrap();
+        assert_keys(
+            &summary_json,
+            &[
+                "checks",
+                "extendedTests",
+                "files",
+                "modifiedTests",
+                "reproductionChanged",
+            ],
+        );
+        assert_eq!(summary_json["reproductionChanged"], json!(true));
+
+        let full_bug_run = json!({
+            "id": "20261224-101112-b001",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "El botón no guarda",
+            "kind": "bug",
+            "project": {
+                "repo": "/tmp/proyecto",
+                "baseBranch": "main",
+                "setup": [],
+                "checks": [{"name": "tests", "command": "cargo test"}],
+                "checkTimeoutSecs": 30
+            },
+            "models": {
+                "drafter": {"cli": "claude", "model": "d"},
+                "reviewer": {"cli": "claude", "model": "r"},
+                "implementer": {"cli": "opencode", "model": "i"}
+            },
+            "phase": {"name": "awaitingResult"},
+            "baseCommit": "aaa",
+            "head": "bbb",
+            "archived": false,
+            "baseline": [{
+                "name": "tests",
+                "passed": true,
+                "failedBefore": false,
+                "timedOut": false,
+                "outputTail": "ok",
+                "durationMs": 12
+            }],
+            "change": {
+                "id": "arreglo-boton",
+                "title": "Arreglo botón",
+                "skipSpecs": false,
+                "openQuestions": [],
+                "diagnosis": {
+                    "expected": "Se espera guardar",
+                    "observed": "No guarda",
+                    "cause": "src/app.js:10"
+                },
+                "noReproductionReason": null,
+                "tasks": [{
+                    "title": "Arreglo",
+                    "instructions": "Arregla.",
+                    "files": ["src/app.js"],
+                    "commit": "bbb",
+                    "lastFailure": null,
+                    "reproduces": ["tests"],
+                    "mayEditReproduction": false
+                }]
+            },
+            "specReviews": [],
+            "diffReviews": [],
+            "specFeedback": null,
+            "redrafted": false,
+            "diffFixed": false,
+            "reproduction": {
+                "checks": [{
+                    "name": "tests",
+                    "passed": false,
+                    "failedBefore": false,
+                    "timedOut": false,
+                    "outputTail": "falla",
+                    "durationMs": 12
+                }],
+                "commit": "ccc",
+                "testFiles": ["tests/boton.test.js"],
+                "files": ["src/app.js", "tests/boton.test.js"]
+            },
+            "result": {
+                "files": [{
+                    "path": "tests/boton.test.js",
+                    "status": "added",
+                    "oldPath": null,
+                    "onlyAdditions": false,
+                    "binary": false
+                }],
+                "modifiedTests": [],
+                "extendedTests": [],
+                "checks": [{
+                    "name": "tests",
+                    "passed": true,
+                    "failedBefore": false,
+                    "timedOut": false,
+                    "outputTail": "ok",
+                    "durationMs": 12
+                }],
+                "reproductionChanged": true
+            },
+            "calls": [],
+            "help": null
+        });
+        let parsed_bug: harness_core::Run = serde_json::from_value(full_bug_run).unwrap();
+        assert_eq!(parsed_bug.kind, RunKind::Bug);
+        let reproduction = parsed_bug.reproduction.as_ref().unwrap();
+        assert_eq!(reproduction.commit, "ccc");
+        assert_eq!(reproduction.test_files, vec!["tests/boton.test.js"]);
+        assert_eq!(
+            reproduction.files,
+            vec!["src/app.js", "tests/boton.test.js"]
+        );
+        assert_eq!(reproduction.checks[0].name, "tests");
+        assert!(parsed_bug.result.as_ref().unwrap().reproduction_changed);
+        let bug_json = serde_json::to_value(&parsed_bug).unwrap();
+        assert_keys(
+            &bug_json,
+            &[
+                "archived",
+                "baseCommit",
+                "baseline",
+                "calls",
+                "change",
+                "createdAt",
+                "diffFixed",
+                "diffReviews",
+                "head",
+                "help",
+                "id",
+                "kind",
+                "models",
+                "phase",
+                "project",
+                "redrafted",
+                "reproduction",
+                "request",
+                "result",
+                "specFeedback",
+                "specReviews",
+            ],
+        );
+        assert_eq!(bug_json["kind"], "bug");
+        assert_keys(
+            &bug_json["change"],
+            &[
+                "diagnosis",
+                "id",
+                "noReproductionReason",
+                "openQuestions",
+                "skipSpecs",
+                "tasks",
+                "title",
+            ],
+        );
+        assert_keys(
+            &bug_json["change"]["diagnosis"],
+            &["cause", "expected", "observed"],
+        );
+        assert_eq!(
+            bug_json["change"]["diagnosis"],
+            json!({
+                "expected": "Se espera guardar",
+                "observed": "No guarda",
+                "cause": "src/app.js:10"
+            })
+        );
+        assert!(bug_json["change"]
+            .as_object()
+            .unwrap()
+            .contains_key("noReproductionReason"));
+        assert_keys(
+            &bug_json["change"]["tasks"][0],
+            &[
+                "commit",
+                "files",
+                "instructions",
+                "lastFailure",
+                "mayEditReproduction",
+                "reproduces",
+                "title",
+            ],
+        );
+        assert_eq!(
+            bug_json["change"]["tasks"][0]["reproduces"],
+            json!(["tests"])
+        );
+        assert_eq!(
+            bug_json["change"]["tasks"][0]["mayEditReproduction"],
+            json!(false)
+        );
+        assert_keys(
+            &bug_json["reproduction"],
+            &["checks", "commit", "files", "testFiles"],
+        );
+        assert_keys(
+            &bug_json["reproduction"]["checks"][0],
+            &[
+                "durationMs",
+                "failedBefore",
+                "name",
+                "outputTail",
+                "passed",
+                "timedOut",
+            ],
+        );
+        assert_eq!(
+            bug_json["reproduction"]["checks"][0]["timedOut"],
+            json!(false)
+        );
+        assert_keys(
+            &bug_json["result"],
+            &[
+                "checks",
+                "extendedTests",
+                "files",
+                "modifiedTests",
+                "reproductionChanged",
+            ],
+        );
+        assert_eq!(bug_json["result"]["reproductionChanged"], json!(true));
 
         let pick_none: Option<String> = None;
         assert_eq!(serde_json::to_value(pick_none).unwrap(), Value::Null);
@@ -511,7 +797,7 @@ mod tests {
             "drafter",
             AgentError::ModelUnavailable("sin cupo".to_owned()),
         );
-        let id = commands::start_run(&env.manager, &added.project.id, "Petición")
+        let id = commands::start_run(&env.manager, &added.project.id, "Petición", RunKind::Change)
             .await
             .unwrap();
         env.manager.wait_idle_for_test(&id).await;

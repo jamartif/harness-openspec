@@ -26,6 +26,7 @@ fn main() {
             commands::tauri_pick_folder,
             commands::tauri_add_project,
             commands::tauri_project_branches,
+            commands::tauri_suggest_commands,
             commands::tauri_update_project,
             commands::tauri_remove_project,
             commands::tauri_list_runs,
@@ -37,6 +38,7 @@ fn main() {
             commands::tauri_pause_run,
             commands::tauri_decide_run,
             commands::tauri_retry_run,
+            commands::tauri_revise_run,
             commands::tauri_discard_run,
         ])
         .on_window_event(|window, event| {

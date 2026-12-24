@@ -4,7 +4,7 @@
 
 ## 2. Ventana
 
-- [ ] 2.1 `src-tauri`: `suggest_commands`; `ui`: alta y botón «Detectar comandos», con tests de cada escenario
+- [x] 2.1 `src-tauri`: `suggest_commands`; `ui`: alta y botón «Detectar comandos», con tests de cada escenario
 
 ## 3. Comprobación
 
