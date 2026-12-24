@@ -24,7 +24,7 @@ QUÉ ENTREGAR
   - checks son todas las comprobaciones que ejecutarán ese test: si dos lo incluyen, van las dos. Solo puede usar comprobaciones que pasaban al empezar, sin repetir.
   - files son las rutas que el test nuevo necesitará leer o crear.
 - noReproductionReason: motivo por el que ninguna comprobación disponible puede detectar el bug (por ejemplo, un defecto visual). Solo si de verdad no hay test posible; si lo hay, usa reproduction.
-- la primera tarea de tasks arregla el bug con el cambio mínimo y deja en verde la reproducción. No repitas la reproducción en tasks.
+- la primera tarea de tasks arregla el bug con el cambio mínimo y deja en verde la reproducción. No repitas la reproducción en tasks. El archivo del test que reproduce el bug queda protegido y el arreglo no puede tocarlo: si pides más tests, ponlos en otro archivo.
 - skipSpecs: true si una especificación vigente ya exige lo esperado; en ese caso, specs vacío. Si ninguna cubre el caso, añade el requisito correspondiente.
 - specs: un archivo por capacidad, de un solo nivel. Solo secciones «## ADDED Requirements», «## MODIFIED Requirements» o «## REMOVED Requirements»; si la capacidad es nueva, empieza por «## Purpose» y una frase que diga para qué sirve. Cada requisito empieza por «### Requirement: Nombre», contiene SHALL o MUST en su texto y al menos un «#### Scenario: Nombre» con líneas «- **WHEN** …» y «- **THEN** …». Al modificar un requisito, copia entero el vigente, con todos sus escenarios, y edítalo.
 - design: null si el arreglo es sencillo. Si no, las decisiones, las alternativas descartadas y los riesgos.

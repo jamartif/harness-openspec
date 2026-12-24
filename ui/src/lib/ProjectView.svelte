@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     listRuns,
     startRun,
@@ -43,6 +43,7 @@
   const initialProject = untrack(() => project);
   const initiallyOpen = untrack(() => openSettingsInitially);
   let settingsOpen = $state(initiallyOpen);
+  let settingsSection = $state<HTMLElement>();
   let configDirty = $state(hasDirtyConfigDraft(initialProject));
   let pendingDetect = $state(untrack(() => detectOnOpen));
   let requestText = $state(getRequestDraft(initialProject.id));
@@ -130,7 +131,7 @@
     requestText = getRequestDraft(projectId);
     requestKind = getRequestKindDraft(projectId);
     requestError = null;
-    void refreshRuns(generation, projectId);
+    void showProject(generation, projectId, openSettingsInitially);
   }
 
   onMount(() => {
@@ -186,6 +187,20 @@
     } finally {
       submitting = false;
     }
+  }
+
+  /** Al abrir ya desplegada (alta, enlace desde una ejecución), queda a la vista. */
+  async function showProject(
+    projectGeneration: number,
+    projectId: string,
+    revealSettings: boolean,
+  ) {
+    // Después de cargar la lista, que está encima y desplazaría la configuración.
+    await refreshRuns(projectGeneration, projectId);
+    if (!revealSettings) return;
+    await tick();
+    if (destroyed || projectGeneration !== generation) return;
+    settingsSection?.scrollIntoView?.({ block: 'start' });
   }
 
   function handleDetectConsumed() {
@@ -324,7 +339,11 @@
     {/if}
   </section>
 
-  <section class="settings-section" aria-label="Configuración">
+  <section
+    class="settings-section"
+    aria-label="Configuración"
+    bind:this={settingsSection}
+  >
     <button
       type="button"
       class="disclosure"
@@ -386,6 +405,10 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface);
+  }
+
+  .request-actions .notice {
+    margin: 0;
   }
 
   .request-actions {

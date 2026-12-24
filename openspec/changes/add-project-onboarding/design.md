@@ -47,7 +47,7 @@ Un manifiesto ilegible se ignora: lo demás se propone igual.
 
 - Comando `suggest_commands(id) -> { setup: string[], checks: {name, command}[] }`, con la rama de partida guardada. No guarda nada. Errores como los de `project_branches`.
 - La vista `project` de `App.svelte` gana `detectOnOpen: boolean`, verdadero solo tras añadir un proyecto con `existing === false`. Llega hasta `ProjectSettings`, que lo apaga con un callback al lanzar la petición: plegar la configuración o abrirla desde una ejecución no vuelve a detectar.
-- Tras añadir un proyecto nuevo se abre su configuración con lo detectado sin guardar y el aviso «Comandos detectados en el repositorio. Revísalos y guarda.»
+- Tras añadir un proyecto nuevo se abre su configuración con lo detectado sin guardar y el aviso «Comandos detectados en el repositorio. Revísalos y guarda.» La vista se desplaza hasta la configuración, también al llegar desde una ejecución.
 - Botón «Detectar comandos»: añade al final los comandos que no estén ya, comparando el texto sin espacios en los extremos. No quita ni cambia nada. Si un nombre ya existe con otro comando, primer número libre desde 2.
 - Si la propuesta viene vacía, siempre «No se han reconocido comandos. Añádelos para que los cambios se verifiquen.» Si trae comandos y todos estaban, «No hay comandos nuevos.»
 - Lo detectado cuenta como cambio sin guardar y se conserva como borrador local, igual que lo escrito a mano.

@@ -331,7 +331,9 @@ async fn test_reproduce_el_bug_y_arreglo_en_commits_distintos() {
     assert!(implementers[1]
         .prompt
         .contains("El bug se reprodujo con un test en «tests»"));
-    assert!(implementers[1].prompt.contains("No cambies ese test."));
+    assert!(implementers[1].prompt.contains(
+        "No cambies ese test. No toques estos archivos, ni para añadir otros tests: tests/bug.test.js."
+    ));
     assert!(implementers[1].prompt.contains("Ahora falla:"));
     assert!(implementers[1].prompt.contains("FALLO-BUG-ESPERADO"));
 }
@@ -610,7 +612,7 @@ async fn arreglo_que_edita_el_test_falla_se_restaura_y_reintenta() {
     assert_eq!(implementers.len(), 3);
     assert!(
         implementers[2].prompt.contains(
-            "El arreglo no puede cambiar el test que reproduce el bug: tests/bug.test.js. Ya se ha restaurado."
+            "El arreglo no puede cambiar el test que reproduce el bug: tests/bug.test.js. Ya se ha restaurado. Si hacen falta más tests, ponlos en otro archivo."
         ),
         "{}",
         implementers[2].prompt
@@ -656,7 +658,7 @@ async fn arreglo_que_borra_el_test_falla_y_se_restaura() {
     let help = done.help.unwrap();
     assert!(
         help.detail.contains(
-            "El arreglo no puede cambiar el test que reproduce el bug: tests/bug.test.js. Ya se ha restaurado."
+            "El arreglo no puede cambiar el test que reproduce el bug: tests/bug.test.js. Ya se ha restaurado. Si hacen falta más tests, ponlos en otro archivo."
         ),
         "{}",
         help.detail

@@ -47,7 +47,7 @@ Plantilla nueva `prompts/draft-bug.md`: la misma base que `draft.md`, con estas 
 - Busca la causa raíz siguiendo el código desde el síntoma; `cause` cita archivos y funciones y distingue lo comprobado de lo supuesto.
 - `reproduction.instructions` describe solo un test que falla con el código actual por el síntoma: archivo, preparación, llamada y aserción exacta. El test usa la interfaz actual: si no compila, no demuestra nada. No incluye el arreglo. Mejor en un archivo de test propio que dentro de un archivo de código, si el proyecto lo permite.
 - `reproduction.checks` son **todas** las comprobaciones que ejecutarán ese test: si dos lo incluyen, van las dos.
-- La primera tarea de `tasks` arregla el bug con el cambio mínimo y deja en verde la reproducción. No repite la reproducción en `tasks`.
+- La primera tarea de `tasks` arregla el bug con el cambio mínimo y deja en verde la reproducción. No repite la reproducción en `tasks`. Si pide más tests, van en otro archivo: el de la reproducción queda protegido.
 - `skipSpecs: true` si una especificación vigente ya exige lo esperado. Si ninguna cubre el caso, añade el requisito.
 - `noReproductionReason` solo si ninguna comprobación disponible puede detectarlo (por ejemplo, un defecto visual).
 - Marcas: `{{request}}`, `{{checks}}` (`format_checks` de las que pasaban), `{{stage}}` y `{{feedback}}`. `{{stage}}` es vacío en `Fresh`; en `Reproduced`, «El bug ya está reproducido por un test en esta copia: reproduction y noReproductionReason deben ser null.»; en `CodeDone`, «El arreglo ya está empezado en esta copia: reproduction debe ser null; explica en noReproductionReason por qué no hay reproducción.»
@@ -92,11 +92,11 @@ Una tarea que falla dos veces acaba en `NeedsHelp`, y hoy solo se puede reintent
 
 `regressions` ya exige que las comprobaciones de la reproducción vuelvan a pasar, porque pasaban al principio.
 
-Antes de ejecutar las comprobaciones, si la tarea no tiene `mayEditReproduction` y hay `run.reproduction`: si `staged_diff` incluye alguna ruta de `testFiles` (como ruta nueva o anterior), el motor la restaura con `restore_paths` y el intento falla con «El arreglo no puede cambiar el test que reproduce el bug: <rutas>. Ya se ha restaurado.» Se compara con `HEAD`, es decir, con lo que cambia esta tarea: así una corrección posterior a un ajuste pedido por el usuario no falla por lo que hizo el ajuste.
+Antes de ejecutar las comprobaciones, si la tarea no tiene `mayEditReproduction` y hay `run.reproduction`: si `staged_diff` incluye alguna ruta de `testFiles` (como ruta nueva o anterior), el motor la restaura con `restore_paths` y el intento falla con «El arreglo no puede cambiar el test que reproduce el bug: <rutas>. Ya se ha restaurado. Si hacen falta más tests, ponlos en otro archivo.» Se compara con `HEAD`, es decir, con lo que cambia esta tarea: así una corrección posterior a un ajuste pedido por el usuario no falla por lo que hizo el ajuste.
 
 `mayEditReproduction` es `true` en «Ajuste pedido» y en lo descrito en la decisión 3; en «Corregir la revisión», `false`.
 
-Marca nueva `{{reproduction}}` en `implement.md`, vacía si no hay `run.reproduction`. Si la hay: «El bug se reprodujo con un test en «<nombres>», en estos archivos: <files>.»; si alguna de esas comprobaciones está en rojo en `run.result.checks`, « Ahora falla:» y su salida; y si la tarea no puede editarlo, « No cambies ese test.»
+Marca nueva `{{reproduction}}` en `implement.md`, vacía si no hay `run.reproduction`. Si la hay: «El bug se reprodujo con un test en «<nombres>», en estos archivos: <files>.»; si alguna de esas comprobaciones está en rojo en `run.result.checks`, « Ahora falla:» y su salida; y si la tarea no puede editarlo, « No cambies ese test.» y, si hay `testFiles`, « No toques estos archivos, ni para añadir otros tests: <testFiles>. Si la tarea pide más tests, ponlos en otro archivo.»
 
 Revisor del diff: si hay reproducción, su carpeta incluye `reproduccion.diff` (`commit_diff`, sin secciones `.env`), y la plantilla añade: «Si hay reproduccion.diff: ¿sigue ese test comprobando lo mismo y ejecutándose (configuración de tests, scripts, exclusiones)? Si no, es bloqueante.»
 

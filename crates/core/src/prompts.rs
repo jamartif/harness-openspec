@@ -203,6 +203,12 @@ pub fn reproduction_note(run: &Run, task: &Task) -> String {
     }
     if !task.may_edit_reproduction {
         text.push_str(" No cambies ese test.");
+        if !reproduction.test_files.is_empty() {
+            text.push_str(&format!(
+                " No toques estos archivos, ni para añadir otros tests: {}. Si la tarea pide más tests, ponlos en otro archivo.",
+                reproduction.test_files.join(", ")
+            ));
+        }
     }
     text
 }

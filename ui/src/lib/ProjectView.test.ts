@@ -477,6 +477,27 @@ describe('ProjectView', () => {
     ).toBeInTheDocument();
   });
 
+  it('lleva la vista a la configuración solo si se abre ya desplegada', async () => {
+    const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      const closed = renderView();
+      await waitFor(() => expect(listRunsMock).toHaveBeenCalled());
+      await act(flushMicrotasks);
+      expect(scroll).not.toHaveBeenCalled();
+      closed.unmount();
+
+      renderView({ openSettingsInitially: true });
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+      expect(scroll.mock.contexts[0]).toBe(
+        screen.getByRole('region', { name: 'Configuración' }),
+      );
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
   it('refresca cada 3 s solo si alguna trabaja y sin solapar consultas', async () => {
     vi.useFakeTimers();
     listRunsMock.mockReset();

@@ -365,7 +365,7 @@ async fn attempt_task(
                         ws_help("No se pudo restaurar el test de la reproducción", err)
                     })?;
                     return Ok(AttemptOutcome::Failed(format!(
-                        "El arreglo no puede cambiar el test que reproduce el bug: {}. Ya se ha restaurado.",
+                        "El arreglo no puede cambiar el test que reproduce el bug: {}. Ya se ha restaurado. Si hacen falta más tests, ponlos en otro archivo.",
                         touched.join(", ")
                     )));
                 }
