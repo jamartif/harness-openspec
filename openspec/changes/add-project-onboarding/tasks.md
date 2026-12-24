@@ -1,6 +1,6 @@
 ## 1. Detección
 
-- [ ] 1.1 `crates/workspace`: `source_files`; `crates/core`: `suggest`, con tests de cada regla, de manifiestos ilegibles y de que el repositorio de origen no cambia
+- [x] 1.1 `crates/workspace`: `source_files`; `crates/core`: `suggest`, con tests de cada regla, de manifiestos ilegibles y de que el repositorio de origen no cambia
 
 ## 2. Ventana
 
