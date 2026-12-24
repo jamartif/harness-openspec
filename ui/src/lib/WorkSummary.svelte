@@ -5,10 +5,11 @@
 
   type Props = {
     run: Run;
+    working?: boolean;
     lastEvent?: RunEvent | null;
   };
 
-  let { run, lastEvent = null }: Props = $props();
+  let { run, working = true, lastEvent = null }: Props = $props();
 
   const EVENT_KIND_LABELS: Record<RunEvent['kind'], string> = {
     info: 'Información',
@@ -56,6 +57,7 @@
       tasks={tasks}
       phase={run.phase}
       resumePhase={run.help?.resumePhase ?? null}
+      {working}
     />
   {:else if workPhrase}
     <p class="work-phrase">{workPhrase}. {nextPhrase}</p>

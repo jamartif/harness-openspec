@@ -66,6 +66,15 @@ describe('TaskList', () => {
     expect(items[1]).toHaveTextContent('Pendiente');
   });
 
+  it('si no trabaja nadie, la tarea empezada queda sin terminar', () => {
+    render(TaskList, {
+      phase: { name: 'implementing', task: 0, attempt: 1 },
+      working: false,
+      tasks: [task({ title: 'Primera' })],
+    });
+    expect(screen.getByRole('listitem')).toHaveTextContent('Sin terminar');
+  });
+
   it('sin tareas muestra un aviso', () => {
     render(TaskList, { tasks: [] });
     expect(screen.getByText('Sin tareas.')).toBeInTheDocument();

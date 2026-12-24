@@ -6,11 +6,19 @@
     tasks: Task[];
     phase?: Phase | null;
     resumePhase?: Phase | null;
+    /** Si no trabaja nadie, la tarea empezada queda «Sin terminar». */
+    working?: boolean;
     /** Solo título y estado. */
     compact?: boolean;
   };
 
-  let { tasks, phase = null, resumePhase = null, compact = false }: Props = $props();
+  let {
+    tasks,
+    phase = null,
+    resumePhase = null,
+    working = true,
+    compact = false,
+  }: Props = $props();
 
   const activeIndex = $derived.by(() => {
     const effective =
@@ -22,7 +30,7 @@
   function statusFor(task: Task, index: number): string {
     if (task.commit !== null && task.commit !== undefined) return 'Hecha';
     if (activeIndex !== null && index < activeIndex) return 'Hecha';
-    if (index === activeIndex) return 'En curso';
+    if (index === activeIndex) return working ? 'En curso' : 'Sin terminar';
     return 'Pendiente';
   }
 </script>

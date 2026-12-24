@@ -1313,6 +1313,7 @@
     {:else}
       <WorkSummary
         run={run}
+        {working}
         lastEvent={events.length > 0 ? events[events.length - 1] : null}
       />
     {/if}
@@ -1399,6 +1400,7 @@
               tasks={run.change.tasks}
               phase={run.phase}
               resumePhase={run.help?.resumePhase ?? null}
+              {working}
             />
           {/if}
         {:else if activeTab === 'cambios'}
