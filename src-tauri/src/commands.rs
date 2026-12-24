@@ -8,7 +8,8 @@ use crate::projects::{
     AddProjectResult, CommandSuggestion, DocumentsReport, Project, ProjectBranches,
 };
 use crate::runs::{
-    DecisionInput, ProjectUsage, RunDetails, RunEvents, RunList, RunManager, ScopeDecisionInput,
+    DecisionInput, DriftState, ProjectUsage, RunDetails, RunEvents, RunList, RunManager,
+    ScopeDecisionInput,
 };
 
 // ---------------------------------------------------------------------------
@@ -56,6 +57,18 @@ pub async fn list_runs(manager: &RunManager) -> Result<RunList, AppError> {
 
 pub async fn project_usage(manager: &RunManager, id: &str) -> Result<ProjectUsage, AppError> {
     manager.project_usage(id).await
+}
+
+pub async fn start_drift(manager: &RunManager, id: &str) -> Result<(), AppError> {
+    manager.start_drift(id).await
+}
+
+pub async fn cancel_drift(manager: &RunManager, id: &str) -> Result<(), AppError> {
+    manager.cancel_drift(id).await
+}
+
+pub async fn drift_state(manager: &RunManager, id: &str) -> Result<DriftState, AppError> {
+    manager.drift_state(id).await
 }
 
 pub async fn get_run(manager: &RunManager, id: &str) -> Result<RunDetails, AppError> {
@@ -212,6 +225,27 @@ pub async fn tauri_project_usage(
     id: String,
 ) -> Result<ProjectUsage, AppError> {
     project_usage(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "start_drift")]
+pub async fn tauri_start_drift(manager: State<'_, RunManager>, id: String) -> Result<(), AppError> {
+    start_drift(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "cancel_drift")]
+pub async fn tauri_cancel_drift(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<(), AppError> {
+    cancel_drift(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "drift_state")]
+pub async fn tauri_drift_state(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<DriftState, AppError> {
+    drift_state(manager.inner(), &id).await
 }
 
 #[tauri::command(rename = "get_run")]

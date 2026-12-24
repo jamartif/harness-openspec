@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_core::{
-    now_rfc3339, usage_report, ApprovalView, CoreError, Decision, Depth, Engine, Event, Models,
-    NewRun, Phase, Run, RunKind, Scope, ScopeChoice, ScopeDecision, Store, UsageReport,
+    now_rfc3339, usage_report, ApprovalView, CoreError, Decision, Depth, DriftProgress,
+    DriftReport, Engine, Event, Models, NewRun, Phase, Run, RunKind, Scope, ScopeChoice,
+    ScopeDecision, Store, UsageReport,
 };
+use harness_workspace::branch_commit;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +36,12 @@ const DISCARD_BUSY: &str =
 const REMOVE_BUSY: &str =
     "Hay una ejecución en marcha en este proyecto. Ponla en pausa antes de quitar el proyecto.";
 const BLANK_COMMENT: &str = "Escribe un comentario para pedir cambios.";
+const DRIFT_BUSY: &str = "Ya se están comprobando las especificaciones de este proyecto.";
+const REMOVE_DRIFT_BUSY: &str = "Se están comprobando las especificaciones de este proyecto. Cancela la comprobación antes de quitarlo.";
+const NO_SPECS: &str =
+    "Este proyecto todavía no tiene especificaciones. Se crean al entregar cambios.";
+const UNREADABLE_REPORT: &str = "No se pudo leer el último informe. Vuelve a comprobar.";
+const CLOSING: &str = "La aplicación se está cerrando y no acepta más trabajo.";
 const CLEAN_BUSY: &str = "Hay una ejecución en marcha en este proyecto. No se puede limpiar ahora.";
 
 /// Resumen de una ejecución para la lista de ejecuciones.
@@ -66,6 +74,20 @@ pub struct RunList {
 pub struct ProjectUsage {
     pub report: UsageReport,
     pub warnings: Vec<String>,
+}
+
+/// Comprobación de especificaciones de un proyecto y su último informe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriftState {
+    pub working: bool,
+    pub done: usize,
+    /// 0 hasta conocerlo.
+    pub total: usize,
+    pub report: Option<DriftReport>,
+    /// La rama de partida ya no está en el commit del informe.
+    pub stale: bool,
+    pub last_error: Option<String>,
 }
 
 /// Detalle de una ejecución y su estado en esta ventana.
@@ -190,9 +212,18 @@ struct Reservation {
     since: Option<String>,
 }
 
+struct DriftJob {
+    cancel: CancellationToken,
+    done: usize,
+    total: usize,
+}
+
 struct State {
     reservations: HashMap<PathBuf, Reservation>,
     last_errors: HashMap<String, String>,
+    /// Comprobaciones de especificaciones en marcha, por proyecto.
+    drifts: HashMap<String, DriftJob>,
+    drift_errors: HashMap<String, String>,
     closing: bool,
 }
 
@@ -280,6 +311,99 @@ impl Drop for ReservationGuard {
     }
 }
 
+struct DriftGuard {
+    inner: Arc<Inner>,
+    project_id: String,
+    token: CancellationToken,
+}
+
+impl DriftGuard {
+    fn progress(&self, progress: DriftProgress) {
+        let mut state = lock_state(&self.inner);
+        if let Some(job) = state.drifts.get_mut(&self.project_id) {
+            job.done = progress.done;
+            job.total = progress.total;
+        }
+    }
+
+    fn finish(self, last_error: Option<String>) {
+        if let Some(error) = last_error {
+            lock_state(&self.inner)
+                .drift_errors
+                .insert(self.project_id.clone(), error);
+        }
+    }
+}
+
+impl Drop for DriftGuard {
+    fn drop(&mut self) {
+        lock_state(&self.inner).drifts.remove(&self.project_id);
+        self.inner.done.notify_all();
+        bump_changes(&self.inner);
+    }
+}
+
+/// Se llama con el estado bloqueado, para mirar y reservar de una vez.
+fn insert_drift(
+    inner: &Arc<Inner>,
+    state: &mut State,
+    project_id: &str,
+    busy_message: &str,
+) -> Result<DriftGuard, AppError> {
+    if state.closing {
+        return Err(AppError::busy(CLOSING));
+    }
+    if state.drifts.contains_key(project_id) {
+        return Err(AppError::busy(busy_message));
+    }
+    let token = CancellationToken::new();
+    state.drifts.insert(
+        project_id.to_owned(),
+        DriftJob {
+            cancel: token.clone(),
+            done: 0,
+            total: 0,
+        },
+    );
+    Ok(DriftGuard {
+        inner: inner.clone(),
+        project_id: project_id.to_owned(),
+        token,
+    })
+}
+
+/// Se llama con el estado bloqueado.
+fn insert_reservation(
+    inner: &Arc<Inner>,
+    state: &mut State,
+    repo: &Path,
+    id: Option<String>,
+    busy_message: &str,
+) -> Result<ReservationGuard, AppError> {
+    if state.closing {
+        return Err(AppError::busy(CLOSING));
+    }
+    if state.reservations.contains_key(repo) {
+        return Err(AppError::busy(busy_message));
+    }
+    let token = CancellationToken::new();
+    state.reservations.insert(
+        repo.to_path_buf(),
+        Reservation {
+            id,
+            cancel: token.clone(),
+            working: false,
+            since: None,
+        },
+    );
+    Ok(ReservationGuard {
+        inner: inner.clone(),
+        key: repo.to_path_buf(),
+        token,
+        disarmed: false,
+    })
+}
+
 fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
     match inner.state.lock() {
         Ok(guard) => guard,
@@ -339,6 +463,8 @@ impl RunManager {
                 state: Mutex::new(State {
                     reservations: HashMap::new(),
                     last_errors: HashMap::new(),
+                    drifts: HashMap::new(),
+                    drift_errors: HashMap::new(),
                     closing: false,
                 }),
                 done: Condvar::new(),
@@ -409,31 +535,7 @@ impl RunManager {
         busy_message: &str,
     ) -> Result<ReservationGuard, AppError> {
         let mut state = lock_state(&self.inner);
-        if state.closing {
-            return Err(AppError::busy(
-                "La aplicación se está cerrando y no acepta más trabajo.",
-            ));
-        }
-        if state.reservations.contains_key(repo) {
-            return Err(AppError::busy(busy_message));
-        }
-        let token = CancellationToken::new();
-        state.reservations.insert(
-            repo.to_path_buf(),
-            Reservation {
-                id,
-                cancel: token.clone(),
-                working: false,
-                since: None,
-            },
-        );
-        drop(state);
-        Ok(ReservationGuard {
-            inner: self.inner.clone(),
-            key: repo.to_path_buf(),
-            token,
-            disarmed: false,
-        })
+        insert_reservation(&self.inner, &mut state, repo, id, busy_message)
     }
 
     fn launch_advance(guard: ReservationGuard, id: String) {
@@ -492,10 +594,113 @@ impl RunManager {
 
     pub async fn remove_project(&self, id: &str) -> Result<(), AppError> {
         let project = self.inner.projects.get(id)?;
-        let guard = self.reserve(&project.config.repo, None, REMOVE_BUSY)?;
+        let (guard, drift) = {
+            let mut state = lock_state(&self.inner);
+            let drift = insert_drift(&self.inner, &mut state, id, REMOVE_DRIFT_BUSY)?;
+            let repo = &project.config.repo;
+            match insert_reservation(&self.inner, &mut state, repo, None, REMOVE_BUSY) {
+                Ok(guard) => (guard, drift),
+                Err(err) => {
+                    // La reserva se suelta al caer, y para eso necesita el estado.
+                    drop(state);
+                    drop(drift);
+                    return Err(err);
+                }
+            }
+        };
         self.inner.projects.remove(id)?;
+        // El proyecto ya no está; si algo queda, no se puede hacer nada con ello.
+        let _ = self.inner.store.remove_drift(id);
+        lock_state(&self.inner).drift_errors.remove(id);
+        drop(drift);
         guard.finish_clean(None);
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Comprobación de especificaciones
+    // -----------------------------------------------------------------------
+
+    pub async fn start_drift(&self, id: &str) -> Result<(), AppError> {
+        self.inner.projects.get(id)?;
+        let guard = {
+            let mut state = lock_state(&self.inner);
+            let guard = insert_drift(&self.inner, &mut state, id, DRIFT_BUSY)?;
+            state.drift_errors.remove(id);
+            guard
+        };
+        // Se vuelve a leer: pudieron quitarlo o cambiarlo antes de reservar.
+        let project = self.inner.projects.get(id)?;
+        bump_changes(&self.inner);
+        tokio::spawn(async move {
+            let result = guard
+                .inner
+                .engine
+                .check_drift(
+                    &guard.project_id,
+                    &project.config,
+                    project.models.reviewer.clone(),
+                    &guard.token,
+                    &|progress| guard.progress(progress),
+                )
+                .await;
+            let error = match result {
+                Ok(_) | Err(CoreError::Cancelled) => None,
+                Err(CoreError::NoSpecs) => Some(NO_SPECS.to_owned()),
+                Err(err) => Some(AppError::from(err).message),
+            };
+            guard.finish(error);
+        });
+        Ok(())
+    }
+
+    /// Cancela la comprobación en marcha y espera a que termine.
+    pub async fn cancel_drift(&self, id: &str) -> Result<(), AppError> {
+        let mut changes = self.inner.changes.subscribe();
+        loop {
+            match lock_state(&self.inner).drifts.get(id) {
+                Some(job) => job.cancel.cancel(),
+                None => return Ok(()),
+            }
+            if changes.changed().await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+
+    pub async fn drift_state(&self, id: &str) -> Result<DriftState, AppError> {
+        let project = self.inner.projects.get(id)?;
+        let (job, mut last_error) = {
+            let state = lock_state(&self.inner);
+            let job = state.drifts.get(id).map(|job| (job.done, job.total));
+            (job, state.drift_errors.get(id).cloned())
+        };
+        let working = job.is_some();
+        let (done, total) = job.unwrap_or_default();
+        let report = match self.inner.store.load_drift_report(id) {
+            Ok(report) => report,
+            Err(_) => {
+                if !working {
+                    last_error.get_or_insert_with(|| UNREADABLE_REPORT.to_owned());
+                }
+                None
+            }
+        };
+        let mut stale = false;
+        if let Some(report) = report.as_ref().filter(|_| !working) {
+            let config = &project.config;
+            if let Ok(commit) = branch_commit(&config.repo, &config.base_branch).await {
+                stale = commit != report.commit || config.base_branch != report.branch;
+            }
+        }
+        Ok(DriftState {
+            working,
+            done,
+            total,
+            report,
+            stale,
+            last_error,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -535,12 +740,14 @@ impl RunManager {
             .reservations
             .values()
             .map(|reservation| reservation.cancel.clone())
+            .chain(state.drifts.values().map(|job| job.cancel.clone()))
             .collect();
         for token in tokens {
             token.cancel();
         }
         let deadline = Instant::now() + timeout;
-        while !state.reservations.is_empty() {
+        let busy = |state: &State| !state.reservations.is_empty() || !state.drifts.is_empty();
+        while busy(&state) {
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -551,7 +758,7 @@ impl RunManager {
                 Err(poisoned) => poisoned.into_inner(),
             };
             state = guard;
-            if outcome.timed_out() && !state.reservations.is_empty() {
+            if outcome.timed_out() && busy(&state) {
                 break;
             }
         }
@@ -615,10 +822,11 @@ impl RunManager {
 
     pub async fn project_usage(&self, id: &str) -> Result<ProjectUsage, AppError> {
         let repo = self.inner.projects.get(id)?.config.repo;
+        let checks = self.inner.store.drift_calls(id)?;
         let (mut runs, warnings) = self.inner.store.list()?;
         runs.retain(|run| run.project.repo == repo);
         Ok(ProjectUsage {
-            report: usage_report(&runs),
+            report: usage_report(&runs, &checks),
             warnings,
         })
     }
@@ -2615,5 +2823,179 @@ mod tests {
         assert_eq!(usage.report.models[0].calls, 1);
         assert_eq!(usage.report.models[0].failed, 1);
         assert!(usage.warnings.is_empty());
+    }
+
+    fn write_spec(repo: &Path) {
+        fs::create_dir_all(repo.join("openspec/specs/pagos")).unwrap();
+        fs::write(
+            repo.join("openspec/specs/pagos/spec.md"),
+            "## Requirements\n\n### Requirement: Total\n\nEl sistema SHALL sumar.\n",
+        )
+        .unwrap();
+        git_ok(repo, &["add", "-A"]);
+        git_ok(repo, &["commit", "-q", "-m", "especificaciones"]);
+    }
+
+    async fn wait_drift(manager: &RunManager, id: &str) -> DriftState {
+        let mut changes = manager.inner.changes.subscribe();
+        loop {
+            let state = manager.drift_state(id).await.unwrap();
+            if !state.working {
+                return state;
+            }
+            changes.changed().await.unwrap();
+        }
+    }
+
+    fn park_drift(env: &TestEnv) -> Arc<Notify> {
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drift:pagos",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        started
+    }
+
+    #[tokio::test]
+    async fn la_comprobacion_informa_su_estado_cuenta_en_uso_y_se_puede_cancelar() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let id = project.id.as_str();
+
+        let state = commands::drift_state(&env.manager, id).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&state).unwrap(),
+            json!({"working": false, "done": 0, "total": 0, "report": null,
+                   "stale": false, "lastError": null})
+        );
+
+        commands::start_drift(&env.manager, id).await.unwrap();
+        let state = wait_drift(&env.manager, id).await;
+        assert_eq!(
+            state.last_error.as_deref(),
+            Some("Este proyecto todavía no tiene especificaciones. Se crean al entregar cambios.")
+        );
+
+        write_spec(&env.repo);
+        let difference = json!({
+            "requirement": "Total", "kind": "deviation", "priority": "high",
+            "summary": "Resta en vez de sumar.",
+            "evidence": [{"path": "src/app.js", "quote": "export const total = 10;"}],
+            "action": "code"
+        });
+        env.runner
+            .reply_json("drift:pagos", json!({"differences": [difference]}));
+        commands::start_drift(&env.manager, id).await.unwrap();
+        let state = wait_drift(&env.manager, id).await;
+        assert_eq!(state.last_error, None);
+        assert!(!state.stale);
+        let report = state.report.unwrap();
+        let value = serde_json::to_value(&report).unwrap();
+        let keys: BTreeSet<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from([
+                "branch",
+                "calls",
+                "capabilities",
+                "choice",
+                "commit",
+                "createdAt"
+            ])
+        );
+        assert_eq!(
+            value["capabilities"],
+            json!([{"name": "pagos", "requirements": 1, "error": null, "differences": [difference]}])
+        );
+
+        git_ok(&env.repo, &["commit", "-q", "--allow-empty", "-m", "otro"]);
+        assert!(commands::drift_state(&env.manager, id).await.unwrap().stale);
+
+        let started = park_drift(&env);
+        commands::start_drift(&env.manager, id).await.unwrap();
+        started.notified().await;
+        let state = commands::drift_state(&env.manager, id).await.unwrap();
+        assert!(state.working);
+        assert!(!state.stale);
+        assert_eq!((state.done, state.total), (0, 1));
+        let err = commands::start_drift(&env.manager, id).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert_eq!(
+            err.message,
+            "Ya se están comprobando las especificaciones de este proyecto."
+        );
+        let err = commands::remove_project(&env.manager, id)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.message,
+            "Se están comprobando las especificaciones de este proyecto. Cancela la comprobación antes de quitarlo."
+        );
+
+        commands::cancel_drift(&env.manager, id).await.unwrap();
+        let state = commands::drift_state(&env.manager, id).await.unwrap();
+        assert!(!state.working);
+        assert_eq!(state.last_error, None);
+        assert_eq!(state.report, Some(report));
+        commands::cancel_drift(&env.manager, id).await.unwrap();
+
+        let usage = commands::project_usage(&env.manager, id).await.unwrap();
+        assert_eq!(usage.report.runs, 0);
+        assert_eq!(usage.report.models.len(), 1);
+        assert_eq!(usage.report.models[0].calls, 2);
+        assert_eq!(usage.report.models[0].failed, 1);
+
+        let dir = env.store.drift_dir(id).unwrap();
+        fs::write(dir.join("report.json"), "{roto").unwrap();
+        let state = commands::drift_state(&env.manager, id).await.unwrap();
+        assert_eq!(state.report, None);
+        assert_eq!(
+            state.last_error.as_deref(),
+            Some("No se pudo leer el último informe. Vuelve a comprobar.")
+        );
+
+        commands::remove_project(&env.manager, id).await.unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn el_cierre_cancela_las_comprobaciones_y_no_admite_nuevas() {
+        let env = TestEnv::new();
+        write_spec(&env.repo);
+        let project = add_project(&env.manager, &env.repo).await;
+        let started = park_drift(&env);
+        commands::start_drift(&env.manager, &project.id)
+            .await
+            .unwrap();
+        started.notified().await;
+
+        let manager = env.manager.clone();
+        tokio::task::spawn_blocking(move || manager.shutdown(Duration::from_secs(5)))
+            .await
+            .unwrap();
+
+        assert!(lock_state(&env.manager.inner).drifts.is_empty());
+        let state = commands::drift_state(&env.manager, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(state.report, None);
+        assert_eq!(state.last_error, None);
+        assert!(!env
+            .store
+            .drift_dir(&project.id)
+            .unwrap()
+            .join("work")
+            .exists());
+        let err = commands::start_drift(&env.manager, &project.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
     }
 }

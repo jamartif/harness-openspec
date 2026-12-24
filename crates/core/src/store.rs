@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
-use crate::model::{is_valid_id, now_rfc3339, CoreError, Event, EventKind, Run};
+use crate::drift::DriftReport;
+use crate::model::{is_valid_id, now_rfc3339, CallRecord, CoreError, Event, EventKind, Run};
 
 /// Identificador de una carpeta de ejecución y resultado de leer su `run.json`.
 pub(crate) type ScannedRun = (String, Result<Run, CoreError>);
@@ -94,21 +95,7 @@ impl Store {
 
         let run_dir = self.run_dir(&run.id)?;
         ensure_dir_0700(&run_dir)?;
-        let target = run_dir.join("run.json");
-
-        let (mut file, temp) = create_temp_file(&run_dir, "run.json")?;
-        let write_result = file.write_all(&data).and_then(|_| file.sync_all());
-        if let Err(err) = write_result {
-            drop(file);
-            let _ = fs::remove_file(&temp);
-            return Err(err.into());
-        }
-        drop(file);
-        if let Err(err) = fs::rename(&temp, &target) {
-            let _ = fs::remove_file(&temp);
-            return Err(err.into());
-        }
-        Ok(())
+        write_atomic(&run_dir, "run.json", &data)
     }
 
     /// Lee `run.json` de una ejecución.
@@ -208,17 +195,7 @@ impl Store {
             kind,
             message: message.to_owned(),
         };
-        let mut line = serde_json::to_vec(&event)?;
-        line.push(b'\n');
-
-        let mut file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(&path)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        file.write_all(&line)?;
-        Ok(())
+        append_json_line(&path, &event)
     }
 
     /// Lee los eventos completos de una ejecución; ignora una última línea incompleta.
@@ -253,21 +230,130 @@ impl Store {
         if !run_dir.is_dir() {
             return Err(CoreError::NotFound(id.to_owned()));
         }
-        let path = run_dir.join("lock");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        match file.try_lock() {
-            Ok(()) => Ok(RunLock { file }),
-            Err(TryLockError::WouldBlock) => Err(CoreError::Busy),
-            Err(TryLockError::Error(err)) => Err(err.into()),
+        lock_file(&run_dir.join("lock"))
+    }
+
+    /// Carpeta de las comprobaciones de especificaciones de un proyecto.
+    pub fn drift_dir(&self, project_id: &str) -> Result<PathBuf, CoreError> {
+        validate_id(project_id)?;
+        Ok(self.root.join("drift").join(project_id))
+    }
+
+    /// Bloqueo exclusivo de las comprobaciones de un proyecto; crea su carpeta.
+    pub fn lock_drift(&self, project_id: &str) -> Result<RunLock, CoreError> {
+        let dir = self.drift_dir(project_id)?;
+        create_dir_0700(&self.root.join("drift"))?;
+        create_dir_0700(&dir)?;
+        lock_file(&dir.join("lock"))
+    }
+
+    /// Proyectos con carpeta de comprobaciones.
+    pub(crate) fn drift_projects(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.root.join("drift")) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| is_valid_id(name))
+            .collect()
+    }
+
+    /// Guarda el último informe de un proyecto.
+    pub(crate) fn save_drift_report(
+        &self,
+        project_id: &str,
+        report: &DriftReport,
+    ) -> Result<(), CoreError> {
+        let mut data = serde_json::to_vec_pretty(report)?;
+        data.push(b'\n');
+        write_atomic(&self.drift_dir(project_id)?, "report.json", &data)
+    }
+
+    /// Último informe de un proyecto, si lo hay.
+    pub fn load_drift_report(&self, project_id: &str) -> Result<Option<DriftReport>, CoreError> {
+        match fs::read(self.drift_dir(project_id)?.join("report.json")) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
         }
     }
+
+    /// Añade una llamada de una comprobación a `calls.jsonl`.
+    pub(crate) fn append_drift_call(
+        &self,
+        project_id: &str,
+        call: &CallRecord,
+    ) -> Result<(), CoreError> {
+        append_json_line(&self.drift_dir(project_id)?.join("calls.jsonl"), call)
+    }
+
+    /// Llamadas de todas las comprobaciones; las líneas ilegibles se saltan.
+    pub fn drift_calls(&self, project_id: &str) -> Result<Vec<CallRecord>, CoreError> {
+        let bytes = match fs::read(self.drift_dir(project_id)?.join("calls.jsonl")) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+        Ok(bytes
+            .split(|&byte| byte == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect())
+    }
+
+    /// Borra el informe, las llamadas y la copia de un proyecto.
+    pub fn remove_drift(&self, project_id: &str) -> Result<(), CoreError> {
+        match fs::remove_dir_all(self.drift_dir(project_id)?) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
+}
+
+fn lock_file(path: &Path) -> Result<RunLock, CoreError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    match file.try_lock() {
+        Ok(()) => Ok(RunLock { file }),
+        Err(TryLockError::WouldBlock) => Err(CoreError::Busy),
+        Err(TryLockError::Error(err)) => Err(err.into()),
+    }
+}
+
+/// Escribe en un temporal de la misma carpeta, `sync_all` y `rename`.
+fn write_atomic(dir: &Path, name: &str, data: &[u8]) -> Result<(), CoreError> {
+    let (mut file, temp) = create_temp_file(dir, name)?;
+    let write_result = file.write_all(data).and_then(|_| file.sync_all());
+    if let Err(err) = write_result {
+        drop(file);
+        let _ = fs::remove_file(&temp);
+        return Err(err.into());
+    }
+    drop(file);
+    if let Err(err) = fs::rename(&temp, dir.join(name)) {
+        let _ = fs::remove_file(&temp);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn append_json_line<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), CoreError> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(&line)?;
+    Ok(())
 }
 
 fn validate_id(id: &str) -> Result<(), CoreError> {

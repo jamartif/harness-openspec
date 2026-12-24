@@ -560,6 +560,11 @@ pub enum CoreError {
     Io(#[from] io::Error),
     #[error("error de JSON: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("el proyecto no tiene especificaciones")]
+    NoSpecs,
+    /// No se pudo comprobar ninguna capacidad; el texto se muestra tal cual.
+    #[error("{0}")]
+    DriftFailed(String),
 }
 
 /// Comprueba que un identificador tiene la forma `AAAAMMDD-HHMMSS-xxxx`.

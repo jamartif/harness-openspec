@@ -153,7 +153,7 @@ async fn el_refuerzo_resuelve_en_el_tercer_intento() {
     ));
     assert!(events.contains("Implementador de refuerzo: inicio"));
 
-    let report = usage_report(&[run]);
+    let report = usage_report(&[run], &[]);
     let row = &report.implementers[0];
     assert_eq!((row.tasks, row.first_try, row.escalated), (1, 0, 1));
 }
@@ -311,7 +311,7 @@ async fn reintentar_un_fallo_con_el_limite_superado_llama_al_agente() {
 
     assert_eq!(run.phase, Phase::AwaitingResult, "help: {:?}", run.help);
     // Falló antes de esta vuelta: no cuenta como a la primera.
-    let report = usage_report(&[run]);
+    let report = usage_report(&[run], &[]);
     let row = &report.implementers[0];
     assert_eq!((row.tasks, row.first_try), (1, 0));
 }
@@ -345,7 +345,7 @@ async fn informe_compara_implementadores_y_aparta_las_mezclas_y_las_antiguas() {
     let old: Run = serde_json::from_value(old).unwrap();
     assert!(!old.attempts_complete);
 
-    let report = usage_report(&[clean.clone(), mixed, old]);
+    let report = usage_report(&[clean.clone(), mixed, old], &[]);
 
     assert_eq!((report.runs, report.mixed_runs), (3, 1));
     assert_eq!(report.implementers.len(), 1);

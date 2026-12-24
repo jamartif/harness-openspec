@@ -3,6 +3,7 @@
 mod calls;
 mod deliver;
 mod draft;
+mod drift;
 mod implement;
 mod maintenance;
 mod prepare;
@@ -24,8 +25,8 @@ use harness_workspace::{ChangedFile, Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
 use crate::model::{
-    new_id, now_rfc3339, CoreError, Depth, EventKind, Feedback, Help, Models, Phase, ProjectConfig,
-    Run, RunKind, ScopeDecision, Task,
+    new_id, now_rfc3339, CheckResult, CoreError, Depth, EventKind, Feedback, Help, Models, Phase,
+    ProjectConfig, ResultSummary, Run, RunKind, ScopeDecision, Task,
 };
 use crate::store::Store;
 
@@ -314,6 +315,19 @@ impl Engine {
 
         if awaiting_spec {
             match action {
+                Action::Approve
+                    if run
+                        .change
+                        .as_ref()
+                        .is_some_and(|change| change.tasks.is_empty()) =>
+                {
+                    // Solo especificaciones: el código es el de partida y sus
+                    // comprobaciones siguen valiendo.
+                    run.result = Some(spec_only_result(&ws, &run).await?);
+                    run.phase = Phase::AwaitingResult;
+                    self.store
+                        .append_event(id, EventKind::Info, "Propuesta aprobada")?;
+                }
                 Action::Approve => {
                     run.phase = Phase::Implementing {
                         task: 0,
@@ -584,6 +598,31 @@ impl Engine {
             |err| PhaseError::help("No se pudo construir el PATH de búsqueda", err.to_string()),
         )
     }
+}
+
+async fn spec_only_result(ws: &Workspace, run: &Run) -> Result<ResultSummary, CoreError> {
+    let (Some(base), Some(head)) = (&run.base_commit, &run.head) else {
+        return Err(CoreError::NotFound(
+            "faltan los commits de la ejecución".to_owned(),
+        ));
+    };
+    let checks = run
+        .baseline
+        .iter()
+        .map(|check| CheckResult {
+            failed_before: !check.passed,
+            ..check.clone()
+        })
+        .collect();
+    implement::build_result(ws, base, head, checks, None)
+        .await
+        .map_err(|err| match err {
+            PhaseError::Store(err) => err,
+            PhaseError::Cancelled => CoreError::Cancelled,
+            PhaseError::Help { reason, detail } => {
+                io::Error::other(format!("{reason}: {detail}")).into()
+            }
+        })
 }
 
 /// Pausa antes de una fase que llama a agentes si se alcanzó el límite.

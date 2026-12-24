@@ -167,6 +167,37 @@ pub async fn inspect_source(path: &Path) -> Result<SourceRepo, WorkspaceError> {
     })
 }
 
+/// Commit al que apunta una rama local del origen, sin modificarlo.
+pub async fn branch_commit(repo: &Path, branch: &str) -> Result<String, WorkspaceError> {
+    let branch_ref = format!("refs/heads/{branch}");
+    match run_source(
+        repo,
+        &[
+            OsString::from("show-ref"),
+            OsString::from("--verify"),
+            OsString::from("--quiet"),
+            OsString::from(&branch_ref),
+        ],
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(WorkspaceError::Git(_)) => {
+            return Err(WorkspaceError::BranchNotFound(branch.to_string()));
+        }
+        Err(err) => return Err(err),
+    }
+    let output = run_source(
+        repo,
+        &[
+            OsString::from("rev-parse"),
+            OsString::from(format!("{branch_ref}^{{commit}}")),
+        ],
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&output).trim().to_string())
+}
+
 #[derive(Debug, Clone)]
 pub struct Workspace {
     pub root: PathBuf,
@@ -223,36 +254,7 @@ impl Workspace {
             Err(err) => return Err(err),
         }
 
-        let branch_ref = format!("refs/heads/{base_branch}");
-        match run_source(
-            &source,
-            &[
-                OsString::from("show-ref"),
-                OsString::from("--verify"),
-                OsString::from("--quiet"),
-                OsString::from(&branch_ref),
-            ],
-        )
-        .await
-        {
-            Ok(_) => {}
-            Err(WorkspaceError::Git(_)) => {
-                return Err(WorkspaceError::BranchNotFound(base_branch.to_string()));
-            }
-            Err(err) => return Err(err),
-        }
-
-        let base_commit_output = run_source(
-            &source,
-            &[
-                OsString::from("rev-parse"),
-                OsString::from(format!("{branch_ref}^{{commit}}")),
-            ],
-        )
-        .await?;
-        let base_commit = String::from_utf8_lossy(&base_commit_output)
-            .trim()
-            .to_string();
+        let base_commit = branch_commit(&source, base_branch).await?;
 
         let name = read_source_config(&source, "user.name")
             .await

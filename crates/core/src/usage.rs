@@ -142,8 +142,12 @@ fn role_order(role: Role) -> u8 {
 }
 
 /// Resume las ejecuciones guardadas; las descartadas también gastaron.
-pub fn usage_report(runs: &[Run]) -> UsageReport {
+/// `extra` son llamadas fuera de una ejecución, que solo cuentan por modelo.
+pub fn usage_report(runs: &[Run], extra: &[CallRecord]) -> UsageReport {
     let mut report = UsageReport::default();
+    for call in extra {
+        add_call(&mut report.models, call);
+    }
     for run in runs {
         report.runs += usize::from(!run.calls.is_empty());
         for call in &run.calls {

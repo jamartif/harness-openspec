@@ -77,6 +77,8 @@ pub struct DraftRules {
     pub kind: RunKind,
     pub passing_checks: Vec<String>,
     pub stage: DraftStage,
+    /// La ejecución ya tiene código implementado.
+    pub has_code: bool,
     pub fragments: Option<Vec<KnowledgeFragment>>,
 }
 
@@ -86,6 +88,7 @@ impl Default for DraftRules {
             kind: RunKind::Change,
             passing_checks: Vec::new(),
             stage: DraftStage::Fresh,
+            has_code: false,
             fragments: None,
         }
     }
@@ -282,7 +285,11 @@ pub fn check_draft(draft: &DraftOutput, rules: &DraftRules) -> Vec<String> {
         }
     }
 
-    if draft.tasks.is_empty() {
+    let spec_only = rules.kind == RunKind::Change
+        && !draft.skip_specs
+        && !draft.specs.is_empty()
+        && !rules.has_code;
+    if draft.tasks.is_empty() && !spec_only {
         errors.push("el borrador debe incluir al menos una tarea".to_owned());
     }
     for (index, task) in draft.tasks.iter().enumerate() {
@@ -811,6 +818,9 @@ fn render_tasks(tasks: &[DraftTask], reproduction: Option<&DraftReproduction>) -
     for task in tasks {
         all.push((task.title.as_str(), task.instructions.as_str()));
     }
+    if all.is_empty() {
+        return "No hay tareas de código: el cambio solo corrige especificaciones.\n".to_owned();
+    }
     let mut out = String::from("## 1. Implementación\n");
     for (index, (title, instructions)) in all.iter().enumerate() {
         let title = title.replace(['\r', '\n'], " ");
@@ -1238,6 +1248,32 @@ mod tests {
     }
 
     #[test]
+    fn sin_tareas_solo_vale_un_cambio_de_especificaciones_sin_codigo() {
+        let mut spec_only = valid_draft();
+        spec_only.tasks.clear();
+        assert!(check_draft(&spec_only, &change_rules()).is_empty());
+
+        let has_code = DraftRules {
+            has_code: true,
+            ..change_rules()
+        };
+        assert!(!check_draft(&spec_only, &has_code).is_empty());
+        let bug = DraftRules {
+            kind: RunKind::Bug,
+            ..change_rules()
+        };
+        assert!(check_draft(&spec_only, &bug)
+            .iter()
+            .any(|error| error.contains("al menos una tarea")));
+        let mut skipped = spec_only.clone();
+        skipped.skip_specs = true;
+        skipped.specs.clear();
+        assert!(check_draft(&skipped, &change_rules())
+            .iter()
+            .any(|error| error.contains("al menos una tarea")));
+    }
+
+    #[test]
     fn check_draft_detecta_reglas_incumplidas() {
         let mut draft = valid_draft();
         draft.change_id = "Cambio_Malo".to_owned();
@@ -1268,6 +1304,8 @@ mod tests {
 
         let mut no_tasks = valid_draft();
         no_tasks.tasks.clear();
+        no_tasks.skip_specs = true;
+        no_tasks.specs.clear();
         assert!(check_draft(&no_tasks, &change_rules())
             .iter()
             .any(|error| error.contains("al menos una tarea")));
@@ -2113,6 +2151,7 @@ mod tests {
 
     fn bug_rules(stage: DraftStage, passing: &[&str]) -> DraftRules {
         DraftRules {
+            has_code: false,
             kind: RunKind::Bug,
             passing_checks: passing.iter().map(|name| (*name).to_owned()).collect(),
             stage,
@@ -2177,6 +2216,7 @@ mod tests {
             kind: RunKind::Bug,
             passing_checks: Vec::new(),
             stage: DraftStage::Fresh,
+            has_code: false,
             fragments: None,
         };
         let errors = check_draft(&bug_draft(), &empty_checks).join("\n");

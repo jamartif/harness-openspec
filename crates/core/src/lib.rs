@@ -1,6 +1,7 @@
 //! Motor del flujo: estado, almacén, OpenSpec, comprobaciones y fases.
 
 pub mod checks;
+pub mod drift;
 pub mod engine;
 pub mod findings;
 pub mod model;
@@ -11,6 +12,10 @@ pub mod suggest;
 pub mod usage;
 
 pub use checks::{failure_text, regressions, run_checks, run_command, CommandResult};
+pub use drift::{
+    parse_requirements, CapabilityDrift, Difference, DifferenceKind, DriftAction, DriftProgress,
+    DriftReport, Evidence, Priority,
+};
 pub use engine::{Decision, Engine, NewRun, Scope, ScopeChoice};
 pub use findings::{
     extended_tests, is_env_file, is_test_path, modified_tests, review_schema, validate_findings,
@@ -32,7 +37,7 @@ pub use openspec::{
 pub use prompts::{
     draft, draft_bug, draft_bug_with_documents, draft_feedback_from_comment,
     draft_feedback_from_findings, draft_feedback_from_validation, draft_with_documents,
-    draft_with_scope, format_approved_scope, format_checks, format_documents, format_files,
+    draft_with_scope, drift, format_approved_scope, format_checks, format_documents, format_files,
     format_scope_documents, implement, implement_failure, render, reproduce, reproduction_note,
     review, review_design_full, review_reproduction, scope, scope_feedback_from_comment,
     search_documents,

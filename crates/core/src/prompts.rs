@@ -16,6 +16,7 @@ use crate::model::{
 use crate::openspec::DraftStage;
 
 const DRAFT: &str = include_str!("../prompts/draft.md");
+const DRIFT: &str = include_str!("../prompts/drift.md");
 const DRAFT_BUG: &str = include_str!("../prompts/draft-bug.md");
 const REVIEW_COMPREHENSION: &str = include_str!("../prompts/review-comprehension.md");
 const REVIEW_DESIGN: &str = include_str!("../prompts/review-design.md");
@@ -74,6 +75,21 @@ pub fn render(template: &str, values: &[(&str, &str)]) -> Result<String, CoreErr
         }
     }
     Ok(output)
+}
+
+/// Prompt para comparar una capacidad con el código.
+pub fn drift(capability: &str, requirements: &[String]) -> Result<String, CoreError> {
+    let list: Vec<String> = requirements
+        .iter()
+        .map(|name| format!("- {name}"))
+        .collect();
+    render(
+        DRIFT,
+        &[
+            ("capability", capability),
+            ("requirements", &list.join("\n")),
+        ],
+    )
 }
 
 fn prompt_error(message: &str) -> CoreError {
@@ -828,6 +844,7 @@ mod tests {
             REVIEW_RULES,
             IMPLEMENT,
             REPRODUCE,
+            DRIFT,
             SEARCH_DOCUMENTS,
         ] {
             assert!(!text.contains("EGM"));

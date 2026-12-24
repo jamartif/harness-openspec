@@ -227,6 +227,13 @@ pub struct FakeRunner {
     requests: Mutex<Vec<RecordedRequest>>,
 }
 
+/// Capacidad de una llamada de comprobación de especificaciones.
+fn drift_capability(req: &AgentRequest) -> Option<&str> {
+    req.schema.as_ref()?.pointer("/properties/differences")?;
+    let rest = req.prompt.split_once("openspec/specs/")?.1;
+    Some(rest.split_once("/spec.md")?.0)
+}
+
 pub fn function_name(req: &AgentRequest) -> String {
     let folder = req
         .cwd
@@ -245,6 +252,8 @@ pub fn function_name(req: &AgentRequest) -> String {
         "reproduction".to_owned()
     } else if folder.ends_with("-diff") {
         "diff".to_owned()
+    } else if let Some(capability) = drift_capability(req) {
+        format!("drift:{capability}")
     } else if req
         .schema
         .as_ref()

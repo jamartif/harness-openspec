@@ -421,6 +421,13 @@ fn draft_rules(run: &Run) -> DraftRules {
             .map(|result| result.name.clone())
             .collect(),
         stage: draft_stage(run),
+        // Un resultado puede no tener código, y una redacción nueva borra los
+        // commits de las tareas: los intentos superados lo recuerdan.
+        has_code: run.attempts.iter().any(|attempt| attempt.passed)
+            || run
+                .change
+                .as_ref()
+                .is_some_and(|change| change.tasks.iter().any(|task| task.commit.is_some())),
         fragments,
     }
 }

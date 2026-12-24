@@ -126,6 +126,8 @@ impl From<CoreError> for AppError {
             CoreError::Json(err) => Self::other(format!(
                 "Los datos guardados no tienen un formato válido: {err}."
             )),
+            CoreError::NoSpecs => Self::other("El proyecto no tiene especificaciones."),
+            CoreError::DriftFailed(message) => Self::other(message),
         }
     }
 }
