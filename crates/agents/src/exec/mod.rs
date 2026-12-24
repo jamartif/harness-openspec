@@ -235,6 +235,14 @@ impl CliAgentRunner {
                         "no se pudo crear la carpeta temporal de Copilot: {err}"
                     ))
                 })?;
+                let user_home = copilot::user_copilot_home();
+                copilot::prepare_home(copilot_home.path(), user_home.as_deref()).map_err(
+                    |err| {
+                        AgentError::Failed(format!(
+                            "no se pudo preparar la sesión de Copilot: {err}"
+                        ))
+                    },
+                )?;
                 let usage_dir = tempfile::TempDir::new().map_err(|err| {
                     AgentError::Failed(format!(
                         "no se pudo crear la carpeta temporal de uso de Copilot: {err}"

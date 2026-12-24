@@ -1,8 +1,9 @@
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::schema::extract_json;
 use super::{
@@ -62,7 +63,62 @@ pub(crate) fn build_args(access: Access, model: &str, usage_file: &Path) -> Vec<
     args
 }
 
-/// Entorno de Copilot: `COPILOT_HOME` temporal vacío por llamada.
+/// Carpeta de Copilot del usuario, leída del entorno de la app.
+pub(crate) fn user_copilot_home() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    var("COPILOT_HOME")
+        .map(PathBuf::from)
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".copilot")))
+}
+
+/// Deja en el `COPILOT_HOME` temporal qué cuenta tiene iniciada el usuario.
+///
+/// Sin esto Copilot no encuentra su sesión del llavero y recurre a la de `gh`,
+/// que puede faltar o ser otra cuenta. Solo pasan host, usuario y tipo: ninguna
+/// credencial ni ajuste. Si no hay datos legibles, la carpeta queda vacía.
+pub(crate) fn prepare_home(runtime_home: &Path, user_home: Option<&Path>) -> io::Result<()> {
+    let Some(identity) = user_home
+        .and_then(|home| fs::read_to_string(home.join("config.json")).ok())
+        .and_then(|text| identity_config(&text))
+    else {
+        return Ok(());
+    };
+    fs::write(runtime_home.join("config.json"), identity.to_string())
+}
+
+fn identity_config(text: &str) -> Option<Value> {
+    // Copilot encabeza el archivo con líneas de comentario.
+    let json: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let config: Value = serde_json::from_str(&json).ok()?;
+    let mut identity = Map::new();
+    if let Some(users) = config.get("loggedInUsers").and_then(Value::as_array) {
+        let users: Vec<Value> = users.iter().filter_map(account).collect();
+        if !users.is_empty() {
+            identity.insert("loggedInUsers".to_owned(), Value::Array(users));
+        }
+    }
+    if let Some(user) = config.get("lastLoggedInUser").and_then(account) {
+        identity.insert("lastLoggedInUser".to_owned(), user);
+    }
+    (!identity.is_empty()).then_some(Value::Object(identity))
+}
+
+fn account(value: &Value) -> Option<Value> {
+    let fields: Map<String, Value> = ["host", "login", "kind"]
+        .into_iter()
+        .filter_map(|key| {
+            let text = value.get(key)?.as_str()?;
+            Some((key.to_owned(), Value::from(text)))
+        })
+        .collect();
+    (fields.contains_key("host") && fields.contains_key("login")).then_some(Value::Object(fields))
+}
+
+/// Entorno de Copilot: `COPILOT_HOME` temporal por llamada.
 pub(crate) fn build_env(
     mut env: Vec<(OsString, OsString)>,
     copilot_home: &Path,
@@ -300,6 +356,38 @@ mod tests {
         }
         args.extend(["read(.env)", "read(.env.*)", "write(.env)", "write(.env.*)"]);
         args.into_iter().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn la_carpeta_temporal_solo_recibe_la_cuenta() {
+        let user = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        prepare_home(runtime.path(), None).unwrap();
+        prepare_home(runtime.path(), Some(user.path())).unwrap();
+        fs::write(user.path().join("config.json"), "no es json").unwrap();
+        prepare_home(runtime.path(), Some(user.path())).unwrap();
+        assert!(!runtime.path().join("config.json").exists());
+
+        fs::write(
+            user.path().join("config.json"),
+            r#"// Aviso de Copilot
+  // otra línea
+{"loggedInUsers":[{"host":"https://github.com","login":"a","kind":"user","token":"SECRETO"},{"login":"sin host"}],
+"lastLoggedInUser":{"host":"https://github.com","login":"a"},
+"copilotTokens":{"x":"SECRETO"},"hooks":{"sessionStart":[]},"trustedFolders":["/"]}"#,
+        )
+        .unwrap();
+        prepare_home(runtime.path(), Some(user.path())).unwrap();
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(runtime.path().join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "loggedInUsers": [{"host": "https://github.com", "login": "a", "kind": "user"}],
+                "lastLoggedInUser": {"host": "https://github.com", "login": "a"}
+            })
+        );
     }
 
     #[test]

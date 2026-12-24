@@ -114,6 +114,9 @@ async fn query_models(
         }
         ExecCli::Copilot => {
             let copilot_home = tempfile::TempDir::new().map_err(|_| ModelsProblem::Failed)?;
+            let user_home = exec::copilot::user_copilot_home();
+            exec::copilot::prepare_home(copilot_home.path(), user_home.as_deref())
+                .map_err(|_| ModelsProblem::Failed)?;
             let env = exec::copilot::build_env(
                 harness_runner::filtered_env(&search_path),
                 copilot_home.path(),

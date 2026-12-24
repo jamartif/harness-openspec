@@ -54,7 +54,7 @@ Salida, un objeto JSON por línea; las que no lo son se ignoran. El orden de dec
 
 Con `Access::EditFiles` se añaden las tres herramientas de edición y `--allow-tool write`. Con `ReadOnly`, `write` va en `--deny-tool`. `apply_patch` es la herramienta de edición de los modelos GPT.
 
-Entorno: `filtered_env` más `COPILOT_HOME`, una carpeta temporal vacía por llamada: evita los *hooks*, extensiones y servidores del usuario y no deja sesiones guardadas. La sesión iniciada está en el llavero de macOS y sigue funcionando. `usage.json` va en otra carpeta temporal.
+Entorno: `filtered_env` más `COPILOT_HOME`, una carpeta temporal por llamada: evita los *hooks*, extensiones y servidores del usuario y no deja sesiones guardadas. Solo contiene un `config.json` con `loggedInUsers` y `lastLoggedInUser` (de cada cuenta, `host`, `login` y `kind`), tomados de la carpeta del usuario (su `COPILOT_HOME` o `~/.copilot`; el archivo empieza con líneas `//`). La credencial sigue en el llavero de macOS y no se copia ningún otro campo. Sin esos datos, Copilot recurre a la sesión de `gh`, que puede faltar o ser otra cuenta, y no declara sus modelos. Si no se pueden leer, la carpeta queda vacía. `usage.json` va en otra carpeta temporal.
 
 Comprobado: lee, busca y edita en la copia; un archivo de fuera, también a través de un enlace simbólico, se deniega; no hay terminal ni red.
 
@@ -83,7 +83,7 @@ Para las dos CLI, en este orden, con un test por fila y `with_truncated` en los 
 ## 6. Modelos disponibles (`models.rs`)
 
 - **Codex:** `codex debug models` (ruta canónica, sin entrada, con el mismo `CODEX_HOME` temporal). Un JSON con `models[]`; se toman los de `visibility == "list"`, `id` = `slug`, `name` = `display_name` o `slug`, en su orden.
-- **Copilot:** `copilot --acp --no-auto-update --disable-builtin-mcps --no-custom-instructions`, con `COPILOT_HOME` temporal. Entrada: dos líneas JSON-RPC, `initialize` (`{"protocolVersion":1,"clientCapabilities":{}}`, id 1) y `session/new` (`{"cwd":<carpeta temporal>,"mcpServers":[]}`, id 2). La respuesta con `id` 2 trae `result.models.availableModels[]` (`modelId`, `name`) o, si falta, `result.configOptions[]` con `id == "model"` y `options[]` (`value`, `name`). Los repetidos se quitan. `error` en esa respuesta es `Failed`. Con la cuenta probada solo ofrece `auto`.
+- **Copilot:** `copilot --acp --no-auto-update --disable-builtin-mcps --no-custom-instructions`, con el mismo `COPILOT_HOME` temporal. Entrada: dos líneas JSON-RPC, `initialize` (`{"protocolVersion":1,"clientCapabilities":{}}`, id 1) y `session/new` (`{"cwd":<carpeta temporal>,"mcpServers":[]}`, id 2). La respuesta con `id` 2 trae `result.models.availableModels[]` (`modelId`, `name`) o, si falta, `result.configOptions[]` con `id == "model"` y `options[]` (`value`, `name`). Los repetidos se quitan. `error` en esa respuesta es `Failed`. Con la cuenta probada solo ofrece `auto`.
 
 El servidor de Copilot termina si se cierra su entrada y no termina solo si se deja abierta. `crates/runner` añade `run_until(spec, cancel, done: impl Fn(&[u8]) -> bool + Send)`: igual que `run`, pero mantiene abierta la entrada y, en cuanto una línea completa de la salida cumple `done`, termina el grupo de procesos y devuelve `Ending::Stopped` con la salida leída. `run` no cambia de comportamiento ni `ProcessSpec` de forma. Donde se usa `run`, `Stopped` es imposible y se trata como error, nunca como éxito (`crates/workspace/src/git.rs`, `crates/core/src/openspec.rs`, `exec/mod.rs`). Si el proceso termina solo antes de cumplir `done`, `Ending::Exited`.
 

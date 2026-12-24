@@ -1225,7 +1225,8 @@ async fn copilot_argumentos_entorno_permisos_uso_y_limpieza() {
     );
     let copilot_home = fake.copilot_home();
     assert!(!copilot_home.is_empty());
-    assert!(fake.copilot_list().is_empty());
+    // Solo puede estar la cuenta del usuario, si este equipo tiene una.
+    assert!(fake.copilot_list().iter().all(|name| name == "config.json"));
     assert!(!Path::new(&copilot_home).exists());
     let usage_dir = Path::new(&usage_path).parent().unwrap();
     assert_ne!(usage_dir, Path::new(&copilot_home));
