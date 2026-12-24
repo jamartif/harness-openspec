@@ -408,6 +408,9 @@ mod tests {
                 files: vec![ChangedFile {
                     path: "src/carrito.js".to_owned(),
                     status: harness_workspace::ChangeStatus::Modified,
+                    old_path: None,
+                    only_additions: false,
+                    binary: false,
                 }],
                 modified_tests: vec!["test/carrito.test.js".to_owned()],
                 checks: vec![CheckResult {
@@ -469,7 +472,8 @@ mod tests {
             r#""diffReviews":[{"kind":"diff","round":2,"summary":"Bien","findings":[]}],"#,
             r#""specFeedback":{"comment":"Más simple","afterCode":true},"#,
             r#""redrafted":true,"diffFixed":false,"#,
-            r#""result":{"files":[{"path":"src/carrito.js","status":"modified"}],"#,
+            r#""result":{"files":[{"path":"src/carrito.js","status":"modified","#,
+            r#""oldPath":null,"onlyAdditions":false,"binary":false}],"#,
             r#""modifiedTests":["test/carrito.test.js"],"#,
             r#""checks":[{"name":"tests","passed":true,"failedBefore":false,"#,
             r#""outputTail":"ok","durationMs":100}]},"#,
@@ -621,6 +625,38 @@ mod tests {
         }))
         .unwrap();
         assert!(!feedback.after_code);
+    }
+
+    #[test]
+    fn run_antiguo_sin_campos_de_changed_file_se_lee() {
+        let literal = r#"{
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición antigua",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "delivered"},
+            "result": {
+                "files": [{"path": "src/app.js", "status": "modified"}],
+                "modifiedTests": ["tests/app.test.js"],
+                "checks": []
+            }
+        }"#;
+        let run: Run = serde_json::from_str(literal).unwrap();
+        let result = run.result.unwrap();
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].path, "src/app.js");
+        assert_eq!(
+            result.files[0].status,
+            harness_workspace::ChangeStatus::Modified
+        );
+        assert_eq!(result.files[0].old_path, None);
+        assert!(!result.files[0].only_additions);
+        assert!(!result.files[0].binary);
     }
 
     #[test]

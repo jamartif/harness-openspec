@@ -75,9 +75,14 @@ pub(super) async fn prepare(
         &run.project.repo,
         &run.project.base_branch,
         &run_branch,
+        cancel,
+        Some(procs),
     )
     .await
-    .map_err(|err| ws_help("No se pudo crear la copia privada", err))?;
+    .map_err(|err| match err {
+        WorkspaceError::Cancelled => PhaseError::Cancelled,
+        other => ws_help("No se pudo crear la copia privada", other),
+    })?;
 
     let base_commit = info.base_commit;
 
