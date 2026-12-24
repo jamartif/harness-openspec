@@ -1,0 +1,1138 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use harness_workspace::{ChangeStatus, Workspace, WorkspaceError};
+use tempfile::tempdir;
+
+fn git_bin() -> PathBuf {
+    let mut dirs = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    for fixed in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        dirs.push(PathBuf::from(fixed));
+    }
+    for dir in dirs {
+        let candidate = dir.join("git");
+        if let Ok(meta) = fs::metadata(&candidate) {
+            if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+                return candidate;
+            }
+        }
+    }
+    panic!("no se encontró git");
+}
+
+fn test_path() -> OsString {
+    let mut dirs = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    for fixed in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        dirs.push(PathBuf::from(fixed));
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| OsString::from("/usr/bin:/bin"))
+}
+
+fn git_command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(git_bin());
+    command.arg("-C").arg(dir).args(args);
+    command.env_clear();
+    command.env("PATH", test_path());
+    command.env("HOME", "/nonexistent");
+    command.env("LANG", "C");
+    command.env("TMPDIR", std::env::temp_dir());
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+    command.env("GIT_CONFIG_NOSYSTEM", "1");
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Output {
+    git_command(dir, args).output().expect("ejecutar git")
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> String {
+    let output = run_git(dir, args);
+    assert!(
+        output.status.success(),
+        "git {:?} falló: {}\n{}",
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn init_repo(path: &Path, branch: &str) {
+    fs::create_dir_all(path).unwrap();
+    git_ok(path, &["init", "-q", "-b", branch]);
+    git_ok(path, &["config", "user.name", "Prueba"]);
+    git_ok(path, &["config", "user.email", "prueba@example.com"]);
+    git_ok(path, &["config", "commit.gpgsign", "false"]);
+}
+
+fn write_file(base: &Path, rel: &str, content: &str) {
+    let path = base.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn commit_all(dir: &Path, message: &str) {
+    git_ok(dir, &["add", "-A"]);
+    git_ok(
+        dir,
+        &["-c", "commit.gpgsign=false", "commit", "-q", "-m", message],
+    );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RepoSnapshot {
+    head: String,
+    branch: String,
+    refs: String,
+    config: Vec<u8>,
+    index: Vec<u8>,
+    status: Vec<u8>,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+fn collect_files(base: &Path, dir: &Path, rel: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let rel_path = if rel.as_os_str().is_empty() {
+            PathBuf::from(&name)
+        } else {
+            rel.join(&name)
+        };
+        if rel.as_os_str().is_empty() && name == ".git" {
+            continue;
+        }
+        let meta = fs::symlink_metadata(entry.path()).unwrap();
+        if meta.file_type().is_symlink() {
+            let target = fs::read_link(entry.path()).unwrap();
+            let mut value = Vec::from(b"LINK:".as_slice());
+            value.extend_from_slice(target.as_os_str().as_bytes());
+            out.insert(rel_path.to_string_lossy().into_owned(), value);
+        } else if meta.file_type().is_dir() {
+            collect_files(base, &entry.path(), &rel_path, out);
+        } else {
+            out.insert(
+                rel_path.to_string_lossy().into_owned(),
+                fs::read(entry.path()).unwrap(),
+            );
+        }
+    }
+    let _ = base;
+}
+
+fn snapshot_repo(repo: &Path) -> RepoSnapshot {
+    let head = git_ok(repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let branch = git_ok(repo, &["symbolic-ref", "--short", "HEAD"])
+        .trim()
+        .to_string();
+    let refs = git_ok(repo, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let status = run_git(
+        repo,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ],
+    )
+    .stdout;
+    let config = fs::read(repo.join(".git/config")).unwrap();
+    let index = fs::read(repo.join(".git/index")).unwrap();
+    let mut files = BTreeMap::new();
+    collect_files(repo, repo, Path::new(""), &mut files);
+    RepoSnapshot {
+        head,
+        branch,
+        refs,
+        config,
+        index,
+        status,
+        files,
+    }
+}
+
+fn base_repo(tmp: &Path) -> PathBuf {
+    let repo = tmp.join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "a.txt", "uno\n");
+    write_file(&repo, "docs/nota.txt", "nota\n");
+    commit_all(&repo, "inicial");
+    repo
+}
+
+async fn create_workspace(tmp: &Path, repo: &Path) -> (Workspace, harness_workspace::SourceInfo) {
+    let root = tmp.join("workspace");
+    Workspace::create(&root, repo, "main", "harness/1")
+        .await
+        .expect("crear copia")
+}
+
+async fn work_files(ws: &Workspace) -> BTreeMap<String, ChangeStatus> {
+    ws.changed_files()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|file| (file.path, file.status))
+        .collect()
+}
+
+#[tokio::test]
+async fn crear_y_entregar_deja_origen_intacto() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "a.txt", "uno\n");
+    write_file(&repo, "carpeta con espacios/ñandú.txt", "tilde\n");
+    write_file(&repo, "script.sh", "#!/bin/sh\necho hola\n");
+    fs::set_permissions(repo.join("script.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    commit_all(&repo, "inicial");
+
+    let before = snapshot_repo(&repo);
+    let (ws, info) = Workspace::create(tmp.path().join("workspace"), &repo, "main", "harness/1")
+        .await
+        .unwrap();
+    assert!(!info.dirty);
+    assert_eq!(info.base_commit, before.head);
+    assert_eq!(snapshot_repo(&repo), before);
+    assert_eq!(
+        git_ok(&ws.work(), &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "harness/1"
+    );
+
+    let push = run_git(&ws.work(), &["push", "origin", "harness/1"]);
+    assert!(!push.status.success(), "el push desde la copia debe fallar");
+    assert_eq!(snapshot_repo(&repo), before);
+
+    write_file(&ws.work(), "a.txt", "cambio\n");
+    let new_commit = ws.commit("cambio").await.unwrap();
+    ws.deliver(&repo, "harness/1").await.unwrap();
+
+    let after = snapshot_repo(&repo);
+    assert_eq!(after.head, before.head);
+    assert_eq!(after.branch, before.branch);
+    assert_eq!(after.config, before.config);
+    assert_eq!(after.index, before.index);
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.files, before.files);
+    let before_lines: Vec<&str> = before.refs.lines().collect();
+    let mut after_lines: Vec<&str> = after.refs.lines().collect();
+    let expected_line = format!("refs/heads/harness/1 {new_commit}");
+    assert!(after_lines.contains(&expected_line.as_str()));
+    after_lines.retain(|line| *line != expected_line);
+    assert_eq!(after_lines, before_lines);
+    assert_eq!(
+        git_ok(&repo, &["rev-parse", "refs/heads/harness/1"])
+            .trim()
+            .to_string(),
+        new_commit
+    );
+
+    ws.deliver(&repo, "harness/1").await.unwrap();
+    assert_eq!(snapshot_repo(&repo), after);
+}
+
+#[tokio::test]
+async fn origen_sucio_no_se_incluye_y_queda_intacto() {
+    let tmp = tempdir().unwrap();
+    let repo = base_repo(tmp.path());
+    write_file(&repo, "a.txt", "local\n");
+    write_file(&repo, "sin-commit.txt", "untracked\n");
+    let before = snapshot_repo(&repo);
+
+    let (ws, info) = create_workspace(tmp.path(), &repo).await;
+    assert!(info.dirty);
+    assert_eq!(info.base_commit, before.head);
+    assert_eq!(
+        fs::read_to_string(ws.work().join("a.txt")).unwrap(),
+        "uno\n"
+    );
+    assert!(!ws.work().join("sin-commit.txt").exists());
+    assert_eq!(snapshot_repo(&repo), before);
+}
+
+#[tokio::test]
+async fn crear_errores_basicos_y_raiz_a_medias() {
+    let tmp = tempdir().unwrap();
+    let no_repo = tmp.path().join("no-repo");
+    fs::create_dir_all(&no_repo).unwrap();
+    let err = Workspace::create(tmp.path().join("w1"), &no_repo, "main", "harness/1")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::NotARepository(_)));
+
+    let vacio = tmp.path().join("vacio");
+    init_repo(&vacio, "main");
+    let err = Workspace::create(tmp.path().join("w2"), &vacio, "main", "harness/1")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::NoCommits));
+
+    let repo = base_repo(tmp.path());
+    let before = snapshot_repo(&repo);
+    let err = Workspace::create(tmp.path().join("w3"), &repo, "noexiste", "harness/1")
+        .await
+        .unwrap_err();
+    match err {
+        WorkspaceError::BranchNotFound(name) => assert_eq!(name, "noexiste"),
+        other => panic!("error inesperado: {other}"),
+    }
+    let err = Workspace::create(tmp.path().join("w4"), &repo, "-main", "harness/1")
+        .await
+        .unwrap_err();
+    match err {
+        WorkspaceError::BranchNotFound(name) => assert_eq!(name, "-main"),
+        other => panic!("error inesperado: {other}"),
+    }
+    let err = Workspace::create(tmp.path().join("w5"), &repo, "main", "-mala")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::Git(_)));
+    assert_eq!(snapshot_repo(&repo), before);
+
+    let parcial = tmp.path().join("parcial");
+    write_file(&parcial, "git/resto.txt", "viejo\n");
+    write_file(&parcial, "work/viejo.txt", "viejo\n");
+    let (ws, _) = Workspace::create(&parcial, &repo, "main", "harness/1")
+        .await
+        .unwrap();
+    assert!(ws.work().join("a.txt").exists());
+    assert!(!ws.work().join("viejo.txt").exists());
+}
+
+#[tokio::test]
+async fn unshield_restaura_git_aunque_el_agente_lo_sustituya() {
+    let tmp = tempdir().unwrap();
+    let repo = base_repo(tmp.path());
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+
+    ws.shield().unwrap();
+    assert!(!ws.work().join(".git").exists());
+    let outside = tmp.path().join("outside");
+    write_file(&outside, "marca.txt", "intacto\n");
+    symlink(&outside, ws.work().join(".git")).unwrap();
+    ws.unshield().unwrap();
+    let git_file = ws.work().join(".git");
+    let meta = fs::symlink_metadata(&git_file).unwrap();
+    assert!(meta.file_type().is_file());
+    let content = fs::read_to_string(&git_file).unwrap();
+    assert!(content.starts_with("gitdir: "));
+    assert!(content.contains(ws.root.join("git").to_string_lossy().as_ref()));
+    assert_eq!(
+        fs::read_to_string(outside.join("marca.txt")).unwrap(),
+        "intacto\n"
+    );
+    git_ok(&ws.work(), &["status", "--porcelain"]);
+
+    ws.shield().unwrap();
+    write_file(&ws.work(), ".git/restos.txt", "x\n");
+    ws.unshield().unwrap();
+    assert!(fs::symlink_metadata(&git_file)
+        .unwrap()
+        .file_type()
+        .is_file());
+    git_ok(&ws.work(), &["status", "--porcelain"]);
+
+    let outside_file = tmp.path().join("fuera.txt");
+    fs::write(&outside_file, "no tocar\n").unwrap();
+    fs::remove_file(&git_file).unwrap();
+    symlink(&outside_file, &git_file).unwrap();
+    ws.unshield().unwrap();
+    assert!(fs::symlink_metadata(&git_file)
+        .unwrap()
+        .file_type()
+        .is_file());
+    assert_eq!(fs::read_to_string(&outside_file).unwrap(), "no tocar\n");
+    ws.unshield().unwrap();
+    git_ok(&ws.work(), &["status", "--porcelain"]);
+}
+
+#[tokio::test]
+async fn shield_aparta_enlaces_env_y_config_y_unshield_restaura() {
+    let tmp = tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    write_file(&outside, "secreto.txt", "afuera\n");
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "normal.txt", "normal\n");
+    write_file(&repo, "sub/archivo.txt", "sub\n");
+    write_file(&repo, ".env", "SECRETO=1\n");
+    write_file(&repo, ".env.example", "EJEMPLO=1\n");
+    write_file(&repo, "sub/.env", "SUB=1\n");
+    write_file(&repo, "opencode.json", "{}\n");
+    write_file(&repo, "opencode.jsonc", "{}\n");
+    write_file(&repo, "nested/opencode.json", "{}\n");
+    write_file(&repo, ".mcp.json", "{}\n");
+    write_file(&repo, "nested/.opencode/config.json", "{}\n");
+    write_file(&repo, "node_modules/opencode.json", "no mover\n");
+    write_file(&repo, "node_modules/.env", "NM=1\n");
+    symlink("normal.txt", repo.join("enlace-interno")).unwrap();
+    symlink(outside.join("secreto.txt"), repo.join("enlace-fuera")).unwrap();
+    symlink("noexiste", repo.join("enlace-roto")).unwrap();
+    symlink(".env", repo.join("enlace-env")).unwrap();
+    symlink("nested/.opencode/config.json", repo.join("enlace-opencode")).unwrap();
+    symlink("enlace-fuera", repo.join("enlace-b")).unwrap();
+    symlink("enlace-b", repo.join("enlace-a")).unwrap();
+    symlink("sub/../.env", repo.join("enlace-dotdot")).unwrap();
+    symlink(&outside, repo.join("enlace-dir-fuera")).unwrap();
+    commit_all(&repo, "inicial");
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+    ws.shield().unwrap();
+
+    assert!(!work.join(".git").exists());
+    assert!(work.join("normal.txt").exists());
+    assert!(work.join("sub/archivo.txt").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("node_modules/opencode.json")).unwrap(),
+        "no mover\n"
+    );
+    for gone in [
+        ".env",
+        ".env.example",
+        "sub/.env",
+        "node_modules/.env",
+        "opencode.json",
+        "opencode.jsonc",
+        "nested/opencode.json",
+        ".mcp.json",
+        "nested/.opencode",
+        "enlace-fuera",
+        "enlace-roto",
+        "enlace-env",
+        "enlace-opencode",
+        "enlace-b",
+        "enlace-a",
+        "enlace-dotdot",
+        "enlace-dir-fuera",
+    ] {
+        assert!(
+            fs::symlink_metadata(work.join(gone)).is_err(),
+            "{gone} debería estar apartado"
+        );
+    }
+    assert!(fs::symlink_metadata(work.join("enlace-interno")).is_ok());
+    assert_eq!(
+        fs::read_link(work.join("enlace-interno")).unwrap(),
+        PathBuf::from("normal.txt")
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("secreto.txt")).unwrap(),
+        "afuera\n"
+    );
+
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(ws.root.join("shield.json")).unwrap()).unwrap();
+    let entries = json.as_array().unwrap();
+    let find = |path: &str| {
+        entries
+            .iter()
+            .find(|entry| entry["path"].as_str() == Some(path))
+            .unwrap_or_else(|| panic!("falta {path} en shield.json"))
+    };
+    let moved_opencode = find("nested/.opencode");
+    assert_eq!(moved_opencode["kind"].as_str(), Some("moved"));
+    let stored = moved_opencode["stored"].as_str().unwrap();
+    assert!(ws.root.join(stored).is_dir());
+    assert!(entries
+        .iter()
+        .all(|entry| entry["path"].as_str() != Some("nested/.opencode/config.json")));
+    assert!(entries
+        .iter()
+        .all(|entry| entry["path"].as_str() != Some("node_modules/opencode.json")));
+    assert_eq!(find("node_modules/.env")["kind"].as_str(), Some("moved"));
+    assert_eq!(find("enlace-fuera")["kind"].as_str(), Some("link"));
+    assert!(find("enlace-fuera")["target"].as_str().is_some());
+    assert!(entries.iter().all(|entry| match entry["kind"].as_str() {
+        Some("moved") => ws.root.join(entry["stored"].as_str().unwrap()).exists(),
+        Some("link") => entry["target"].as_str().is_some(),
+        _ => false,
+    }));
+
+    ws.shield().unwrap();
+    assert!(ws.root.join("shield.json").exists());
+    assert!(!work.join(".git").exists());
+    assert!(!work.join(".env").exists());
+    ws.unshield().unwrap();
+
+    assert!(fs::symlink_metadata(work.join(".git"))
+        .unwrap()
+        .file_type()
+        .is_file());
+    assert_eq!(
+        fs::read_to_string(work.join(".env")).unwrap(),
+        "SECRETO=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".env.example")).unwrap(),
+        "EJEMPLO=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("sub/.env")).unwrap(),
+        "SUB=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("node_modules/.env")).unwrap(),
+        "NM=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("opencode.json")).unwrap(),
+        "{}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("nested/.opencode/config.json")).unwrap(),
+        "{}\n"
+    );
+    assert_eq!(
+        fs::read_link(work.join("enlace-fuera")).unwrap(),
+        outside.join("secreto.txt")
+    );
+    assert_eq!(
+        fs::read_link(work.join("enlace-roto")).unwrap(),
+        PathBuf::from("noexiste")
+    );
+    assert_eq!(
+        fs::read_link(work.join("enlace-env")).unwrap(),
+        PathBuf::from(".env")
+    );
+    assert_eq!(
+        fs::read_link(work.join("enlace-a")).unwrap(),
+        PathBuf::from("enlace-b")
+    );
+    assert_eq!(
+        fs::read_link(work.join("enlace-dotdot")).unwrap(),
+        PathBuf::from("sub/../.env")
+    );
+    assert_eq!(
+        fs::read_link(work.join("enlace-dir-fuera")).unwrap(),
+        outside
+    );
+    assert!(!ws.root.join("shield.json").exists());
+    assert!(!ws.root.join("hidden").exists());
+    ws.unshield().unwrap();
+    assert!(work.join(".env").exists());
+}
+
+#[tokio::test]
+async fn unshield_tras_shield_interrumpido_en_cada_paso() {
+    let tmp = tempdir().unwrap();
+    let repo = base_repo(tmp.path());
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+
+    // shield.json escrito, nada movido todavía.
+    fs::remove_file(work.join(".git")).unwrap();
+    write_file(&work, "f1.txt", "uno\n");
+    symlink("f1.txt", work.join("enlace")).unwrap();
+    write_file(
+        &ws.root,
+        "shield.json",
+        r#"[{"path":"f1.txt","kind":"moved","stored":"hidden/0"},{"path":"enlace","kind":"link","target":"f1.txt"}]"#,
+    );
+    ws.unshield().unwrap();
+    assert_eq!(fs::read_to_string(work.join("f1.txt")).unwrap(), "uno\n");
+    assert_eq!(
+        fs::read_link(work.join("enlace")).unwrap(),
+        PathBuf::from("f1.txt")
+    );
+    assert!(fs::symlink_metadata(work.join(".git"))
+        .unwrap()
+        .file_type()
+        .is_file());
+    assert!(!ws.root.join("shield.json").exists());
+
+    // A mitad: f2 ya movido, f3 todavía en su sitio.
+    write_file(&work, "f2.txt", "dos\n");
+    write_file(&work, "f3.txt", "tres\n");
+    write_file(&ws.root, "hidden/0", "dos\n");
+    fs::remove_file(work.join("f2.txt")).unwrap();
+    fs::remove_file(work.join(".git")).unwrap();
+    write_file(
+        &ws.root,
+        "shield.json",
+        r#"[{"path":"f2.txt","kind":"moved","stored":"hidden/0"},{"path":"f3.txt","kind":"moved","stored":"hidden/1"}]"#,
+    );
+    ws.unshield().unwrap();
+    assert_eq!(fs::read_to_string(work.join("f2.txt")).unwrap(), "dos\n");
+    assert_eq!(fs::read_to_string(work.join("f3.txt")).unwrap(), "tres\n");
+    assert!(!ws.root.join("hidden").exists());
+    assert!(!ws.root.join("shield.json").exists());
+}
+
+#[tokio::test]
+async fn unshield_no_pierde_originales_ni_sigue_enlaces() {
+    let tmp = tempdir().unwrap();
+    let repo = base_repo(tmp.path());
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+    let outside = tmp.path().join("outside");
+    write_file(&outside, "file.txt", "afuera\n");
+    write_file(&outside, "target.txt", "fuera\n");
+    write_file(&outside, "normal.txt", "afuera-normal\n");
+
+    // Original en hidden/0; el agente convirtió docs en un enlace a outside.
+    write_file(&ws.root, "hidden/0", "original docs\n");
+    write_file(&ws.root, "hidden/1", "original secreto\n");
+    write_file(
+        &ws.root,
+        "shield.json",
+        r#"[{"path":"docs/file.txt","kind":"moved","stored":"hidden/0"},{"path":"secreto.txt","kind":"moved","stored":"hidden/1"},{"path":"enlace","kind":"link","target":"normal.txt"}]"#,
+    );
+    fs::remove_dir_all(work.join("docs")).unwrap();
+    symlink(&outside, work.join("docs")).unwrap();
+    symlink(outside.join("target.txt"), work.join("secreto.txt")).unwrap();
+    write_file(&work, "enlace", "intruso\n");
+    fs::remove_file(work.join(".git")).unwrap();
+
+    ws.unshield().unwrap();
+    assert!(!fs::symlink_metadata(work.join("docs"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        fs::read_to_string(work.join("docs/file.txt")).unwrap(),
+        "original docs\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("secreto.txt")).unwrap(),
+        "original secreto\n"
+    );
+    assert_eq!(
+        fs::read_link(work.join("enlace")).unwrap(),
+        PathBuf::from("normal.txt")
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("file.txt")).unwrap(),
+        "afuera\n"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("target.txt")).unwrap(),
+        "fuera\n"
+    );
+
+    // Estado parcial de unshield: un stored ya restaurado y otro pendiente.
+    write_file(&work, "parcial-a.txt", "a\n");
+    write_file(&ws.root, "hidden/1", "b\n");
+    write_file(
+        &ws.root,
+        "shield.json",
+        r#"[{"path":"parcial-a.txt","kind":"moved","stored":"hidden/0"},{"path":"parcial-b.txt","kind":"moved","stored":"hidden/1"}]"#,
+    );
+    ws.unshield().unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join("parcial-a.txt")).unwrap(),
+        "a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("parcial-b.txt")).unwrap(),
+        "b\n"
+    );
+    ws.unshield().unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join("parcial-a.txt")).unwrap(),
+        "a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("parcial-b.txt")).unwrap(),
+        "b\n"
+    );
+}
+
+#[tokio::test]
+async fn sanitize_edits_deshace_rutas_protegidas_y_enlaces() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "openspec/changes/cambio/spec.md", "original\n");
+    write_file(&repo, "openspec/tasks.md", "tareas\n");
+    write_file(&repo, "opencode.json", "config\n");
+    write_file(&repo, ".opencode/plugin.js", "plugin\n");
+    write_file(&repo, ".mcp.json", "mcp\n");
+    write_file(&repo, "src/app.txt", "app\n");
+    write_file(&repo, "src/otro.txt", "otro\n");
+    write_file(&repo, ".gitignore", "openspec/ignorado.md\n");
+    symlink("app.txt", repo.join("src/enlace")).unwrap();
+    symlink("app.txt", repo.join("src/enlace2")).unwrap();
+    commit_all(&repo, "inicial");
+    let base = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+    let outside = tmp.path().join("outside");
+    write_file(&outside, "app.txt", "afuera\n");
+
+    write_file(&work, "openspec/changes/cambio/spec.md", "cambiada\n");
+    fs::remove_file(work.join("openspec/tasks.md")).unwrap();
+    write_file(&work, "openspec/nuevo.md", "nuevo\n");
+    write_file(&work, "openspec/carpeta/nuevo.md", "nuevo\n");
+    write_file(&work, "openspec/ignorado.md", "ignorado\n");
+    write_file(&work, "opencode.json", "hostil\n");
+    fs::remove_file(work.join(".opencode/plugin.js")).unwrap();
+    write_file(&work, ".opencode/nuevo.js", "hostil\n");
+    write_file(&work, "sub/opencode.jsonc", "hostil\n");
+    write_file(&work, "sub/.mcp.json", "hostil\n");
+    write_file(&work, "sub/.opencode/x.js", "hostil\n");
+    write_file(&work, "node_modules/opencode.json", "exento\n");
+    write_file(&work, ".env", "SECRETO=no-tocar\n");
+    write_file(&work, "src/nuevo.txt", "conservar\n");
+    symlink(outside.join("app.txt"), work.join("src/enlace-nuevo")).unwrap();
+    fs::remove_file(work.join("src/enlace")).unwrap();
+    symlink(outside.join("app.txt"), work.join("src/enlace")).unwrap();
+    fs::remove_file(work.join("src/enlace2")).unwrap();
+    write_file(&work, "src/enlace2", "reemplazo\n");
+    fs::remove_file(work.join("src/app.txt")).unwrap();
+    symlink(outside.join("app.txt"), work.join("src/app.txt")).unwrap();
+
+    let warnings = ws.sanitize_edits().await.unwrap();
+
+    assert_eq!(
+        fs::read_to_string(work.join("openspec/changes/cambio/spec.md")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("openspec/tasks.md")).unwrap(),
+        "tareas\n"
+    );
+    assert!(!work.join("openspec/nuevo.md").exists());
+    assert!(!work.join("openspec/carpeta/nuevo.md").exists());
+    assert!(!work.join("openspec/ignorado.md").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("opencode.json")).unwrap(),
+        "config\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".opencode/plugin.js")).unwrap(),
+        "plugin\n"
+    );
+    assert!(!work.join(".opencode/nuevo.js").exists());
+    assert!(!work.join("sub/opencode.jsonc").exists());
+    assert!(!work.join("sub/.mcp.json").exists());
+    assert!(!work.join("sub/.opencode").exists());
+    assert_eq!(fs::read_to_string(work.join(".mcp.json")).unwrap(), "mcp\n");
+    assert_eq!(
+        fs::read_to_string(work.join("node_modules/opencode.json")).unwrap(),
+        "exento\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join(".env")).unwrap(),
+        "SECRETO=no-tocar\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("src/nuevo.txt")).unwrap(),
+        "conservar\n"
+    );
+    assert!(fs::symlink_metadata(work.join("src/enlace-nuevo")).is_err());
+    assert_eq!(
+        fs::read_link(work.join("src/enlace")).unwrap(),
+        PathBuf::from("app.txt")
+    );
+    assert_eq!(
+        fs::read_link(work.join("src/enlace2")).unwrap(),
+        PathBuf::from("app.txt")
+    );
+    assert!(!fs::symlink_metadata(work.join("src/app.txt"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        fs::read_to_string(work.join("src/app.txt")).unwrap(),
+        "app\n"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("app.txt")).unwrap(),
+        "afuera\n"
+    );
+    let warning_paths: Vec<&str> = warnings
+        .iter()
+        .map(|warning| {
+            warning
+                .split_once(": ")
+                .map_or(warning.as_str(), |(_, path)| path)
+        })
+        .collect();
+    for expected in [
+        "openspec/changes/cambio/spec.md",
+        "openspec/tasks.md",
+        "openspec/nuevo.md",
+        "openspec/carpeta/nuevo.md",
+        "openspec/ignorado.md",
+        "opencode.json",
+        ".opencode/plugin.js",
+        ".opencode/nuevo.js",
+        "sub/opencode.jsonc",
+        "sub/.mcp.json",
+        "src/enlace-nuevo",
+        "src/enlace",
+        "src/enlace2",
+        "src/app.txt",
+    ] {
+        let count = warning_paths
+            .iter()
+            .filter(|path| **path == expected)
+            .count();
+        assert_eq!(count, 1, "aviso único para {expected}: {warnings:?}");
+    }
+    assert!(warning_paths.iter().all(|path| *path != ".env"));
+    assert!(warning_paths.iter().all(|path| *path != "src/nuevo.txt"));
+    assert!(warning_paths
+        .iter()
+        .all(|path| !path.starts_with("node_modules")));
+
+    let changed = ws.changed_files().await.unwrap();
+    let map: BTreeMap<String, ChangeStatus> = changed
+        .into_iter()
+        .map(|file| (file.path, file.status))
+        .collect();
+    assert_eq!(map.get("src/nuevo.txt"), Some(&ChangeStatus::Added));
+    assert_eq!(map.get("src/app.txt"), None);
+    assert_eq!(map.get("openspec/nuevo.md"), None);
+    let _ = base;
+}
+
+#[tokio::test]
+async fn changed_files_commit_diff_y_read_tracked_con_rutas_especiales() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "a.txt", "uno\n");
+    write_file(&repo, "borrar.txt", "borrar\n");
+    write_file(&repo, "carpeta con espacios/ñandú.txt", "tilde\n");
+    write_file(&repo, "raro [x]*.txt", "glob\n");
+    write_file(&repo, "script.sh", "#!/bin/sh\nexit 0\n");
+    fs::set_permissions(repo.join("script.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("a.txt", repo.join("enlace")).unwrap();
+    commit_all(&repo, "inicial");
+    let initial = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let (ws, info) = create_workspace(tmp.path(), &repo).await;
+    assert_eq!(info.base_commit, initial);
+    assert!(ws.changed_files().await.unwrap().is_empty());
+
+    assert_eq!(
+        ws.read_tracked("carpeta con espacios/ñandú.txt")
+            .await
+            .unwrap(),
+        Some(b"tilde\n".to_vec())
+    );
+    assert_eq!(
+        ws.read_tracked("raro [x]*.txt").await.unwrap(),
+        Some(b"glob\n".to_vec())
+    );
+    assert_eq!(ws.read_tracked("raro*.txt").await.unwrap(), None);
+    assert_eq!(ws.read_tracked("enlace").await.unwrap(), None);
+    assert_eq!(ws.read_tracked("carpeta con espacios").await.unwrap(), None);
+    assert_eq!(ws.read_tracked("noexiste.txt").await.unwrap(), None);
+    assert_eq!(
+        ws.read_tracked("script.sh").await.unwrap(),
+        Some(b"#!/bin/sh\nexit 0\n".to_vec())
+    );
+
+    write_file(&ws.work(), "a.txt", "dos\n");
+    fs::remove_file(ws.work().join("borrar.txt")).unwrap();
+    fs::rename(
+        ws.work().join("raro [x]*.txt"),
+        ws.work().join("renombrado [y]*.txt"),
+    )
+    .unwrap();
+    write_file(&ws.work(), "nuevo [z].txt", "nuevo\n");
+    let map = work_files(&ws).await;
+    assert_eq!(map.get("a.txt"), Some(&ChangeStatus::Modified));
+    assert_eq!(map.get("borrar.txt"), Some(&ChangeStatus::Deleted));
+    assert_eq!(map.get("renombrado [y]*.txt"), Some(&ChangeStatus::Renamed));
+    assert!(!map.contains_key("raro [x]*.txt"));
+    assert_eq!(map.get("nuevo [z].txt"), Some(&ChangeStatus::Added));
+    assert_eq!(map.len(), 4);
+
+    let tree_before = ws.head_tree().await.unwrap();
+    assert_eq!(
+        tree_before,
+        git_ok(&ws.work(), &["rev-parse", "HEAD^{tree}"]).trim()
+    );
+    let new_commit = ws.commit("cambios").await.unwrap();
+    assert_ne!(new_commit, initial);
+    let tree_after = ws.head_tree().await.unwrap();
+    assert_ne!(tree_after, tree_before);
+    assert_eq!(
+        ws.commit("vacío").await.unwrap(),
+        new_commit,
+        "sin cambios devuelve HEAD sin commit vacío"
+    );
+    assert_eq!(
+        git_ok(&ws.work(), &["rev-list", "--count", "HEAD"]).trim(),
+        "2"
+    );
+    assert!(ws.changed_files().await.unwrap().is_empty());
+    assert_eq!(
+        ws.read_tracked("renombrado [y]*.txt").await.unwrap(),
+        Some(b"glob\n".to_vec())
+    );
+    assert_eq!(ws.read_tracked("raro [x]*.txt").await.unwrap(), None);
+
+    let diff = ws.diff(&initial).await.unwrap();
+    let diff_map: BTreeMap<String, ChangeStatus> = diff
+        .files
+        .into_iter()
+        .map(|file| (file.path, file.status))
+        .collect();
+    assert_eq!(diff_map.get("a.txt"), Some(&ChangeStatus::Modified));
+    assert_eq!(diff_map.get("borrar.txt"), Some(&ChangeStatus::Deleted));
+    assert_eq!(
+        diff_map.get("renombrado [y]*.txt"),
+        Some(&ChangeStatus::Renamed)
+    );
+    assert_eq!(diff_map.get("nuevo [z].txt"), Some(&ChangeStatus::Added));
+    assert_eq!(diff_map.len(), 4);
+    assert!(diff.patch.contains("dos"));
+    assert!(diff.patch.contains("nuevo"));
+}
+
+#[tokio::test]
+async fn reset_y_discard_conservan_ignorados_y_quitan_repo_anidado() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, ".gitignore", "ignorado/\n");
+    write_file(&repo, "a.txt", "original\n");
+    write_file(&repo, "b.txt", "be\n");
+    commit_all(&repo, "inicial");
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    let work = ws.work();
+
+    write_file(&work, "a.txt", "modificado\n");
+    write_file(&work, "sin-seguimiento.txt", "nuevo\n");
+    write_file(&work, "ignorado/archivo.txt", "ignorado\n");
+    let nested = work.join("anidado");
+    init_repo(&nested, "main");
+    write_file(&nested, "dentro.txt", "dentro\n");
+    let discarded = ws.reset("HEAD").await.unwrap();
+    assert!(discarded.contains(&"a.txt".to_string()));
+    assert!(discarded.contains(&"sin-seguimiento.txt".to_string()));
+    assert!(discarded.contains(&"anidado".to_string()));
+    assert_eq!(
+        fs::read_to_string(work.join("a.txt")).unwrap(),
+        "original\n"
+    );
+    assert!(!work.join("sin-seguimiento.txt").exists());
+    assert!(!work.join("anidado").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("ignorado/archivo.txt")).unwrap(),
+        "ignorado\n"
+    );
+
+    write_file(&work, "a.txt", "etapa\n");
+    ws.stage_all().await.unwrap();
+    write_file(&work, "a.txt", "sin-etapa\n");
+    write_file(&work, "sin-seguimiento.txt", "nuevo\n");
+    write_file(&work, "ignorado/otro.txt", "sigue\n");
+    let nested2 = work.join("anidado2");
+    init_repo(&nested2, "main");
+    write_file(&nested2, "dentro.txt", "dentro\n");
+    ws.discard_unstaged().await.unwrap();
+    assert_eq!(fs::read_to_string(work.join("a.txt")).unwrap(), "etapa\n");
+    assert!(!work.join("sin-seguimiento.txt").exists());
+    assert!(!work.join("anidado2").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("ignorado/otro.txt")).unwrap(),
+        "sigue\n"
+    );
+
+    let discarded = ws.reset("HEAD").await.unwrap();
+    assert!(discarded.contains(&"a.txt".to_string()));
+    assert_eq!(
+        fs::read_to_string(work.join("a.txt")).unwrap(),
+        "original\n"
+    );
+    assert!(work.join("ignorado/otro.txt").exists());
+    let _ = git_ok(&work, &["status", "--porcelain"]);
+}
+
+#[tokio::test]
+async fn entrega_rama_ocupada_y_reintento() {
+    let tmp = tempdir().unwrap();
+    let repo = base_repo(tmp.path());
+    let initial = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    write_file(&ws.work(), "a.txt", "entregado\n");
+    let delivered = ws.commit("entrega").await.unwrap();
+
+    git_ok(&repo, &["branch", "harness/1", &initial]);
+    let before = snapshot_repo(&repo);
+    let err = ws.deliver(&repo, "harness/1").await.unwrap_err();
+    match err {
+        WorkspaceError::BranchExists(name) => assert_eq!(name, "harness/1"),
+        other => panic!("error inesperado: {other}"),
+    }
+    assert_eq!(snapshot_repo(&repo), before);
+    assert_eq!(
+        git_ok(&repo, &["rev-parse", "refs/heads/harness/1"])
+            .trim()
+            .to_string(),
+        initial
+    );
+
+    git_ok(&repo, &["branch", "-D", "harness/1"]);
+    ws.deliver(&repo, "harness/1").await.unwrap();
+    assert_eq!(
+        git_ok(&repo, &["rev-parse", "refs/heads/harness/1"])
+            .trim()
+            .to_string(),
+        delivered
+    );
+    let after = snapshot_repo(&repo);
+    ws.deliver(&repo, "harness/1").await.unwrap();
+    assert_eq!(snapshot_repo(&repo), after);
+}
+
+#[tokio::test]
+async fn ajustes_globales_hostiles_no_afectan_a_la_copia() {
+    let tmp = tempdir().unwrap();
+    let marker = tmp.path().join("external-called");
+    let script = tmp.path().join("external.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = tmp.path().join("gitconfig");
+    let content = format!(
+        "[status]\n\tshowUntrackedFiles = no\n[diff]\n\texternal = {}\n[commit]\n\tgpgsign = true\n",
+        script.display()
+    );
+    fs::write(&config, &content).unwrap();
+    fs::write(tmp.path().join(".gitconfig"), &content).unwrap();
+
+    let exe = std::env::current_exe().unwrap();
+    let output = Command::new(exe)
+        .arg("hostile_global_config_child")
+        .arg("--exact")
+        .arg("--nocapture")
+        .env("HARNESS_WORKSPACE_CHILD", "hostile")
+        .env("HOME", tmp.path())
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "el hijo falló:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!marker.exists(), "git diff external no debió ejecutarse");
+}
+
+#[tokio::test]
+async fn hostile_global_config_child() {
+    if std::env::var("HARNESS_WORKSPACE_CHILD").ok().as_deref() != Some("hostile") {
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    write_file(&repo, "a.txt", "uno\n");
+    commit_all(&repo, "inicial");
+    write_file(&repo, "sucio.txt", "sin commit\n");
+    let before = snapshot_repo(&repo);
+
+    let (ws, info) = create_workspace(tmp.path(), &repo).await;
+    assert!(info.dirty, "status debe ver el archivo sin seguimiento");
+    assert_eq!(snapshot_repo(&repo), before);
+
+    write_file(&ws.work(), "a.txt", "modificado\n");
+    write_file(&ws.work(), "nuevo.txt", "nuevo\n");
+    let map = work_files(&ws).await;
+    assert_eq!(map.get("a.txt"), Some(&ChangeStatus::Modified));
+    assert_eq!(map.get("nuevo.txt"), Some(&ChangeStatus::Added));
+
+    let diff = ws.diff("HEAD").await.unwrap();
+    assert!(diff.patch.contains("modificado"));
+    assert!(!tmp.path().join("external-called").exists());
+
+    let committed = ws.commit("cambio").await.unwrap();
+    assert_ne!(committed, before.head);
+    assert!(ws.changed_files().await.unwrap().is_empty());
+    let diff = ws.diff(&before.head).await.unwrap();
+    assert!(diff.patch.contains("nuevo"));
+    assert!(!tmp.path().join("external-called").exists());
+}
+
+#[tokio::test]
+async fn identidad_por_defecto_si_origen_no_configura() {
+    let tmp = tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let output = Command::new(exe)
+        .arg("default_identity_child")
+        .arg("--exact")
+        .arg("--nocapture")
+        .env("HARNESS_WORKSPACE_CHILD", "identity")
+        .env("HOME", tmp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "el hijo falló:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn default_identity_child() {
+    if std::env::var("HARNESS_WORKSPACE_CHILD").ok().as_deref() != Some("identity") {
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git_ok(&repo, &["init", "-q", "-b", "main"]);
+    write_file(&repo, "a.txt", "uno\n");
+    git_ok(&repo, &["add", "-A"]);
+    git_ok(
+        &repo,
+        &[
+            "-c",
+            "user.name=Original",
+            "-c",
+            "user.email=orig@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "inicial",
+        ],
+    );
+    assert!(!run_git(&repo, &["config", "--get", "user.name"])
+        .status
+        .success());
+
+    let (ws, _) = create_workspace(tmp.path(), &repo).await;
+    write_file(&ws.work(), "a.txt", "cambio\n");
+    ws.commit("cambio").await.unwrap();
+    let log = git_ok(&ws.work(), &["log", "-1", "--format=%an <%ae>|%cn <%ce>"]);
+    assert_eq!(
+        log.trim(),
+        "Harness OpenSpec <harness@localhost>|Harness OpenSpec <harness@localhost>"
+    );
+}

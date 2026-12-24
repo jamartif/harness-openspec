@@ -35,7 +35,7 @@ crates/core        harness-core: estado, almacén, OpenSpec, prompts, comprobaci
 fixtures/demo      proyecto de demostración, sin .git
 ```
 
-Dependencias permitidas además de las que ya usa el repositorio: `libc`, `sha2`, `thiserror`, `tokio-util` (`CancellationToken`), `time` (formato RFC 3339), `getrandom` y `walkdir`. En tests, `tempfile`. Edición, formato y canal de Rust, como en `crates/agents`. Errores y mensajes para el usuario, en español.
+Dependencias permitidas además de las que ya usa el repositorio: `libc`, `thiserror`, `tokio-util` (`CancellationToken`), `time` (formato RFC 3339) y `getrandom`. En tests, `tempfile`. Edición, formato y canal de Rust, como en `crates/agents`. Errores y mensajes para el usuario, en español.
 
 Alternativa descartada: reutilizar `ariadna-process` para trabajos largos. No limpia los procesos que sobreviven al principal ni permite seguir la salida. La detección lo sigue usando; no se cambia aquí.
 
@@ -118,15 +118,17 @@ pub struct ChangedFile { pub path: String, pub status: ChangeStatus }  // added 
 ```
 
 - **Crear:** `git clone --no-hardlinks --single-branch --branch <base> --separate-git-dir=<root>/git <source> <root>/work`, y `git switch -c <run_branch>`. `dirty` es `git status --porcelain` del origen no vacío, leído con `--no-optional-locks`. Si `root` ya tiene una copia a medias, se borra y se repite. Rutas canónicas. Tras clonar, `remote.origin.pushurl` se cambia por una ruta inexistente dentro de `root`, para que un script del proyecto no pueda hacer push al repositorio del usuario por accidente. Error claro si el origen no es un repositorio, no tiene commits o no existe la rama.
-- **Git siempre** con `--git-dir=<root>/git --work-tree=<root>/work -c core.hooksPath=/dev/null -c core.fsmonitor=false` y las variables `GIT_CONFIG_GLOBAL=/dev/null` y `GIT_CONFIG_NOSYSTEM=1` (también el clon), para que los ajustes del usuario no alteren el resultado; nunca a través del archivo `.git` de `work`, que un agente podría cambiar. Los commits llevan `-c commit.gpgsign=false` y la identidad guardada en la configuración de `<root>/git`: `create` la lee con `git -C <source> config user.name/user.email` (con la configuración normal del usuario) y, si falta, usa `Harness OpenSpec <harness@localhost>`. Los diffs usan `--no-ext-diff --no-textconv --no-color -M` y el estado, `--untracked-files=all`. Límite de cada orden de git: 10 minutos. Rutas con `-z` para admitir espacios y tildes.
+- **Git siempre** con `--git-dir=<root>/git --work-tree=<root>/work -c core.hooksPath=/dev/null -c core.fsmonitor=false` y las variables `GIT_CONFIG_GLOBAL=/dev/null` y `GIT_CONFIG_NOSYSTEM=1` (también el clon), para que los ajustes del usuario no alteren el resultado; nunca a través del archivo `.git` de `work`, que un agente podría cambiar. Los commits llevan `-c commit.gpgsign=false` y la identidad guardada en la configuración de `<root>/git`: `create` la lee con `git -C <source> config user.name/user.email` (con la configuración normal del usuario) y, si falta, usa `Harness OpenSpec <harness@localhost>`. Los diffs usan `--no-ext-diff --no-textconv --no-color -M` y el estado, `--untracked-files=all`. Límite de cada orden de git: 10 minutos. Ninguna orden, tampoco las del origen, hereda variables `GIT_*` que apunten a otro repositorio. Rutas con `-z` para admitir espacios y tildes.
 - **`shield`:** borra el archivo `work/.git` y recorre `work` sin seguir enlaces para apartar:
   - los enlaces cuyo destino resuelto quede fuera de `work`, no exista o sea un archivo apartado;
   - todo archivo llamado `.env` o que empiece por `.env.`, en cualquier carpeta;
   - `opencode.json`, `opencode.jsonc`, `.opencode/` y `.mcp.json`, en cualquier carpeta salvo dentro de `node_modules`.
 
+  Los nombres protegidos se comparan sin distinguir mayúsculas, porque el disco de macOS tampoco lo hace.
+
   La lista se escribe entera en `shield.json` antes de mover nada (archivo temporal y rename): `[{path, kind: "link", target}]` o `[{path, kind: "moved", stored}]`. Los enlaces se borran; lo demás se mueve a `hidden/<n>`. Si ya existe `shield.json`, primero hace `unshield`.
 - **`unshield`:** sustituye lo que haya en `work/.git` por `gitdir: <root>/git`; devuelve cada elemento de `shield.json` a su sitio, creando la carpeta si falta, y al final borra el archivo. Es idempotente y sirve a mitad de un `shield` o de un `unshield` interrumpidos: un elemento `moved` cuyo `stored` no existe ya está en su sitio. Si el agente creó algo en una ruta apartada, gana el original.
-- **`sanitize_edits`** (tras `unshield`): deshace todo cambio dentro de `openspec/` y en las rutas de configuración de OpenCode y MCP citadas en `shield`, y elimina o restaura los enlaces simbólicos nuevos o modificados respecto al último commit. Un aviso por archivo.
+- **`sanitize_edits`** (tras `unshield`): deshace todo cambio dentro de `openspec/` y en las rutas de configuración de OpenCode y MCP citadas en `shield`, y elimina o restaura los enlaces simbólicos nuevos o modificados respecto al último commit. Solo mira lo que git ve como cambio: lo ignorado, como los enlaces de `node_modules/.bin` que crea `setup`, no se toca. Un aviso por archivo.
 - **`deliver`:** si la rama existe en el origen y apunta al mismo commit, termina bien (reanudación); si apunta a otro, error `BranchExists`. Si no existe: `git -C <source> -c core.hooksPath=/dev/null fetch --no-tags --no-write-fetch-head <root>/git refs/heads/<rama>:refs/heads/<rama>`.
 
 ### Estado en `harness-core`
