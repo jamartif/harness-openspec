@@ -176,6 +176,7 @@
 </script>
 
 <div class="app-shell">
+  <div class="titlebar" data-tauri-drag-region aria-hidden="true"></div>
   <Sidebar
     {projects}
     activeProjectId={view.kind === 'project' || view.kind === 'run'
@@ -191,7 +192,7 @@
     }}
   />
 
-  <main class="content">
+  <main class="content screen-legacy">
     {#if addError}
       <p class="notice error" role="alert">{addError}</p>
     {/if}

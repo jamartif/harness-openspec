@@ -124,6 +124,11 @@ export type Task = {
   mayEditReproduction?: boolean;
 };
 
+export type Overview = {
+  why: string;
+  what: string;
+};
+
 export type Change = {
   id: string;
   title: string;
@@ -132,6 +137,7 @@ export type Change = {
   tasks: Task[];
   diagnosis?: Diagnosis | null;
   noReproductionReason?: string | null;
+  overview?: Overview | null;
 };
 
 export type ResultSummary = {
@@ -213,12 +219,15 @@ export type ApprovalView = {
 
 export type RunSummary = {
   id: string;
+  projectId: string;
   createdAt: string;
   request: string;
   title: string | null;
   kind?: RunKind;
   phase: Phase;
   working: boolean;
+  taskCount: number;
+  stopped: boolean;
 };
 
 export type RunList = {

@@ -30,6 +30,8 @@
 
   type Props = {
     runId: string;
+    projectName?: string;
+    onRunChanged?: () => void;
     onBack?: () => void;
     onOpenProjectSettings?: () => void;
   };

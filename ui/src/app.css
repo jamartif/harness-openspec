@@ -1,27 +1,58 @@
 :root {
   color-scheme: light dark;
-  --bg: #f4f4f2;
-  --surface: #ffffff;
-  --text: #1b1b1b;
-  --muted: #555555;
-  --border: #767676;
-  --accent: #0b57d0;
-  --accent-text: #ffffff;
-  --problem: #8a3b00;
-  --error: #a3231b;
+  --lienzo: #eef1f5;
+  --hoja: #fff;
+  --linea: #d5dbe5;
+  --tinta: #18202e;
+  --tenue: #5b6678;
+  --turno: #cf1746;
+  --turno-f: #fdebf0;
+  --turno-t: #fff;
+  --maq: #27627f;
+  --maq-f: #e1eef4;
+  --bien: #1d7348;
+  --bien-f: #e2f3e9;
+  --ojo: #8a5200;
+  --ojo-f: #fdf0d9;
+  --cod: #f1f4f8;
+  --mas: #1d7348;
+  --mas-f: #e2f3e9;
+  --menos: #94452c;
+  --menos-f: #f8e9e3;
+
+  /* Alias de las propiedades antiguas mientras queden pantallas sin migrar. */
+  --bg: var(--lienzo);
+  --surface: var(--hoja);
+  --text: var(--tinta);
+  --muted: var(--tenue);
+  --border: var(--linea);
+  --accent: var(--tinta);
+  --accent-text: var(--lienzo);
+  --problem: var(--ojo);
+  --error: var(--ojo);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #121212;
-    --surface: #1e1e1e;
-    --text: #f0f0f0;
-    --muted: #bdbdbd;
-    --border: #8c8c8c;
-    --accent: #8ab4f8;
-    --accent-text: #0b2a52;
-    --problem: #ffb59a;
-    --error: #ffb4ab;
+    --lienzo: #171c26;
+    --hoja: #212835;
+    --linea: #38435a;
+    --tinta: #e9edf4;
+    --tenue: #a2aec1;
+    --turno: #ff7d9c;
+    --turno-f: #43202f;
+    --turno-t: #2c0713;
+    --maq: #8cc8e4;
+    --maq-f: #1d3a49;
+    --bien: #7fd3a3;
+    --bien-f: #1c3c2d;
+    --ojo: #f2c274;
+    --ojo-f: #42331a;
+    --cod: #1a202b;
+    --mas: #7fd3a3;
+    --mas-f: #1c3c2d;
+    --menos: #eda58d;
+    --menos-f: #442c25;
   }
 }
 
@@ -31,10 +62,12 @@
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  background: var(--lienzo);
+  color: var(--tinta);
+  font-family: -apple-system, system-ui, 'Segoe UI', sans-serif;
+  font-size: 14px;
   line-height: 1.5;
+  letter-spacing: -0.003em;
 }
 
 h1,
@@ -45,7 +78,9 @@ h3 {
 
 h1 {
   margin: 0 0 1rem;
-  font-size: clamp(1.4rem, 3vw, 1.9rem);
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.018em;
 }
 
 h2 {
@@ -63,7 +98,7 @@ p {
 }
 
 a {
-  color: var(--accent);
+  color: var(--tinta);
 }
 
 button,
@@ -72,12 +107,14 @@ button,
   align-items: center;
   justify-content: center;
   gap: 0.25rem;
-  padding: 0.45rem 0.85rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
+  min-height: 32px;
+  padding: 7px 13px;
+  border: 1px solid var(--linea);
+  border-radius: 8px;
+  background: var(--hoja);
+  color: var(--tinta);
   font: inherit;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -89,14 +126,21 @@ button:hover:not(:disabled),
 
 button.primary,
 .button.primary {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-text);
+  border-color: var(--tinta);
+  background: var(--tinta);
+  color: var(--lienzo);
 }
 
 button.primary:hover:not(:disabled),
 .button.primary:hover:not(:disabled) {
   filter: brightness(1.08);
+}
+
+button.turn,
+.button.turn {
+  border-color: var(--turno);
+  background: var(--turno);
+  color: var(--turno-t);
 }
 
 button.danger {
@@ -106,9 +150,9 @@ button.danger {
 
 button:disabled,
 .button:disabled {
-  border-color: var(--border);
+  border-color: var(--linea);
   background: transparent;
-  color: var(--muted);
+  color: var(--tenue);
   cursor: not-allowed;
 }
 
@@ -119,7 +163,7 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--tinta);
   outline-offset: 2px;
 }
 
@@ -129,10 +173,10 @@ textarea {
   width: 100%;
   min-width: 0;
   padding: 0.45rem 0.55rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--linea);
   border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
+  background: var(--hoja);
+  color: var(--tinta);
   font: inherit;
 }
 
@@ -153,8 +197,8 @@ select {
 }
 
 input[readonly] {
-  background: var(--bg);
-  color: var(--muted);
+  background: var(--lienzo);
+  color: var(--tenue);
 }
 
 input[aria-invalid='true'],
@@ -169,7 +213,7 @@ textarea {
 }
 
 ::placeholder {
-  color: var(--muted);
+  color: var(--tenue);
   opacity: 1;
 }
 
@@ -193,7 +237,7 @@ textarea {
 
 .hint,
 .muted {
-  color: var(--muted);
+  color: var(--tenue);
 }
 
 .hint {
@@ -204,10 +248,10 @@ textarea {
 .notice {
   margin: 0 0 1rem;
   padding: 0.75rem 1rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--linea);
   border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
+  background: var(--hoja);
+  color: var(--tinta);
 }
 
 .notice > :last-child {
@@ -242,28 +286,43 @@ textarea {
 }
 
 .app-shell {
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: 28px minmax(0, 1fr);
+}
+
+.titlebar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  height: 28px;
+  user-select: none;
 }
 
 .sidebar {
+  grid-column: 1;
+  grid-row: 2;
   min-width: 0;
+  min-height: 0;
   padding: 1rem;
-  border-right: 1px solid var(--border);
-  background: var(--surface);
-  position: sticky;
-  top: 0;
-  align-self: start;
-  height: 100vh;
+  border-right: 1px solid var(--linea);
+  background: var(--hoja);
   overflow-y: auto;
 }
 
 .content {
+  grid-column: 2;
+  grid-row: 2;
   min-width: 0;
-  max-width: 920px;
+  min-height: 0;
   width: 100%;
-  margin: 0 auto;
+  overflow: hidden;
+}
+
+.screen-legacy {
+  height: 100%;
+  overflow-y: auto;
   padding: clamp(1rem, 3vw, 2rem);
 }
 
@@ -287,9 +346,9 @@ textarea {
 
 .nav-button.active,
 .nav-button[aria-current='page'] {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-text);
+  border-color: var(--tinta);
+  background: var(--tinta);
+  color: var(--lienzo);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -302,13 +361,21 @@ textarea {
 @media (max-width: 639px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 28px auto minmax(0, 1fr);
   }
 
   .sidebar {
-    position: static;
+    grid-column: 1;
+    grid-row: 2;
     height: auto;
+    max-height: 40vh;
     border-right: none;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--linea);
+  }
+
+  .content {
+    grid-column: 1;
+    grid-row: 3;
   }
 
   .nav-list {
