@@ -13,4 +13,4 @@ Dependencias: 1.1 y 1.3 pueden ir a la vez; 1.2 va después de 1.1; el grupo 2 n
 
 ## 3. Cierre
 
-- [ ] 3.1 (Orquestador) Quitar los alias antiguos de `app.css`; recorrer en la ventana real, con ejecuciones reales, cada estado en claro, en oscuro y a 640px, compararlo con la maqueta y corregir; comprobar el número del Dock; actualizar `docs/PLAN.md` y `README.md`
+- [x] 3.1 (Orquestador) Quitar los alias antiguos de `app.css`; recorrer en la ventana real, con ejecuciones reales, cada estado en claro, en oscuro y a 640px, compararlo con la maqueta y corregir; comprobar el número del Dock; actualizar `docs/PLAN.md` y `README.md`

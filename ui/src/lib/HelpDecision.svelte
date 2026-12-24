@@ -220,7 +220,7 @@
               <option value="opencode">OpenCode</option>
             </select>
           </div>
-          <div class="field grow">
+          <div class="field">
             <label for={`${uid}-model-${role.key}`}>
               Modelo para {role.label}
             </label>
@@ -353,15 +353,11 @@
   }
 
   .model-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
+    align-items: start;
     gap: 10px;
     min-width: 0;
-  }
-
-  .grow {
-    flex: 1 1 14rem;
   }
 
   .decision-form textarea {

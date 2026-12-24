@@ -16,6 +16,8 @@ Con un **bug**, la propuesta lleva además el diagnóstico (qué se espera, qué
 
 Si una tarea falla dos veces, la app se detiene y te deja reintentar, cambiar de modelo, corregir la propuesta o descartar.
 
+El color rosa señala siempre lo que espera tu decisión, y el icono del Dock muestra cuántas ejecuciones te esperan.
+
 Puedes pausar o cerrar la app a mitad: al volver, «Continuar» repite solo el paso interrumpido. Los datos se guardan en `~/Library/Application Support/es.javiermartinez.harness-openspec`.
 
 Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con la sesión iniciada; hoy se pueden usar **Claude** y **OpenCode**. La pantalla «Agentes» muestra además el estado de **Codex** y **GitHub Copilot**. Cada cambio gasta cuota de tus cuentas.
