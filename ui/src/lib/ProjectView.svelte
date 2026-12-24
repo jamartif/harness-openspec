@@ -17,11 +17,14 @@
     type RequestKind,
   } from './drafts';
   import { runStatusText } from './phases';
+  import { hasDirtyConfigDraft } from './config';
   import ProjectSettings from './ProjectSettings.svelte';
 
   type Props = {
     project: Project;
     openSettingsInitially?: boolean;
+    detectOnOpen?: boolean;
+    onDetectOnOpenConsumed?: () => void;
     onOpenRun: (runId: string) => void;
     onProjectUpdated: (project: Project) => void;
     onProjectRemoved: (id: string) => void;
@@ -30,6 +33,8 @@
   let {
     project,
     openSettingsInitially = false,
+    detectOnOpen = false,
+    onDetectOnOpenConsumed,
     onOpenRun,
     onProjectUpdated,
     onProjectRemoved,
@@ -38,6 +43,8 @@
   const initialProject = untrack(() => project);
   const initiallyOpen = untrack(() => openSettingsInitially);
   let settingsOpen = $state(initiallyOpen);
+  let configDirty = $state(hasDirtyConfigDraft(initialProject));
+  let pendingDetect = $state(untrack(() => detectOnOpen));
   let requestText = $state(getRequestDraft(initialProject.id));
   let requestKind = $state<RequestKind>(getRequestKindDraft(initialProject.id));
   let requestError = $state<string | null>(null);
@@ -137,13 +144,14 @@
   });
 
   $effect(() => {
-    const id = project.id;
+    const incoming = project;
     const initiallyOpen = openSettingsInitially;
     untrack(() => {
-      if (id !== currentProjectId) {
+      if (incoming.id !== currentProjectId) {
         settingsOpen = initiallyOpen;
-        startForProject(id);
+        startForProject(incoming.id);
       }
+      configDirty = hasDirtyConfigDraft(incoming);
     });
   });
 
@@ -179,6 +187,21 @@
       submitting = false;
     }
   }
+
+  function handleDetectConsumed() {
+    pendingDetect = false;
+    onDetectOnOpenConsumed?.();
+  }
+
+  let lastDetectOnOpen = untrack(() => detectOnOpen);
+  $effect(() => {
+    const shouldDetect = detectOnOpen;
+    untrack(() => {
+      if (shouldDetect && !lastDetectOnOpen) pendingDetect = true;
+      if (!shouldDetect) pendingDetect = false;
+      lastDetectOnOpen = shouldDetect;
+    });
+  });
 
   function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
@@ -237,7 +260,17 @@
     {#if requestError}
       <p class="notice error" role="alert">{requestError}</p>
     {/if}
-    <div>
+    <div class="request-actions">
+      {#if configDirty}
+        <p class="notice warning" role="status">
+          Hay cambios de configuración sin guardar: no se usarán.
+        </p>
+      {/if}
+      {#if project.config.checks.length === 0}
+        <p class="notice warning" role="status">
+          Este proyecto no tiene comprobaciones: el cambio no se verificará.
+        </p>
+      {/if}
       <button
         type="submit"
         class="primary"
@@ -307,6 +340,11 @@
       <div id="project-settings-panel" class="settings-panel">
         <ProjectSettings
           {project}
+          detectOnOpen={pendingDetect}
+          onDetectOnOpenConsumed={handleDetectConsumed}
+          onConfigDirtyChange={(dirty) => {
+            configDirty = dirty;
+          }}
           onSaved={onProjectUpdated}
           onRemoved={onProjectRemoved}
         />
@@ -348,6 +386,14 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface);
+  }
+
+  .request-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+    min-width: 0;
   }
 
   .request-kind {

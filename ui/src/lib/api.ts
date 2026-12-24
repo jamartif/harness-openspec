@@ -248,6 +248,11 @@ export type ProjectBranches = {
   current: string | null;
 };
 
+export type CommandSuggestion = {
+  setup: string[];
+  checks: Check[];
+};
+
 export type Decision =
   | { kind: 'approve'; tree: string }
   | {
@@ -342,6 +347,10 @@ export async function addProject(path: string): Promise<AddProjectResult> {
 
 export async function projectBranches(id: string): Promise<ProjectBranches> {
   return call<ProjectBranches>('project_branches', { id });
+}
+
+export async function suggestCommands(id: string): Promise<CommandSuggestion> {
+  return call<CommandSuggestion>('suggest_commands', { id });
 }
 
 export async function updateProject(project: Project): Promise<Project> {

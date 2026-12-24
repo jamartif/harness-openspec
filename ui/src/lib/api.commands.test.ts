@@ -16,6 +16,7 @@ import {
   reviseRun,
   runEvents,
   startRun,
+  suggestCommands,
   toAppError,
   updateProject,
   type Decision,
@@ -69,6 +70,17 @@ describe('comandos de la API', () => {
       current: 'main',
     });
     expect(invokeMock).toHaveBeenCalledWith('project_branches', { id: 'p1' });
+  });
+
+  it('pide sugerencias de comandos con el identificador', async () => {
+    const suggestion = {
+      setup: ['npm ci'],
+      checks: [{ name: 'tests', command: 'npm test' }],
+    };
+    invokeMock.mockResolvedValueOnce(suggestion);
+
+    await expect(suggestCommands('p1')).resolves.toEqual(suggestion);
+    expect(invokeMock).toHaveBeenCalledWith('suggest_commands', { id: 'p1' });
   });
 
   it('actualiza el proyecto completo', async () => {

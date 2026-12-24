@@ -14,7 +14,12 @@
 
   type View =
     | { kind: 'home' }
-    | { kind: 'project'; projectId: string; settingsOpen: boolean }
+    | {
+        kind: 'project';
+        projectId: string;
+        settingsOpen: boolean;
+        detectOnOpen: boolean;
+      }
     | { kind: 'run'; projectId: string; runId: string }
     | { kind: 'agents' };
 
@@ -78,13 +83,23 @@
               )
             : [...projects, project],
         );
-        view = { kind: 'project', projectId: project.id, settingsOpen: false };
+        view = {
+          kind: 'project',
+          projectId: project.id,
+          settingsOpen: false,
+          detectOnOpen: false,
+        };
       } else {
         projects = sortProjects([
           ...projects.filter((item) => item.id !== project.id),
           project,
         ]);
-        view = { kind: 'project', projectId: project.id, settingsOpen: true };
+        view = {
+          kind: 'project',
+          projectId: project.id,
+          settingsOpen: true,
+          detectOnOpen: true,
+        };
       }
     } catch (error) {
       if (destroyed) return;
@@ -96,7 +111,12 @@
 
   function handleSelectProject(id: string) {
     addError = null;
-    view = { kind: 'project', projectId: id, settingsOpen: false };
+    view = {
+      kind: 'project',
+      projectId: id,
+      settingsOpen: false,
+      detectOnOpen: false,
+    };
   }
 
   function handleOpenRun(projectId: string, runId: string) {
@@ -128,6 +148,7 @@
         kind: 'project',
         projectId: view.projectId,
         settingsOpen: false,
+        detectOnOpen: false,
       };
     }
   }
@@ -138,7 +159,18 @@
         kind: 'project',
         projectId: view.projectId,
         settingsOpen: true,
+        detectOnOpen: false,
       };
+    }
+  }
+
+  function handleDetectOnOpenConsumed(projectId: string) {
+    if (
+      view.kind === 'project' &&
+      view.projectId === projectId &&
+      view.detectOnOpen
+    ) {
+      view = { ...view, detectOnOpen: false };
     }
   }
 </script>
@@ -182,6 +214,9 @@
       <ProjectView
         project={selectedProject}
         openSettingsInitially={view.settingsOpen}
+        detectOnOpen={view.detectOnOpen}
+        onDetectOnOpenConsumed={() =>
+          handleDetectOnOpenConsumed(selectedProject.id)}
         onOpenRun={(runId) =>
           handleOpenRun(selectedProject.id, runId)}
         onProjectUpdated={handleProjectUpdated}

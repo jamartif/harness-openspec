@@ -1,18 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/svelte';
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { getProjectDraft, setProjectDraft } from './drafts';
 import { makeConfig, makeProject } from '../test/fixtures';
-import type { Project } from './api';
+import type { CommandSuggestion, Project } from './api';
 
 const {
   projectBranchesMock,
   updateProjectMock,
   removeProjectMock,
+  suggestCommandsMock,
 } = vi.hoisted(() => ({
   projectBranchesMock: vi.fn(),
   updateProjectMock: vi.fn(),
   removeProjectMock: vi.fn(),
+  suggestCommandsMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
@@ -22,6 +30,7 @@ vi.mock('./api', async (importOriginal) => {
     projectBranches: projectBranchesMock,
     updateProject: updateProjectMock,
     removeProject: removeProjectMock,
+    suggestCommands: suggestCommandsMock,
   };
 });
 
@@ -32,15 +41,33 @@ beforeEach(() => {
   projectBranchesMock.mockReset();
   updateProjectMock.mockReset();
   removeProjectMock.mockReset();
+  suggestCommandsMock.mockReset();
   projectBranchesMock.mockResolvedValue({
     branches: ['main', 'dev'],
     current: 'main',
   });
+  suggestCommandsMock.mockResolvedValue({ setup: [], checks: [] });
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 async function renderSettings(
   project: Project = makeProject(),
-  extra: { onSaved?: (p: Project) => void; onRemoved?: (id: string) => void } = {},
+  extra: {
+    onSaved?: (p: Project) => void;
+    onRemoved?: (id: string) => void;
+    detectOnOpen?: boolean;
+    onDetectOnOpenConsumed?: () => void;
+    onConfigDirtyChange?: (dirty: boolean) => void;
+  } = {},
 ) {
   const result = render(ProjectSettings, { project, ...extra });
   await waitFor(() =>
@@ -449,5 +476,344 @@ describe('ProjectSettings', () => {
     );
     expect(onRemoved).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('al abrir tras un alta detecta, rellena sin guardar, avisa y consume la señal', async () => {
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: ['npm ci'],
+      checks: [{ name: 'tests', command: 'npm test' }],
+    });
+    const onConsumed = vi.fn();
+    const onConfigDirtyChange = vi.fn();
+
+    render(ProjectSettings, {
+      project,
+      detectOnOpen: true,
+      onDetectOnOpenConsumed: onConsumed,
+      onConfigDirtyChange,
+    });
+
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+    expect(suggestCommandsMock).toHaveBeenCalledWith('p1');
+    expect(onConsumed).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
+      'npm ci',
+    );
+    expect(screen.getByLabelText('Nombre de la comprobación 1')).toHaveValue(
+      'tests',
+    );
+    expect(
+      screen.getByLabelText('Comando de la comprobación 1'),
+    ).toHaveValue('npm test');
+    expect(updateProjectMock).not.toHaveBeenCalled();
+    expect(getProjectDraft('p1', 'config')).toContain('npm ci');
+    expect(onConfigDirtyChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('no repite la detección automática mientras la señal siga activa', async () => {
+    const project = makeProject({ id: 'p1' });
+    const onConsumed = vi.fn();
+    suggestCommandsMock.mockResolvedValue({
+      setup: ['npm ci'],
+      checks: [],
+    });
+
+    const view = render(ProjectSettings, {
+      project,
+      detectOnOpen: true,
+      onDetectOnOpenConsumed: onConsumed,
+    });
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+
+    await view.rerender({
+      project,
+      detectOnOpen: true,
+      onDetectOnOpenConsumed: onConsumed,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(suggestCommandsMock).toHaveBeenCalledTimes(1);
+    expect(onConsumed).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByLabelText(/Comando de preparación/)).toHaveLength(1);
+  });
+
+  it('si la propuesta viene vacía lo explica aunque no haya comandos', async () => {
+    const project = makeProject();
+    suggestCommandsMock.mockResolvedValueOnce({ setup: [], checks: [] });
+
+    await renderSettings(project);
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Detectar comandos' }));
+
+    expect(
+      await screen.findByText(
+        'No se han reconocido comandos. Añádelos para que los cambios se verifiquen.',
+      ),
+    ).toBeInTheDocument();
+    expect(updateProjectMock).not.toHaveBeenCalled();
+  });
+
+  it('el botón añade solo lo que falta sin tocar lo escrito y lo guarda como borrador', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        setup: ['npm ci'],
+        checks: [{ name: 'lint', command: 'npm run lint' }],
+      }),
+    });
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: ['npm ci', 'npm install'],
+      checks: [
+        { name: 'lint', command: 'npm run lint' },
+        { name: 'tests', command: 'npm test' },
+      ],
+    });
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
+
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Comando de preparación 1')).toHaveValue(
+      'npm ci',
+    );
+    expect(screen.getByLabelText('Comando de preparación 2')).toHaveValue(
+      'npm install',
+    );
+    expect(screen.getByLabelText('Nombre de la comprobación 1')).toHaveValue(
+      'lint',
+    );
+    expect(
+      screen.getByLabelText('Comando de la comprobación 1'),
+    ).toHaveValue('npm run lint');
+    expect(screen.getByLabelText('Nombre de la comprobación 2')).toHaveValue(
+      'tests',
+    );
+    expect(
+      screen.getByLabelText('Comando de la comprobación 2'),
+    ).toHaveValue('npm test');
+    expect(updateProjectMock).not.toHaveBeenCalled();
+    expect(getProjectDraft(project.id, 'config')).toContain('npm install');
+    expect(
+      screen.getByText('Tienes cambios sin guardar.'),
+    ).toBeInTheDocument();
+  });
+
+  it('si ya estaban todos avisa de que no hay comandos nuevos', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        setup: ['npm ci'],
+        checks: [{ name: 'tests', command: 'npm test' }],
+      }),
+    });
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: [' npm ci '],
+      checks: [{ name: 'tests', command: 'npm test' }],
+    });
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
+
+    expect(await screen.findByText('No hay comandos nuevos.')).toBeInTheDocument();
+    expect(screen.getAllByLabelText(/Comando de preparación/)).toHaveLength(1);
+    expect(screen.getAllByLabelText(/Nombre de la comprobación/)).toHaveLength(1);
+    expect(
+      screen.queryByText('Tienes cambios sin guardar.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('renombra una comprobación si el nombre ya existe con otro comando', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        checks: [{ name: 'tests', command: 'cargo test' }],
+      }),
+    });
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: [],
+      checks: [{ name: 'tests', command: 'npm test' }],
+    });
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
+
+    expect(
+      await screen.findByLabelText('Nombre de la comprobación 2'),
+    ).toHaveValue('tests 2');
+    expect(
+      screen.getByLabelText('Comando de la comprobación 2'),
+    ).toHaveValue('npm test');
+  });
+
+  it('deshabilita el botón con «Detectando…» mientras se detecta y no lanza dos peticiones', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<CommandSuggestion>();
+    suggestCommandsMock.mockReturnValueOnce(pending.promise);
+    const project = makeProject();
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
+
+    const busy = screen.getByRole('button', { name: 'Detectando…' });
+    expect(busy).toBeDisabled();
+    expect(suggestCommandsMock).toHaveBeenCalledTimes(1);
+    await user.click(busy);
+    expect(suggestCommandsMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve({
+        setup: ['npm ci'],
+        checks: [{ name: 'tests', command: 'npm test' }],
+      });
+      await Promise.resolve();
+    });
+
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Detectar comandos' })).toBeEnabled();
+  });
+
+  it('dos detecciones seguidas no duplican los comandos', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    suggestCommandsMock.mockResolvedValue({
+      setup: ['npm ci'],
+      checks: [{ name: 'tests', command: 'npm test' }],
+    });
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
+    expect(await screen.findByText('No hay comandos nuevos.')).toBeInTheDocument();
+    expect(screen.getAllByLabelText(/Comando de preparación/)).toHaveLength(1);
+    expect(screen.getAllByLabelText(/Nombre de la comprobación/)).toHaveLength(1);
+  });
+
+  it('muestra el error de detección junto al botón y deja configurar a mano', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    suggestCommandsMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudieron leer los manifiestos.',
+    });
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudieron leer los manifiestos.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Añadir comprobación' }));
+    await user.type(screen.getByLabelText('Nombre de la comprobación 1'), 'manual');
+    await user.type(
+      screen.getByLabelText('Comando de la comprobación 1'),
+      'npm test',
+    );
+    expect(screen.getByLabelText('Nombre de la comprobación 1')).toHaveValue(
+      'manual',
+    );
+  });
+
+  it('descarta la respuesta tardía de otro proyecto', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<CommandSuggestion>();
+    suggestCommandsMock.mockReturnValueOnce(pending.promise);
+    const first = makeProject({ id: 'p1', name: 'Uno' });
+    const second = makeProject({ id: 'p2', name: 'Dos' });
+    const view = await renderSettings(first);
+
+    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
+    await view.rerender({ project: second });
+    await act(async () => {
+      pending.resolve({
+        setup: ['npm ci'],
+        checks: [{ name: 'tests', command: 'npm test' }],
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Dos');
+    expect(
+      screen.queryByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText('Comando de preparación 1'),
+    ).not.toBeInTheDocument();
+    expect(getProjectDraft('p2', 'config')).toBe('');
+  });
+
+  it('todo lo detectado se muestra como texto, sin interpretar HTML', async () => {
+    const project = makeProject();
+    const setup = 'echo "<script>alert(1)</script>"';
+    const name = '<b>tests</b>';
+    const command = 'npm test && echo <img src=x onerror=alert(1)>';
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: [setup],
+      checks: [{ name, command }],
+    });
+
+    await renderSettings(project);
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Detectar comandos' }));
+
+    expect(
+      await screen.findByLabelText('Comando de preparación 1'),
+    ).toHaveValue(setup);
+    expect(screen.getByLabelText('Nombre de la comprobación 1')).toHaveValue(
+      name,
+    );
+    expect(
+      screen.getByLabelText('Comando de la comprobación 1'),
+    ).toHaveValue(command);
+    expect(document.querySelector('script')).toBeNull();
+    expect(document.querySelector('img')).toBeNull();
+  });
+
+  it('avisa de los cambios sin guardar al editar y al guardar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Original' });
+    const onConfigDirtyChange = vi.fn();
+    updateProjectMock.mockImplementation(async (value: Project) => value);
+
+    await renderSettings(project, { onConfigDirtyChange });
+    expect(onConfigDirtyChange).toHaveBeenLastCalledWith(false);
+
+    const name = screen.getByLabelText('Nombre');
+    await user.clear(name);
+    await user.type(name, 'Nuevo');
+    expect(onConfigDirtyChange).toHaveBeenLastCalledWith(true);
+
+    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    await waitFor(() =>
+      expect(onConfigDirtyChange).toHaveBeenLastCalledWith(false),
+    );
   });
 });

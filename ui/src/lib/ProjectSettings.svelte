@@ -3,31 +3,49 @@
   import {
     projectBranches,
     removeProject,
+    suggestCommands,
     toAppError,
     updateProject,
-    type Check,
     type ExecCli,
-    type ModelChoice,
     type Models,
     type Project,
   } from './api';
   import {
     clearProjectDraft,
     clearProjectDrafts,
-    getProjectDraft,
     setProjectDraft,
   } from './drafts';
+  import {
+    CONFIG_DRAFT_FIELD,
+    cloneChecks,
+    cloneModels,
+    formFromProject,
+    formSignature,
+    projectSignature,
+    readConfigDraft,
+    secondsFromMinutes,
+    type ConfigFormState,
+  } from './config';
+  import { mergeSuggestions } from './suggestions';
   import ConfirmDialog from './ConfirmDialog.svelte';
 
   type Props = {
     project: Project;
+    detectOnOpen?: boolean;
+    onDetectOnOpenConsumed?: () => void;
+    onConfigDirtyChange?: (dirty: boolean) => void;
     onSaved?: (project: Project) => void;
     onRemoved?: (id: string) => void;
   };
 
-  let { project, onSaved, onRemoved }: Props = $props();
-
-  const CONFIG_DRAFT_FIELD = 'config';
+  let {
+    project,
+    detectOnOpen = false,
+    onDetectOnOpenConsumed,
+    onConfigDirtyChange,
+    onSaved,
+    onRemoved,
+  }: Props = $props();
 
   const MODEL_ROLES = [
     { key: 'drafter', label: 'Redactar' },
@@ -35,178 +53,11 @@
     { key: 'implementer', label: 'Implementar' },
   ] as const satisfies ReadonlyArray<{ key: keyof Models; label: string }>;
 
-  type FormState = {
-    name: string;
-    baseBranch: string;
-    setup: string[];
-    checks: Check[];
-    timeoutMinutes: string;
-    models: Models;
-  };
-
-  function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null;
-  }
-
-  function cloneModels(models: Models): Models {
-    return {
-      drafter: { ...models.drafter },
-      reviewer: { ...models.reviewer },
-      implementer: { ...models.implementer },
-    };
-  }
-
-  function cloneChecks(checks: Check[]): Check[] {
-    return checks.map((check) => ({
-      name: check.name,
-      command: check.command,
-    }));
-  }
-
-  function minutesFromSeconds(seconds: number): string {
-    const minutes = seconds / 60;
-    if (Number.isInteger(minutes)) return String(minutes);
-    return String(Number(minutes.toFixed(6)));
-  }
-
-  function secondsFromMinutes(minutes: string): number {
-    const value = Number(minutes);
-    if (!Number.isFinite(value)) return 0;
-    return Math.round(value * 60);
-  }
-
-  function formFromProject(source: Project): FormState {
-    return {
-      name: source.name,
-      baseBranch: source.config.baseBranch,
-      setup: [...source.config.setup],
-      checks: cloneChecks(source.config.checks),
-      timeoutMinutes: minutesFromSeconds(source.config.checkTimeoutSecs),
-      models: cloneModels(source.models),
-    };
-  }
-
-  function parseChoice(value: unknown): ModelChoice | null {
-    if (!isRecord(value)) return null;
-    if (value.cli !== 'claude' && value.cli !== 'opencode') return null;
-    if (typeof value.model !== 'string') return null;
-    return { cli: value.cli, model: value.model };
-  }
-
-  function parseForm(value: unknown): FormState | null {
-    if (!isRecord(value)) return null;
-    if (typeof value.name !== 'string') return null;
-    if (typeof value.baseBranch !== 'string') return null;
-    if (typeof value.timeoutMinutes !== 'string') return null;
-    if (
-      !Array.isArray(value.setup) ||
-      !value.setup.every((item) => typeof item === 'string')
-    ) {
-      return null;
-    }
-    if (
-      !Array.isArray(value.checks) ||
-      !value.checks.every(
-        (item) =>
-          isRecord(item) &&
-          typeof item.name === 'string' &&
-          typeof item.command === 'string',
-      )
-    ) {
-      return null;
-    }
-    if (!isRecord(value.models)) return null;
-    const drafter = parseChoice(value.models.drafter);
-    const reviewer = parseChoice(value.models.reviewer);
-    const implementer = parseChoice(value.models.implementer);
-    if (!drafter || !reviewer || !implementer) return null;
-    return {
-      name: value.name,
-      baseBranch: value.baseBranch,
-      setup: [...value.setup],
-      checks: value.checks.map((item) => {
-        const check = item as { name: string; command: string };
-        return { name: check.name, command: check.command };
-      }),
-      timeoutMinutes: value.timeoutMinutes,
-      models: { drafter, reviewer, implementer },
-    };
-  }
-
-  function readConfigDraft(projectId: string): FormState | null {
-    const raw = getProjectDraft(projectId, CONFIG_DRAFT_FIELD);
-    if (!raw) return null;
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      const form = parseForm(parsed);
-      if (!form) {
-        clearProjectDraft(projectId, CONFIG_DRAFT_FIELD);
-        return null;
-      }
-      return form;
-    } catch {
-      clearProjectDraft(projectId, CONFIG_DRAFT_FIELD);
-      return null;
-    }
-  }
-
-  function formSignature(form: FormState): string {
-    return JSON.stringify({
-      name: form.name,
-      baseBranch: form.baseBranch,
-      setup: form.setup,
-      checks: form.checks.map((check) => ({
-        name: check.name,
-        command: check.command,
-      })),
-      checkTimeoutSecs: secondsFromMinutes(form.timeoutMinutes),
-      models: {
-        drafter: {
-          cli: form.models.drafter.cli,
-          model: form.models.drafter.model,
-        },
-        reviewer: {
-          cli: form.models.reviewer.cli,
-          model: form.models.reviewer.model,
-        },
-        implementer: {
-          cli: form.models.implementer.cli,
-          model: form.models.implementer.model,
-        },
-      },
-    });
-  }
-
-  function projectSignature(source: Project): string {
-    return JSON.stringify({
-      name: source.name,
-      baseBranch: source.config.baseBranch,
-      setup: source.config.setup,
-      checks: source.config.checks.map((check) => ({
-        name: check.name,
-        command: check.command,
-      })),
-      checkTimeoutSecs: source.config.checkTimeoutSecs,
-      models: {
-        drafter: {
-          cli: source.models.drafter.cli,
-          model: source.models.drafter.model,
-        },
-        reviewer: {
-          cli: source.models.reviewer.cli,
-          model: source.models.reviewer.model,
-        },
-        implementer: {
-          cli: source.models.implementer.cli,
-          model: source.models.implementer.model,
-        },
-      },
-    });
-  }
-
   const initialProject = untrack(() => project);
   const initialDraft = readConfigDraft(initialProject.id);
-  let form = $state<FormState>(initialDraft ?? formFromProject(initialProject));
+  let form = $state<ConfigFormState>(
+    initialDraft ?? formFromProject(initialProject),
+  );
   let savedSignature = $state(projectSignature(initialProject));
   let knownProject = initialProject;
   let destroyed = false;
@@ -227,6 +78,12 @@
   let confirmingRemove = $state(false);
   let removeError = $state<string | null>(null);
   let removing = $state(false);
+
+  let detecting = $state(false);
+  let detectNotice = $state<'detected' | 'none' | 'empty' | null>(null);
+  let detectError = $state<string | null>(null);
+  let detectionGeneration = 0;
+  let autoDetectConsumed = false;
 
   const branchOptions = $derived.by(() => {
     const options = [...branches];
@@ -263,6 +120,51 @@
     }
   }
 
+  async function detectCommands() {
+    if (detecting) return;
+    detecting = true;
+    detectError = null;
+    detectNotice = null;
+    const projectId = project.id;
+    const generation = ++detectionGeneration;
+    try {
+      const suggestion = await suggestCommands(projectId);
+      if (
+        destroyed ||
+        projectId !== project.id ||
+        generation !== detectionGeneration
+      ) {
+        return;
+      }
+      const result = mergeSuggestions(form, suggestion);
+      if (result.added > 0) {
+        form.setup = result.setup;
+        form.checks = result.checks;
+        fieldErrors = {};
+      }
+      if (result.offered === 0) {
+        detectNotice = 'empty';
+      } else if (result.added === 0) {
+        detectNotice = 'none';
+      } else {
+        detectNotice = 'detected';
+      }
+    } catch (error) {
+      if (
+        destroyed ||
+        projectId !== project.id ||
+        generation !== detectionGeneration
+      ) {
+        return;
+      }
+      detectError = toAppError(error).message;
+    } finally {
+      if (!destroyed && generation === detectionGeneration) {
+        detecting = false;
+      }
+    }
+  }
+
   onMount(() => {
     destroyed = false;
     void loadBranches(project.id);
@@ -271,6 +173,7 @@
   onDestroy(() => {
     destroyed = true;
     branchesGeneration += 1;
+    detectionGeneration += 1;
   });
 
   $effect(() => {
@@ -282,6 +185,10 @@
       knownProject = incoming;
       savedSignature = projectSignature(incoming);
       if (incoming.id !== previous.id) {
+        detectionGeneration += 1;
+        detecting = false;
+        detectNotice = null;
+        detectError = null;
         const draft = readConfigDraft(incoming.id);
         form = draft ?? formFromProject(incoming);
         void loadBranches(incoming.id);
@@ -292,9 +199,24 @@
   });
 
   $effect(() => {
+    const shouldDetect = detectOnOpen;
+    untrack(() => {
+      if (!shouldDetect) {
+        autoDetectConsumed = false;
+        return;
+      }
+      if (autoDetectConsumed) return;
+      autoDetectConsumed = true;
+      void detectCommands();
+      onDetectOnOpenConsumed?.();
+    });
+  });
+
+  $effect(() => {
     const signature = formSignature(form);
+    const dirtyNow = signature !== savedSignature;
     const projectId = project.id;
-    if (signature !== savedSignature) {
+    if (dirtyNow) {
       setProjectDraft(
         projectId,
         CONFIG_DRAFT_FIELD,
@@ -303,6 +225,7 @@
     } else {
       clearProjectDraft(projectId, CONFIG_DRAFT_FIELD);
     }
+    untrack(() => onConfigDirtyChange?.(dirtyNow));
   });
 
   function errorId(key: string): string {
@@ -419,6 +342,7 @@
       form = formFromProject(updated);
       knownProject = updated;
       clearProjectDraft(project.id, CONFIG_DRAFT_FIELD);
+      detectNotice = null;
       savedNotice = true;
       onSaved?.(updated);
     } catch (error) {
@@ -637,6 +561,31 @@
       <button type="button" onclick={addCheck}>Añadir comprobación</button>
     </fieldset>
 
+    <div class="detect-commands">
+      <button
+        type="button"
+        onclick={() => void detectCommands()}
+        disabled={detecting}
+      >
+        {detecting ? 'Detectando…' : 'Detectar comandos'}
+      </button>
+      {#if detectError}
+        <p class="notice error" role="alert">{detectError}</p>
+      {/if}
+      {#if detectNotice === 'detected'}
+        <p class="notice" role="status">
+          Comandos detectados en el repositorio. Revísalos y guarda.
+        </p>
+      {:else if detectNotice === 'empty'}
+        <p class="notice" role="status">
+          No se han reconocido comandos. Añádelos para que los cambios se
+          verifiquen.
+        </p>
+      {:else if detectNotice === 'none'}
+        <p class="notice" role="status">No hay comandos nuevos.</p>
+      {/if}
+    </div>
+
     <div class="field narrow">
       <label for="settings-timeout">
         Límite de cada comprobación (minutos)
@@ -820,6 +769,14 @@
   .form-actions {
     display: flex;
     gap: 0.75rem;
+  }
+
+  .detect-commands {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    min-width: 0;
   }
 
   .danger-zone {
