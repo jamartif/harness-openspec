@@ -1,618 +1,24 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+mod common;
+use common::*;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures::future::BoxFuture;
-use harness_agents::{
-    Access, AgentError, AgentReply, AgentRequest, AgentRunner, ExecCli, ModelChoice, SearchDirs,
-    Usage,
-};
+use harness_agents::{Access, AgentError, AgentReply, ExecCli, ModelChoice, SearchDirs, Usage};
 use harness_core::engine::Limits;
 use harness_core::{
     Check, CoreError, Decision, DraftOutput, DraftSpec, DraftTask, Engine, NewRun, Phase,
     ProjectConfig, ReviewKind, Role, Run, Scope, Store,
 };
 use harness_workspace::Workspace;
-use serde_json::{json, Value};
+use serde_json::json;
 use tempfile::tempdir;
 use tokio::sync::{Barrier, Notify};
 use tokio_util::sync::CancellationToken;
-
-// ---------------------------------------------------------------------------
-// Git y repositorios temporales
-// ---------------------------------------------------------------------------
-
-fn git_bin() -> PathBuf {
-    let mut dirs = Vec::new();
-    if let Some(path) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path));
-    }
-    for fixed in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        dirs.push(PathBuf::from(fixed));
-    }
-    for dir in dirs {
-        let candidate = dir.join("git");
-        if let Ok(meta) = fs::metadata(&candidate) {
-            if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
-                return candidate;
-            }
-        }
-    }
-    panic!("no se encontró git");
-}
-
-fn test_path() -> std::ffi::OsString {
-    let mut dirs = Vec::new();
-    if let Some(path) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path));
-    }
-    for fixed in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        dirs.push(PathBuf::from(fixed));
-    }
-    std::env::join_paths(dirs).unwrap_or_else(|_| std::ffi::OsString::from("/usr/bin:/bin"))
-}
-
-fn git_command(dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(git_bin());
-    command.arg("-C").arg(dir).args(args);
-    command.env_clear();
-    command.env("PATH", test_path());
-    command.env("HOME", "/nonexistent");
-    command.env("LANG", "C");
-    command.env("TMPDIR", std::env::temp_dir());
-    command.env("GIT_CONFIG_GLOBAL", "/dev/null");
-    command.env("GIT_CONFIG_NOSYSTEM", "1");
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    command
-}
-
-fn run_git(dir: &Path, args: &[&str]) -> Output {
-    git_command(dir, args).output().expect("ejecutar git")
-}
-
-fn git_ok(dir: &Path, args: &[&str]) -> String {
-    let output = run_git(dir, args);
-    assert!(
-        output.status.success(),
-        "git {:?} falló: {}\n{}",
-        args,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn init_repo(path: &Path, branch: &str) {
-    fs::create_dir_all(path).unwrap();
-    git_ok(path, &["init", "-q", "-b", branch]);
-    git_ok(path, &["config", "user.name", "Prueba"]);
-    git_ok(path, &["config", "user.email", "prueba@example.com"]);
-    git_ok(path, &["config", "commit.gpgsign", "false"]);
-}
-
-fn write_file(base: &Path, rel: &str, content: &str) {
-    let path = base.join(rel);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, content).unwrap();
-}
-
-fn commit_all(dir: &Path, message: &str) {
-    git_ok(dir, &["add", "-A"]);
-    git_ok(
-        dir,
-        &["-c", "commit.gpgsign=false", "commit", "-q", "-m", message],
-    );
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct RepoSnapshot {
-    head: String,
-    branch: String,
-    refs: String,
-    config: Vec<u8>,
-    index: Vec<u8>,
-    status: Vec<u8>,
-    files: BTreeMap<String, Vec<u8>>,
-}
-
-fn collect_files(dir: &Path, rel: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let name = entry.file_name();
-        let rel_path = if rel.as_os_str().is_empty() {
-            PathBuf::from(&name)
-        } else {
-            rel.join(&name)
-        };
-        if rel.as_os_str().is_empty() && name == ".git" {
-            continue;
-        }
-        let meta = fs::symlink_metadata(entry.path()).unwrap();
-        if meta.file_type().is_symlink() {
-            let target = fs::read_link(entry.path()).unwrap();
-            let mut value = Vec::from(b"LINK:".as_slice());
-            value.extend_from_slice(target.as_os_str().as_encoded_bytes());
-            out.insert(rel_path.to_string_lossy().into_owned(), value);
-        } else if meta.file_type().is_dir() {
-            collect_files(&entry.path(), &rel_path, out);
-        } else {
-            out.insert(
-                rel_path.to_string_lossy().into_owned(),
-                fs::read(entry.path()).unwrap(),
-            );
-        }
-    }
-}
-
-fn snapshot_repo(repo: &Path) -> RepoSnapshot {
-    let head = git_ok(repo, &["rev-parse", "HEAD"]).trim().to_string();
-    let branch = git_ok(repo, &["symbolic-ref", "--short", "HEAD"])
-        .trim()
-        .to_string();
-    let refs = git_ok(repo, &["for-each-ref", "--format=%(refname) %(objectname)"]);
-    let status = run_git(
-        repo,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-        ],
-    )
-    .stdout;
-    let config = fs::read(repo.join(".git/config")).unwrap();
-    let index = fs::read(repo.join(".git/index")).unwrap();
-    let mut files = BTreeMap::new();
-    collect_files(repo, Path::new(""), &mut files);
-    RepoSnapshot {
-        head,
-        branch,
-        refs,
-        config,
-        index,
-        status,
-        files,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Runner falso
-// ---------------------------------------------------------------------------
-
-type Action = Arc<dyn Fn(&AgentRequest) + Send + Sync>;
-
-enum FakeStep {
-    Reply(Result<AgentReply, AgentError>),
-    Act {
-        action: Action,
-        reply: Result<AgentReply, AgentError>,
-    },
-    WaitCancel {
-        started: Arc<Notify>,
-    },
-    Park {
-        started: Arc<Notify>,
-    },
-    Delay {
-        duration: Duration,
-        reply: Result<AgentReply, AgentError>,
-    },
-    Barrier {
-        barrier: Arc<Barrier>,
-        reply: Result<AgentReply, AgentError>,
-    },
-}
-
-#[derive(Debug, Clone)]
-struct RecordedRequest {
-    function: String,
-    choice: ModelChoice,
-    access: Access,
-    cwd: PathBuf,
-    prompt: String,
-    schema: Option<Value>,
-    timeout: Duration,
-    has_proc_dir: bool,
-}
-
-#[derive(Default)]
-struct FakeRunner {
-    queues: Mutex<HashMap<String, VecDeque<FakeStep>>>,
-    requests: Mutex<Vec<RecordedRequest>>,
-}
-
-fn function_name(req: &AgentRequest) -> String {
-    let cwd = req.cwd.to_string_lossy();
-    if cwd.contains("-comprehension") {
-        "comprehension".to_owned()
-    } else if cwd.contains("-design") {
-        "design".to_owned()
-    } else if req
-        .schema
-        .as_ref()
-        .and_then(|schema| schema.pointer("/properties/changeId"))
-        .is_some()
-    {
-        "drafter".to_owned()
-    } else if req.schema.is_some() {
-        "reviewer".to_owned()
-    } else if req.access == Access::EditFiles {
-        "implementer".to_owned()
-    } else {
-        "other".to_owned()
-    }
-}
-
-impl FakeRunner {
-    fn push(&self, function: &str, step: FakeStep) {
-        self.queues
-            .lock()
-            .unwrap()
-            .entry(function.to_owned())
-            .or_default()
-            .push_back(step);
-    }
-
-    fn reply_json(&self, function: &str, value: Value) {
-        self.push(function, FakeStep::Reply(Ok(agent_reply_json(value))));
-    }
-
-    fn reply_error(&self, function: &str, error: AgentError) {
-        self.push(function, FakeStep::Reply(Err(error)));
-    }
-
-    fn requests(&self) -> Vec<RecordedRequest> {
-        self.requests.lock().unwrap().clone()
-    }
-
-    fn requests_for(&self, function: &str) -> Vec<RecordedRequest> {
-        self.requests()
-            .into_iter()
-            .filter(|request| request.function == function)
-            .collect()
-    }
-}
-
-fn agent_reply_json(value: Value) -> AgentReply {
-    AgentReply {
-        text: value.to_string(),
-        json: Some(value),
-        usage: Usage {
-            cost_usd: Some(0.01),
-            input_tokens: Some(100),
-            output_tokens: Some(20),
-        },
-        duration_ms: 25,
-    }
-}
-
-impl AgentRunner for FakeRunner {
-    fn run<'a>(
-        &'a self,
-        req: AgentRequest,
-        cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<AgentReply, AgentError>> {
-        Box::pin(async move {
-            let function = function_name(&req);
-            let step = {
-                let mut queues = self.queues.lock().unwrap();
-                let queue = queues
-                    .get_mut(&function)
-                    .unwrap_or_else(|| panic!("no hay respuestas falsas para {function}"));
-                queue
-                    .pop_front()
-                    .unwrap_or_else(|| panic!("cola falsa vacía para {function}"))
-            };
-            self.requests.lock().unwrap().push(RecordedRequest {
-                function,
-                choice: req.choice.clone(),
-                access: req.access,
-                cwd: req.cwd.clone(),
-                prompt: req.prompt.clone(),
-                schema: req.schema.clone(),
-                timeout: req.timeout,
-                has_proc_dir: req.proc_dir.is_some(),
-            });
-            match step {
-                FakeStep::Reply(result) => result,
-                FakeStep::Act { action, reply } => {
-                    action(&req);
-                    reply
-                }
-                FakeStep::WaitCancel { started } => {
-                    started.notify_one();
-                    tokio::select! {
-                        _ = cancel.cancelled() => Err(AgentError::Cancelled),
-                        _ = std::future::pending::<()>() => unreachable!(),
-                    }
-                }
-                FakeStep::Park { started } => {
-                    started.notify_one();
-                    std::future::pending::<Result<AgentReply, AgentError>>().await
-                }
-                FakeStep::Delay { duration, reply } => {
-                    tokio::time::sleep(duration).await;
-                    reply
-                }
-                FakeStep::Barrier { barrier, reply } => {
-                    tokio::time::timeout(Duration::from_secs(5), barrier.wait())
-                        .await
-                        .map_err(|_| AgentError::Failed("barrera agotada".to_owned()))?;
-                    reply
-                }
-            }
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Openspec falso y fixture
-// ---------------------------------------------------------------------------
-
-const FAKE_OPENSPEC: &str = r#"#!/bin/sh
-dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case "$1" in
-  --version)
-    if [ -f "$dir/version.txt" ]; then cat "$dir/version.txt"; else printf '2.4.2\n'; fi
-    exit 0
-    ;;
-  init)
-    if [ -f "$dir/init.fail" ]; then
-      printf 'init falló\n' >&2
-      exit 1
-    fi
-    mkdir -p openspec/changes/archive openspec/specs
-    printf 'schema: spec-driven\n' > openspec/config.yaml
-    exit 0
-    ;;
-  validate)
-    id="$2"
-    if [ -f "$dir/validate.fail.once" ]; then
-      rm -f "$dir/validate.fail.once"
-      msg=$(cat "$dir/validate.message" 2>/dev/null || true)
-      [ -n "$msg" ] || msg="fallo de validación"
-      printf '{"items":[{"id":"%s","valid":false,"issues":[{"level":"ERROR","path":"spec.md","message":"%s"}]}]}' "$id" "$msg"
-      exit 1
-    fi
-    if [ -f "$dir/validate.fail" ]; then
-      msg=$(cat "$dir/validate.fail" 2>/dev/null || true)
-      [ -n "$msg" ] || msg="fallo de validación"
-      printf '{"items":[{"id":"%s","valid":false,"issues":[{"level":"ERROR","path":"spec.md","message":"%s"}]}]}' "$id" "$msg"
-      exit 1
-    fi
-    if [ ! -d "openspec/changes/$id" ]; then
-      printf '{"items":[{"id":"%s","valid":false,"issues":[{"level":"ERROR","path":"","message":"no existe el cambio"}]}]}' "$id"
-      exit 1
-    fi
-    printf '{"items":[{"id":"%s","valid":true,"issues":[]}]}' "$id"
-    exit 0
-    ;;
-esac
-exit 0
-"#;
-
-struct Fixture {
-    _tmp: tempfile::TempDir,
-    bin: PathBuf,
-    repo: PathBuf,
-    store: Store,
-    runner: Arc<FakeRunner>,
-    engine: Arc<Engine>,
-}
-
-impl Fixture {
-    fn new(extra_files: &[(&str, &str)]) -> Self {
-        let tmp = tempdir().unwrap();
-        let root = tmp.path().join("datos");
-        let bin = tmp.path().join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        let script = bin.join("openspec");
-        fs::write(&script, FAKE_OPENSPEC).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let repo = tmp.path().join("repo");
-        init_repo(&repo, "main");
-        write_file(&repo, "src/app.js", "export const total = 10;\n");
-        write_file(&repo, "tests/app.test.js", "// prueba\n");
-        for (path, content) in extra_files {
-            write_file(&repo, path, content);
-        }
-        commit_all(&repo, "inicial");
-
-        let store = Store::new(&root);
-        let dirs = SearchDirs::new(vec![
-            bin.clone(),
-            PathBuf::from("/bin"),
-            PathBuf::from("/usr/bin"),
-        ]);
-        let runner = Arc::new(FakeRunner::default());
-        let engine = Arc::new(Engine::new(store.clone(), runner.clone(), dirs.clone()));
-        Self {
-            _tmp: tmp,
-            bin,
-            repo,
-            store,
-            runner,
-            engine,
-        }
-    }
-
-    fn with_config() -> Self {
-        Self::new(&[("openspec/config.yaml", "schema: spec-driven\n")])
-    }
-
-    fn project(&self) -> ProjectConfig {
-        ProjectConfig {
-            repo: self.repo.clone(),
-            base_branch: "main".to_owned(),
-            setup: Vec::new(),
-            checks: Vec::new(),
-            check_timeout_secs: 30,
-        }
-    }
-
-    fn start(&self, request: &str, project: ProjectConfig) -> Run {
-        self.engine
-            .start(NewRun {
-                request: request.to_owned(),
-                project,
-                models: harness_core::Models::default(),
-            })
-            .unwrap()
-    }
-
-    fn set_control(&self, name: &str, content: &str) {
-        fs::write(self.bin.join(name), content).unwrap();
-    }
-
-    fn push_happy_reviews(&self) {
-        self.runner
-            .reply_json("comprehension", review_json("Se entiende.", vec![]));
-        self.runner
-            .reply_json("design", review_json("Se puede implementar.", vec![]));
-    }
-}
-
-impl Default for Fixture {
-    fn default() -> Self {
-        Self::with_config()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// JSON de borradores y revisiones
-// ---------------------------------------------------------------------------
-
-fn draft_json_with_proposal(id: &str, title: &str, proposal: &str, tasks: Vec<Value>) -> Value {
-    json!({
-        "changeId": id,
-        "title": title,
-        "proposal": proposal,
-        "design": null,
-        "skipSpecs": false,
-        "specs": [{
-            "capability": "mejora",
-            "content": "## ADDED Requirements\n\n### Requirement: Mejora\n\nEl sistema SHALL aplicar una mejora.\n\n#### Scenario: Uso\n\n- **WHEN** se usa\n- **THEN** funciona\n"
-        }],
-        "tasks": tasks,
-        "openQuestions": []
-    })
-}
-
-fn draft_json(id: &str, title: &str, tasks: Vec<Value>) -> Value {
-    draft_json_with_proposal(id, title, "## Why\n\nHace falta una mejora.\n", tasks)
-}
-
-fn task_json(title: &str, instructions: &str, files: &[&str]) -> Value {
-    json!({
-        "title": title,
-        "instructions": instructions,
-        "files": files,
-    })
-}
-
-fn skip_draft_json(id: &str, title: &str) -> Value {
-    json!({
-        "changeId": id,
-        "title": title,
-        "proposal": "## Why\n\nCorrige un comportamiento.\n",
-        "design": null,
-        "skipSpecs": true,
-        "specs": [],
-        "tasks": [task_json("Corregir", "Corrige el fallo.", &["src/app.js"])],
-        "openQuestions": []
-    })
-}
-
-fn review_json(summary: &str, findings: Vec<Value>) -> Value {
-    json!({
-        "summary": summary,
-        "findings": findings,
-    })
-}
-
-fn finding_json(blocking: bool, quote: &str) -> Value {
-    json!({
-        "blocking": blocking,
-        "quote": quote,
-        "problem": "Problema detectado",
-        "suggestion": "Arreglo mínimo",
-    })
-}
-
-async fn advance_ok(engine: &Engine, id: &str) -> Run {
-    let cancel = CancellationToken::new();
-    match engine.advance(id, &cancel, &|_| {}).await {
-        Ok(run) => run,
-        Err(err) => panic!("advance falló para {id}: {err} ({engine:?})"),
-    }
-}
-
-fn list_files(root: &Path) -> Vec<String> {
-    fn walk(root: &Path, base: &Path, out: &mut Vec<String>) {
-        let mut entries: Vec<_> = match fs::read_dir(base) {
-            Ok(entries) => entries.collect::<Result<Vec<_>, _>>().unwrap(),
-            Err(_) => return,
-        };
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let meta = fs::symlink_metadata(&path).unwrap();
-            if meta.is_dir() {
-                walk(root, &path, out);
-            } else {
-                let rel = path.strip_prefix(root).unwrap();
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(root, root, &mut out);
-    out.sort();
-    out
-}
-
-async fn wait_for_path(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !path.exists() {
-        if Instant::now() > deadline {
-            panic!("no apareció {}", path.display());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-fn events_text(store: &Store, id: &str) -> String {
-    store
-        .events(id)
-        .unwrap()
-        .into_iter()
-        .map(|event| event.message)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn origin_head(repo: &Path) -> String {
-    git_ok(repo, &["rev-parse", "HEAD"]).trim().to_owned()
-}
-
-fn commit_subjects(work: &Path, base: &str) -> Vec<String> {
-    let range = format!("{base}..HEAD");
-    git_ok(work, &["log", "--format=%s", &range])
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
 
 // ---------------------------------------------------------------------------
 // Pruebas
@@ -1942,9 +1348,6 @@ async fn aprobacion_huella_antigua_correcta_y_decide_no_ejecuta() {
     assert_eq!(fixture.runner.requests().len(), requests_before);
     assert_eq!(fixture.store.load(&id).unwrap(), approved);
 
-    let advanced = advance_ok(&fixture.engine, &id).await;
-    assert_eq!(advanced, approved);
-    assert_eq!(fixture.runner.requests().len(), requests_before);
     assert!(matches!(
         fixture
             .engine
@@ -1953,9 +1356,9 @@ async fn aprobacion_huella_antigua_correcta_y_decide_no_ejecuta() {
         Err(CoreError::WrongPhase)
     ));
 
-    let mut awaiting_result = fixture.store.load(&id).unwrap();
-    awaiting_result.phase = Phase::AwaitingResult;
-    fixture.store.save(&awaiting_result).unwrap();
+    let mut delivered = fixture.store.load(&id).unwrap();
+    delivered.phase = Phase::Delivered;
+    fixture.store.save(&delivered).unwrap();
     assert!(matches!(
         fixture
             .engine
@@ -2572,4 +1975,72 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
     assert_eq!(subjects.len(), 2, "{subjects:?}");
     assert_eq!(subjects[0], "docs(openspec): Limitar el descuento");
     assert_eq!(subjects[1], "chore(openspec): inicializar OpenSpec");
+
+    let tree = engine.approval_tree(&id).await.unwrap();
+    let approved = engine
+        .decide(&id, Decision::Approve { tree })
+        .await
+        .unwrap();
+    assert_eq!(
+        approved.phase,
+        Phase::Implementing {
+            task: 0,
+            attempt: 1
+        }
+    );
+    runner.push(
+        "implementer",
+        FakeStep::Act {
+            action: Arc::new(|req| {
+                write_file(
+                    &req.cwd,
+                    "src/app.js",
+                    "export function total(precio, descuento) { return Math.max(0, precio - descuento); }\n",
+                );
+            }),
+            reply: Ok(agent_reply_json(json!({"ok": true}))),
+        },
+    );
+    runner.reply_json("diff", review_json("Se puede entregar.", vec![]));
+
+    let awaiting = engine.advance(&id, &cancel, &|_| {}).await.unwrap();
+    assert_eq!(
+        awaiting.phase,
+        Phase::AwaitingResult,
+        "help: {:?}",
+        awaiting.help
+    );
+    let result_tree = engine.approval_tree(&id).await.unwrap();
+    let approved_result = engine
+        .decide(&id, Decision::Approve { tree: result_tree })
+        .await
+        .unwrap();
+    assert_eq!(approved_result.phase, Phase::Delivering);
+    let delivered = engine.advance(&id, &cancel, &|_| {}).await.unwrap();
+    assert_eq!(
+        delivered.phase,
+        Phase::Delivered,
+        "help: {:?}",
+        delivered.help
+    );
+    assert!(delivered.archived);
+    let branch = format!("harness/{id}");
+    let branch_head = git_ok(&repo, &["rev-parse", &branch]).trim().to_owned();
+    assert_eq!(Some(branch_head), delivered.head.clone());
+    assert_eq!(
+        git_ok(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "main"
+    );
+    let branch_tree = git_ok(&repo, &["ls-tree", "-r", "--name-only", &branch]);
+    assert!(
+        branch_tree.lines().any(|line| {
+            line.starts_with("openspec/changes/archive/")
+                && line.ends_with("limitar-descuento/proposal.md")
+        }),
+        "{branch_tree}"
+    );
+    assert!(!branch_tree
+        .lines()
+        .any(|line| line.starts_with("openspec/changes/limitar-descuento/")));
+    assert!(git_ok(&repo, &["show", &format!("{branch}:src/app.js")]).contains("Math.max"));
 }

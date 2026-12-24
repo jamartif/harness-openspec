@@ -1,9 +1,13 @@
 //! Motor del flujo: ejecución de fases, aprobaciones y reanudación.
 
 mod calls;
+mod deliver;
 mod draft;
+mod implement;
 mod prepare;
 mod review;
+mod review_common;
+mod review_diff;
 
 use std::fs;
 use std::io;
@@ -13,11 +17,12 @@ use std::time::Duration;
 
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_runner::kill_leftovers;
-use harness_workspace::Workspace;
+use harness_workspace::{ChangedFile, Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
 use crate::model::{
     new_id, now_rfc3339, CoreError, EventKind, Feedback, Help, Models, Phase, ProjectConfig, Run,
+    Task,
 };
 use crate::store::Store;
 
@@ -153,12 +158,18 @@ impl Engine {
         let mut run = self.store.load(id)?;
         let procs = self.store.procs_dir(id)?;
         kill_leftovers(&procs)?;
+        let mut keep_edits = false;
 
         loop {
             let phase = run.phase.clone();
             if !matches!(
                 phase,
-                Phase::Preparing | Phase::Drafting | Phase::ReviewingSpec
+                Phase::Preparing
+                    | Phase::Drafting
+                    | Phase::ReviewingSpec
+                    | Phase::Implementing { .. }
+                    | Phase::ReviewingDiff
+                    | Phase::Delivering
             ) {
                 return Ok(run);
             }
@@ -166,7 +177,9 @@ impl Engine {
             let label = phase_label(&phase);
             self.store
                 .append_event(id, EventKind::Info, &format!("Fase {label}: inicio"))?;
-            let result = self.execute_phase(&mut run, &phase, cancel, &procs).await;
+            let result = self
+                .execute_phase(&mut run, &phase, cancel, &procs, &mut keep_edits)
+                .await;
             self.store
                 .append_event(id, EventKind::Info, &format!("Fase {label}: fin"))?;
 
@@ -202,11 +215,17 @@ impl Engine {
         phase: &Phase,
         cancel: &CancellationToken,
         procs: &Path,
+        keep_edits: &mut bool,
     ) -> PhaseResult<()> {
         match phase {
             Phase::Preparing => prepare::prepare(self, run, cancel, procs).await,
             Phase::Drafting => draft::drafting(self, run, cancel, procs).await,
             Phase::ReviewingSpec => review::reviewing_spec(self, run, cancel, procs).await,
+            Phase::Implementing { .. } => {
+                implement::implementing(self, run, phase, cancel, procs, keep_edits).await
+            }
+            Phase::ReviewingDiff => review_diff::reviewing_diff(self, run, cancel, procs).await,
+            Phase::Delivering => deliver::delivering(self, run, cancel, procs).await,
             _ => Ok(()),
         }
     }
@@ -221,21 +240,23 @@ impl Engine {
     pub async fn decide(&self, id: &str, decision: Decision) -> Result<Run, CoreError> {
         let _lock = self.store.lock(id)?;
         let mut run = self.store.load(id)?;
-        if run.phase != Phase::AwaitingSpec {
+        let awaiting_spec = run.phase == Phase::AwaitingSpec;
+        let awaiting_result = run.phase == Phase::AwaitingResult;
+        if !awaiting_spec && !awaiting_result {
             return Err(CoreError::WrongPhase);
         }
 
         enum Action {
             Approve,
-            RequestChanges(String),
+            RequestChanges { comment: String, scope: Scope },
         }
         let (tree, action) = match decision {
             Decision::Approve { tree } => (tree, Action::Approve),
             Decision::RequestChanges {
                 tree,
                 comment,
-                scope: _,
-            } => (tree, Action::RequestChanges(comment)),
+                scope,
+            } => (tree, Action::RequestChanges { comment, scope }),
         };
 
         let workspace_dir = self.store.workspace_dir(id)?;
@@ -245,27 +266,94 @@ impl Engine {
             return Err(CoreError::StaleApproval);
         }
 
-        match action {
-            Action::Approve => {
-                run.phase = Phase::Implementing {
-                    task: 0,
-                    attempt: 1,
-                };
-                self.store
-                    .append_event(id, EventKind::Info, "Propuesta aprobada")?;
+        if awaiting_spec {
+            match action {
+                Action::Approve => {
+                    run.phase = Phase::Implementing {
+                        task: 0,
+                        attempt: 1,
+                    };
+                    self.store
+                        .append_event(id, EventKind::Info, "Propuesta aprobada")?;
+                }
+                Action::RequestChanges { comment, .. } => {
+                    run.spec_feedback = Some(Feedback {
+                        comment,
+                        after_code: false,
+                    });
+                    run.redrafted = false;
+                    run.phase = Phase::Drafting;
+                    self.store.append_event(
+                        id,
+                        EventKind::Info,
+                        "Cambios pedidos sobre la propuesta",
+                    )?;
+                }
             }
-            Action::RequestChanges(comment) => {
-                run.spec_feedback = Some(Feedback {
+        } else if awaiting_result {
+            match action {
+                Action::Approve => {
+                    run.phase = Phase::Delivering;
+                    self.store
+                        .append_event(id, EventKind::Info, "Resultado aprobado")?;
+                }
+                Action::RequestChanges {
                     comment,
-                    after_code: false,
-                });
-                run.redrafted = false;
-                run.phase = Phase::Drafting;
-                self.store.append_event(
-                    id,
-                    EventKind::Info,
-                    "Cambios pedidos sobre la propuesta",
-                )?;
+                    scope: Scope::Code,
+                } => {
+                    if run.change.is_none() {
+                        return Err(CoreError::NotFound(
+                            "falta el cambio redactado de la ejecución".to_owned(),
+                        ));
+                    }
+                    let Some(base) = run.base_commit.clone() else {
+                        return Err(CoreError::NotFound(
+                            "falta el commit de partida de la ejecución".to_owned(),
+                        ));
+                    };
+                    let diff = ws.diff(&base).await?;
+                    let files = files_outside_openspec(&diff.files);
+                    let Some(change) = run.change.as_mut() else {
+                        return Err(CoreError::NotFound(
+                            "falta el cambio redactado de la ejecución".to_owned(),
+                        ));
+                    };
+                    let index = change.tasks.len();
+                    change.tasks.push(Task {
+                        title: "Ajuste pedido".to_owned(),
+                        instructions: comment,
+                        files,
+                        commit: None,
+                        last_failure: None,
+                    });
+                    run.diff_fixed = false;
+                    run.phase = Phase::Implementing {
+                        task: index,
+                        attempt: 1,
+                    };
+                    self.store.append_event(
+                        id,
+                        EventKind::Info,
+                        "Cambios pedidos sobre el resultado (código)",
+                    )?;
+                }
+                Action::RequestChanges {
+                    comment,
+                    scope: Scope::Spec,
+                } => {
+                    run.spec_feedback = Some(Feedback {
+                        comment,
+                        after_code: true,
+                    });
+                    run.redrafted = false;
+                    run.diff_fixed = false;
+                    run.phase = Phase::Drafting;
+                    self.store.append_event(
+                        id,
+                        EventKind::Info,
+                        "Cambios pedidos sobre lo especificado",
+                    )?;
+                }
             }
         }
         self.store.save(&run)?;
@@ -345,6 +433,52 @@ impl Engine {
             |err| PhaseError::help("No se pudo construir el PATH de búsqueda", err.to_string()),
         )
     }
+}
+
+pub(super) fn ws_help(reason: &str, err: WorkspaceError) -> PhaseError {
+    PhaseError::help(reason, err.to_string())
+}
+
+pub(super) async fn reset_worktree(
+    engine: &Engine,
+    run_id: &str,
+    ws: &Workspace,
+    head: &str,
+) -> PhaseResult<()> {
+    let discarded = ws
+        .reset(head)
+        .await
+        .map_err(|err| ws_help("No se pudo reiniciar la copia privada", err))?;
+    if !discarded.is_empty() {
+        engine.event(
+            run_id,
+            EventKind::Warning,
+            &format!(
+                "Se descartan cambios pendientes de la copia: {}",
+                discarded.join(", ")
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) async fn restore_copy(
+    engine: &Engine,
+    run_id: &str,
+    ws: &Workspace,
+    head: &str,
+) -> PhaseResult<()> {
+    ws.unshield()
+        .map_err(|err| ws_help("No se pudo restaurar la copia privada", err))?;
+    reset_worktree(engine, run_id, ws, head).await
+}
+
+pub(super) fn files_outside_openspec(files: &[ChangedFile]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|file| file.path != "openspec" && !file.path.starts_with("openspec/"))
+        .map(|file| file.path.clone())
+        .collect()
 }
 
 fn phase_label(phase: &Phase) -> &'static str {

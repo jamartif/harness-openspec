@@ -1,305 +1,19 @@
 //! Fase de revisión de la propuesta: dos revisores en paralelo.
 
-use std::collections::HashSet;
-use std::fs;
-use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
-use harness_agents::{Access, AgentError, AgentReply, ModelChoice};
-use harness_workspace::{ChangeStatus, Workspace, WorkspaceError};
+use harness_workspace::Workspace;
 use tokio_util::sync::CancellationToken;
 
-use crate::findings::{is_env_file, review_schema, validate_findings, ReviewOutput};
-use crate::model::{CallRecord, CoreError, EventKind, Phase, Review, ReviewKind, Role, Run};
+use crate::findings::validate_findings;
+use crate::model::{CoreError, Phase, Review, ReviewKind, Run};
 use crate::prompts::review as review_prompt;
 
-use super::calls::{agent_help, CallReply};
-use super::{Engine, PhaseError, PhaseResult};
-
-const MAX_CODE_FILES: usize = 40;
-const MAX_CODE_FILE_BYTES: usize = 200 * 1024;
-
-fn ws_help(reason: &str, err: WorkspaceError) -> PhaseError {
-    PhaseError::help(reason, err.to_string())
-}
-
-fn safe_relative(raw: &str) -> Option<PathBuf> {
-    if raw.is_empty() {
-        return None;
-    }
-    let path = Path::new(raw);
-    if path.is_absolute() {
-        return None;
-    }
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => out.push(part),
-            _ => return None,
-        }
-    }
-    if out.as_os_str().is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-fn parse_review_reply(reply: &AgentReply) -> Result<ReviewOutput, String> {
-    if let Some(value) = &reply.json {
-        serde_json::from_value(value.clone())
-            .map_err(|err| format!("el JSON no tiene el esquema esperado: {err}"))
-    } else {
-        let text = reply.text.trim();
-        if text.is_empty() {
-            return Err("la respuesta no contiene JSON".to_owned());
-        }
-        serde_json::from_str(text).map_err(|err| format!("la respuesta no es JSON válido: {err}"))
-    }
-}
-
-async fn collect_change_files(
-    engine: &Engine,
-    run_id: &str,
-    ws: &Workspace,
-    base: &str,
-    change_id: &str,
-) -> PhaseResult<Vec<(PathBuf, Vec<u8>)>> {
-    let diff = ws
-        .diff(base)
-        .await
-        .map_err(|err| ws_help("No se pudo leer el cambio desde git", err))?;
-    let prefix = format!("openspec/changes/{change_id}/");
-    let mut entries = Vec::new();
-    for file in &diff.files {
-        if file.status == ChangeStatus::Deleted {
-            continue;
-        }
-        if is_env_file(&file.path) {
-            engine.event(
-                run_id,
-                EventKind::Warning,
-                &format!("Archivo de entorno excluido de la revisión: {}", file.path),
-            )?;
-            continue;
-        }
-        let Some(rel) = file.path.strip_prefix(&prefix) else {
-            continue;
-        };
-        let Some(rel_path) = safe_relative(rel) else {
-            engine.event(
-                run_id,
-                EventKind::Warning,
-                &format!("Ruta no válida excluida de la revisión: {}", file.path),
-            )?;
-            continue;
-        };
-        let Some(bytes) = ws
-            .read_tracked(&file.path)
-            .await
-            .map_err(|err| ws_help("No se pudo leer un archivo del cambio desde git", err))?
-        else {
-            continue;
-        };
-        entries.push((rel_path, bytes));
-    }
-    Ok(entries)
-}
-
-async fn collect_code_files(
-    engine: &Engine,
-    run_id: &str,
-    ws: &Workspace,
-    candidates: &[String],
-) -> PhaseResult<Vec<(PathBuf, Vec<u8>)>> {
-    let mut entries = Vec::new();
-    let mut seen = HashSet::new();
-    let mut count = 0usize;
-    for raw in candidates {
-        if !seen.insert(raw.clone()) {
-            continue;
-        }
-        if is_env_file(raw) {
-            engine.event(
-                run_id,
-                EventKind::Warning,
-                &format!("Archivo de entorno excluido de la revisión: {raw}"),
-            )?;
-            continue;
-        }
-        let Some(rel_path) = safe_relative(raw) else {
-            engine.event(
-                run_id,
-                EventKind::Warning,
-                &format!("Ruta fuera del repositorio excluida de la revisión: {raw}"),
-            )?;
-            continue;
-        };
-        if count >= MAX_CODE_FILES {
-            engine.event(
-                run_id,
-                EventKind::Warning,
-                &format!("Archivo excluido por el límite de {MAX_CODE_FILES}: {raw}"),
-            )?;
-            continue;
-        }
-        let Some(bytes) = ws
-            .read_tracked(raw)
-            .await
-            .map_err(|err| ws_help("No se pudo leer un archivo desde git", err))?
-        else {
-            engine.event(
-                run_id,
-                EventKind::Warning,
-                &format!("Archivo no encontrado en git; se excluye de la revisión: {raw}"),
-            )?;
-            continue;
-        };
-        if bytes.len() > MAX_CODE_FILE_BYTES {
-            engine.event(
-                run_id,
-                EventKind::Warning,
-                &format!(
-                    "Archivo demasiado grande para la revisión ({} bytes): {raw}",
-                    bytes.len()
-                ),
-            )?;
-            continue;
-        }
-        entries.push((rel_path, bytes));
-        count += 1;
-    }
-    Ok(entries)
-}
-
-fn prepare_folder(folder: &Path) -> PhaseResult<()> {
-    match fs::remove_dir_all(folder) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(PhaseError::help(
-                "No se pudo preparar la carpeta de revisión",
-                err.to_string(),
-            ));
-        }
-    }
-    fs::create_dir_all(folder)
-        .map_err(|err| PhaseError::help("No se pudo crear la carpeta de revisión", err.to_string()))
-}
-
-fn write_review_file(folder: &Path, rel: &Path, bytes: &[u8]) -> PhaseResult<()> {
-    let target = folder.join(rel);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|err| {
-            PhaseError::help(
-                "No se pudo preparar la carpeta de revisión",
-                err.to_string(),
-            )
-        })?;
-    }
-    fs::write(&target, bytes)
-        .map_err(|err| PhaseError::help("No se pudo escribir la revisión", err.to_string()))
-}
-
-fn validation_files(entries: &[(PathBuf, Vec<u8>)], prefix: Option<&str>) -> Vec<(String, String)> {
-    entries
-        .iter()
-        .map(|(rel, bytes)| {
-            let rel_text = rel.to_string_lossy();
-            let name = match prefix {
-                Some(prefix) => format!("{prefix}/{rel_text}"),
-                None => rel_text.into_owned(),
-            };
-            (name, String::from_utf8_lossy(bytes).into_owned())
-        })
-        .collect()
-}
-
-struct ReviewerRun {
-    records: Vec<CallRecord>,
-    outcome: PhaseResult<ReviewOutput>,
-}
-
-async fn run_reviewer(
-    engine: &Engine,
-    run_id: &str,
-    label: &str,
-    folder: &Path,
-    prompt: &str,
-    choice: ModelChoice,
-    cancel: &CancellationToken,
-) -> ReviewerRun {
-    let schema = review_schema();
-    let mut records = Vec::new();
-    for attempt in 0..=1 {
-        let call = match engine
-            .call_agent(
-                run_id,
-                label,
-                Role::Reviewer,
-                choice.clone(),
-                Access::ReadOnly,
-                folder.to_path_buf(),
-                prompt.to_owned(),
-                Some(schema.clone()),
-                engine.limits.reviewer,
-                cancel,
-            )
-            .await
-        {
-            Ok(call) => call,
-            Err(err) => {
-                return ReviewerRun {
-                    records,
-                    outcome: Err(PhaseError::Store(err)),
-                };
-            }
-        };
-        records.push(call.record);
-        let retryable_error = match call.reply {
-            CallReply::Cancelled | CallReply::Agent(AgentError::Cancelled) => {
-                return ReviewerRun {
-                    records,
-                    outcome: Err(PhaseError::Cancelled),
-                };
-            }
-            CallReply::Agent(AgentError::InvalidReply(message)) => Some(message),
-            CallReply::Agent(err) => {
-                return ReviewerRun {
-                    records,
-                    outcome: Err(agent_help(label, &err)),
-                };
-            }
-            CallReply::Reply(reply) => match parse_review_reply(&reply) {
-                Ok(output) => {
-                    return ReviewerRun {
-                        records,
-                        outcome: Ok(output),
-                    };
-                }
-                Err(message) => Some(message),
-            },
-        };
-        if let Some(message) = retryable_error {
-            if attempt == 1 {
-                return ReviewerRun {
-                    records,
-                    outcome: Err(PhaseError::help(
-                        format!("{label} devolvió una respuesta no válida"),
-                        message,
-                    )),
-                };
-            }
-        }
-    }
-    ReviewerRun {
-        records,
-        outcome: Err(PhaseError::help(
-            format!("{label} devolvió una respuesta no válida"),
-            "se agotaron los reintentos",
-        )),
-    }
-}
+use super::review_common::{
+    collect_change_files, collect_code_files, prepare_folder, run_reviewer, validation_files,
+    write_review_file,
+};
+use super::{reset_worktree, ws_help, Engine, PhaseError, PhaseResult};
 
 pub(super) async fn reviewing_spec(
     engine: &Engine,
@@ -333,20 +47,7 @@ pub(super) async fn reviewing_spec(
     let ws = Workspace::open(workspace_dir);
     ws.unshield()
         .map_err(|err| ws_help("No se pudo restaurar la copia privada", err))?;
-    let discarded = ws
-        .reset(&head)
-        .await
-        .map_err(|err| ws_help("No se pudo reiniciar la copia privada", err))?;
-    if !discarded.is_empty() {
-        engine.event(
-            &run.id,
-            EventKind::Warning,
-            &format!(
-                "Se descartan cambios pendientes de la copia: {}",
-                discarded.join(", ")
-            ),
-        )?;
-    }
+    reset_worktree(engine, &run.id, &ws, &head).await?;
 
     let round = run
         .spec_reviews
@@ -425,7 +126,7 @@ pub(super) async fn reviewing_spec(
     let mut store_error: Option<CoreError> = None;
     let mut cancelled = false;
     let mut help_error: Option<PhaseError> = None;
-    let mut outputs: [Option<ReviewOutput>; 2] = [None, None];
+    let mut outputs: [Option<crate::findings::ReviewOutput>; 2] = [None, None];
     for (index, outcome) in [comp_run.outcome, design_run.outcome]
         .into_iter()
         .enumerate()
