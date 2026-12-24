@@ -176,7 +176,7 @@ Cada fase se compone de uno o varios cambios de OpenSpec, con su revisión EGM y
 ### Fase 0 — Preparar nuestra forma de trabajar
 
 - [x] Instalar OpenSpec 2.4.2 y el plugin EGM con el parche, e inicializar este repositorio (`scripts/setup-dev.sh`).
-- [ ] Crear la estructura del proyecto, los tests y la integración continua.
+- [x] Crear la estructura del proyecto, los tests y la integración continua.
 - [ ] Documentar el flujo en `AGENTS.md` y crear un repositorio de prueba con un bug y una mejora conocidos.
 
 **Salida:** un cambio pequeño de este repositorio completa propuesta, revisión, implementación y archivo.
