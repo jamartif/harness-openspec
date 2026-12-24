@@ -64,6 +64,11 @@ The system SHALL ofrecer en la misma pantalla de cada aprobación un resumen y e
 - **WHEN** la ejecución se guardó sin resumen en lenguaje llano
 - **THEN** se muestran en su lugar la propuesta o, en un bug, la causa y las tareas
 
+#### Scenario: Aprobar el alcance
+- **WHEN** el alcance está listo
+- **THEN** se ven el objetivo, lo que incluye, lo que deja fuera, las alternativas con la recomendada y las dudas con su suposición
+- **AND** el usuario puede elegir, responder y aprobar, o pedir otro alcance con un comentario
+
 ### Requirement: Pausar y continuar
 The system SHALL permitir pausar una ejecución y continuarla después, también tras cerrar la app. SHALL NOT continuar por su cuenta al abrir la app.
 
@@ -199,3 +204,21 @@ The system SHALL ofrecer, cuando una ejecución alcanza su límite de tokens, se
 #### Scenario: Sin fallo que corregir
 - **WHEN** la ejecución se detuvo por el límite
 - **THEN** no se ofrece corregir la propuesta
+
+### Requirement: Elegir la revisión
+The system SHALL permitir elegir entre revisión rápida y completa al pedir un cambio, y explicar en qué se diferencian.
+
+#### Scenario: Petición de un bug
+- **WHEN** el usuario elige «Bug»
+- **THEN** no se ofrece la revisión completa
+
+### Requirement: Corregir hallazgos marcados
+The system SHALL permitir marcar hallazgos de la última revisión al pedir cambios en la propuesta o en el código, y enviarlos junto con el comentario.
+
+#### Scenario: Marcar sin comentar
+- **WHEN** el usuario marca un hallazgo menor y envía sin escribir nada
+- **THEN** quien corrige recibe su cita, su problema y su sugerencia
+
+#### Scenario: Sin hallazgos
+- **WHEN** la última revisión no tiene hallazgos
+- **THEN** solo se ofrece el comentario

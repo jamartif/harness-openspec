@@ -8,8 +8,8 @@ Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el
 
 1. Añades una carpeta con un repositorio git. La app lee sus manifiestos y su integración continua y propone los comandos de preparación y las comprobaciones (por ejemplo, `npm test`); los revisas y guardas, junto con la rama de partida y el modelo de cada función, que eliges entre los que ofrece cada CLI instalada.
 2. Si quieres, indicas carpetas de **documentos** del proyecto (Markdown, texto, PDF con texto y DOCX). La app busca en ellas antes de redactar, la propuesta cita en qué se apoya y te avisa si un documento contradice al código. Los originales no se modifican.
-3. Eliges «Cambio» o «Bug» y lo escribes con tus palabras. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación.
-4. Apruebas la propuesta o pides cambios.
+3. Eliges «Cambio» o «Bug» y lo escribes con tus palabras. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación. Para un cambio grande, elige la revisión «Completa»: primero apruebas el alcance y después revisan cuatro agentes (comprensión, simplicidad, diseño y preparación).
+4. Apruebas la propuesta o pides cambios, con un comentario o marcando hallazgos de la revisión.
 5. Otro agente la implementa en una copia aparte, la app ejecuta tus comprobaciones y un revisor lee el diff.
 6. Ves el diff completo y decides. Al aprobar se crea la rama `harness/<id>` en tu repositorio, sin push ni merge y sin tocar la rama activa ni tus archivos.
 
@@ -21,6 +21,8 @@ El color rosa señala siempre lo que espera tu decisión, y el icono del Dock mu
 
 Puedes poner un **límite de tokens** por ejecución: al alcanzarlo se detiene entre tareas y decides si sigue. La pantalla «Uso» de cada proyecto compara los modelos: tareas hechas, cuántas a la primera, tokens y coste.
 
+La pantalla «Especificaciones» de cada proyecto compara, cuando tú lo pides, lo que dicen sus especificaciones con el código. Muestra cada diferencia con su cita y te prepara la petición para corregir el código o la especificación; no cambia nada por su cuenta.
+
 Puedes pausar o cerrar la app a mitad: al volver, «Continuar» repite solo el paso interrumpido. Los datos se guardan en `~/Library/Application Support/es.javiermartinez.harness-openspec`.
 
 Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con la sesión iniciada: **Claude**, **Codex**, **GitHub Copilot** y **OpenCode**. Puedes usar una distinta para redactar, revisar e implementar. Cada cambio gasta cuota de tus cuentas.
@@ -29,7 +31,7 @@ Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con l
 
 ## Qué está planificado
 
-Aviso de especificaciones desactualizadas y lectura de Jira y Azure DevOps. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
+Lectura de Jira y Azure DevOps. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
 
 ## Limitaciones actuales
 

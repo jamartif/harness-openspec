@@ -296,6 +296,15 @@ Cambios: `add-full-egm-review`, `add-model-routing`
 - Con una comprobación preparada para fallar dos veces, Copilot falló dos intentos y Haiku 5.5, de refuerzo, resolvió el tercero. Los fallos eran simulados: falta ver el refuerzo con una tarea difícil de verdad.
 - La pantalla «Uso» muestra las tareas hechas, cuántas a la primera, cuántas con refuerzo, los tokens y el coste, y dice qué llamadas no informaron.
 
+**Revisión completa** (`add-full-egm-review`, 24-12-2026, en la ventana con agentes reales): resumen de pedido para la demo, con comando de terminal, tests y README. Redactó Codex (gpt-6-luna), revisó Claude Sonnet 5.6 e implementó Copilot.
+
+- El alcance avisó de que los documentos y el código no usan las mismas reglas de descuento y envío, y la respuesta se respetó hasta el final.
+- Los cuatro revisores dieron 15 hallazgos, ninguno bloqueante. Se marcaron cuatro y la propuesta siguiente los recogió.
+- Las dos tareas pasaron al primer intento. La rama se entregó; sus 19 tests pasan fuera de la app y los importes cuadran.
+- Gasto: 22 llamadas, 711 000 tokens de entrada (con caché) y 62 500 de salida. Claude informó de 1,05 $; Codex y Copilot no informan del coste.
+- Por mejorar: varios revisores repiten el mismo hallazgo y la lista se alarga.
+- Sin comparar todavía con hacer el mismo cambio entero en el modelo potente.
+
 ### Fase 5 — Uso diario
 
 Cambios: `add-drift-report`, `package-macos-app`
