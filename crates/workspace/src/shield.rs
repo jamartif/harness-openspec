@@ -34,22 +34,6 @@ fn starts_with_ignore_ascii_case(bytes: &[u8], prefix: &[u8]) -> bool {
     bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
-pub(crate) fn is_env_name(name: &OsStr) -> bool {
-    let bytes = name.as_bytes();
-    bytes.eq_ignore_ascii_case(b".env") || starts_with_ignore_ascii_case(bytes, b".env.")
-}
-
-pub(crate) fn is_config_name(name: &OsStr) -> bool {
-    let bytes = name.as_bytes();
-    bytes.eq_ignore_ascii_case(b"opencode.json")
-        || bytes.eq_ignore_ascii_case(b"opencode.jsonc")
-        || bytes.eq_ignore_ascii_case(b".mcp.json")
-}
-
-pub(crate) fn is_config_entry_name(name: &OsStr) -> bool {
-    is_config_name(name) || name.as_bytes().eq_ignore_ascii_case(b".opencode")
-}
-
 fn split_components(bytes: &[u8]) -> Vec<&[u8]> {
     bytes
         .split(|byte| *byte == b'/')
@@ -67,30 +51,76 @@ fn is_env_path_bytes(bytes: &[u8]) -> bool {
     }
 }
 
-fn is_config_path_bytes(bytes: &[u8]) -> bool {
+fn matches_any(part: &[u8], names: &[&[u8]]) -> bool {
+    names.iter().any(|name| part.eq_ignore_ascii_case(name))
+}
+
+/// Única función que decide qué rutas de configuración se protegen, a partir
+/// de la ruta relativa completa. La comparten la retirada, los destinos de
+/// enlaces y el saneado.
+pub(crate) fn is_protected_config_path(bytes: &[u8], is_symlink: bool) -> bool {
     let parts = split_components(bytes);
-    if parts
-        .iter()
-        .any(|part| part.eq_ignore_ascii_case(b"node_modules"))
-    {
+    if parts.is_empty() {
         return false;
     }
     if parts
         .iter()
-        .any(|part| part.eq_ignore_ascii_case(b".opencode"))
+        .any(|part| matches_any(part, &[b"node_modules"]))
+    {
+        return false;
+    }
+    let last = *parts.last().expect("la lista no está vacía");
+    if is_symlink && matches_any(last, &[b".github", b".claude"]) {
+        return true;
+    }
+    if parts
+        .iter()
+        .any(|part| matches_any(part, &[b".opencode", b".codex", b".copilot", b".agents"]))
     {
         return true;
     }
-    matches!(
-        parts.last(),
-        Some(last)
-            if last.eq_ignore_ascii_case(b"opencode.json")
-                || last.eq_ignore_ascii_case(b"opencode.jsonc")
-                || last.eq_ignore_ascii_case(b".mcp.json")
-    )
+    if matches_any(last, &[b"opencode.json", b"opencode.jsonc", b".mcp.json"]) {
+        return true;
+    }
+    for (index, part) in parts.iter().enumerate() {
+        if part.eq_ignore_ascii_case(b".github") {
+            if let Some(child) = parts.get(index + 1) {
+                if matches_any(
+                    child,
+                    &[
+                        b"hooks",
+                        b"copilot",
+                        b"extensions",
+                        b"agents",
+                        b"skills",
+                        b"mcp.json",
+                    ],
+                ) {
+                    return true;
+                }
+            }
+        }
+        if part.eq_ignore_ascii_case(b".claude") {
+            if let Some(child) = parts.get(index + 1) {
+                if matches_any(
+                    child,
+                    &[
+                        b"settings.json",
+                        b"settings.local.json",
+                        b"agents",
+                        b"skills",
+                        b"hooks",
+                    ],
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
-pub(crate) fn is_sanitize_protected_path(bytes: &[u8]) -> bool {
+pub(crate) fn is_sanitize_protected_path(bytes: &[u8], is_symlink: bool) -> bool {
     let parts = split_components(bytes);
     if parts
         .first()
@@ -98,11 +128,11 @@ pub(crate) fn is_sanitize_protected_path(bytes: &[u8]) -> bool {
     {
         return true;
     }
-    is_config_path_bytes(bytes)
+    is_protected_config_path(bytes, is_symlink)
 }
 
 fn is_shield_protected_path(bytes: &[u8]) -> bool {
-    is_env_path_bytes(bytes) || is_config_path_bytes(bytes)
+    is_env_path_bytes(bytes) || is_protected_config_path(bytes, false)
 }
 
 pub(crate) fn remove_path_no_follow(path: &Path) -> io::Result<()> {
@@ -206,13 +236,7 @@ fn target_is_unsafe(work: &Path, link_path: &Path, target: &Path) -> bool {
     }
 }
 
-fn walk_collect(
-    work: &Path,
-    dir: &Path,
-    rel: &Path,
-    in_node_modules: bool,
-    out: &mut Vec<Pending>,
-) -> io::Result<()> {
+fn walk_collect(work: &Path, dir: &Path, rel: &Path, out: &mut Vec<Pending>) -> io::Result<()> {
     let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by(|left, right| {
         left.file_name()
@@ -229,12 +253,13 @@ fn walk_collect(
         if rel.as_os_str().is_empty() && name.as_bytes().eq_ignore_ascii_case(b".git") {
             continue;
         }
+        let rel_bytes = rel_path.as_os_str().as_bytes();
         let file_type = entry.file_type()?;
         if file_type.is_symlink() {
             let abs = work.join(&rel_path);
             let target = fs::read_link(&abs)?;
             let protected_name =
-                is_env_name(&name) || (!in_node_modules && is_config_entry_name(&name));
+                is_env_path_bytes(rel_bytes) || is_protected_config_path(rel_bytes, true);
             if protected_name || target_is_unsafe(work, &abs, &target) {
                 out.push(Pending::Link {
                     path: rel_path,
@@ -244,16 +269,14 @@ fn walk_collect(
             continue;
         }
         if file_type.is_dir() {
-            if !in_node_modules && name.as_bytes().eq_ignore_ascii_case(b".opencode") {
+            if is_protected_config_path(rel_bytes, false) {
                 out.push(Pending::Moved { path: rel_path });
                 continue;
             }
-            let child_in_node_modules =
-                in_node_modules || name.as_bytes().eq_ignore_ascii_case(b"node_modules");
-            walk_collect(work, &entry.path(), &rel_path, child_in_node_modules, out)?;
+            walk_collect(work, &entry.path(), &rel_path, out)?;
             continue;
         }
-        if is_env_name(&name) || (!in_node_modules && is_config_entry_name(&name)) {
+        if is_env_path_bytes(rel_bytes) || is_protected_config_path(rel_bytes, false) {
             out.push(Pending::Moved { path: rel_path });
         }
     }
@@ -279,7 +302,7 @@ pub(crate) fn shield(root: &Path, work: &Path, git_dir: &Path) -> Result<(), Wor
 
     let mut pending = Vec::new();
     if work.is_dir() {
-        walk_collect(work, work, Path::new(""), false, &mut pending)?;
+        walk_collect(work, work, Path::new(""), &mut pending)?;
     }
 
     let hidden = root.join("hidden");

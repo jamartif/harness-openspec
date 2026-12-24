@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import {
+    CLI_NAMES,
     approvalView,
     decideRun,
     discardRun,
@@ -78,11 +79,6 @@
     info: 'Información',
     warning: 'Aviso',
     error: 'Error',
-  };
-
-  const CLI_LABELS: Record<string, string> = {
-    claude: 'Claude',
-    opencode: 'OpenCode',
   };
 
   let run = $state<Run | null>(null);
@@ -344,7 +340,7 @@
     let modelPart: string | null = null;
     if (role && run.models?.[role.role]) {
       const choice = run.models[role.role];
-      const cli = CLI_LABELS[choice.cli] ?? choice.cli;
+      const cli = CLI_NAMES[choice.cli] ?? choice.cli;
       // El proveedor que antepone OpenCode no ayuda a reconocer el modelo.
       modelPart = `${choice.model.split('/').pop()} con ${cli}`;
     }

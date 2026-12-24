@@ -20,7 +20,7 @@ El color rosa señala siempre lo que espera tu decisión, y el icono del Dock mu
 
 Puedes pausar o cerrar la app a mitad: al volver, «Continuar» repite solo el paso interrumpido. Los datos se guardan en `~/Library/Application Support/es.javiermartinez.harness-openspec`.
 
-Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con la sesión iniciada; hoy se pueden usar **Claude** y **OpenCode**. La pantalla «Agentes» muestra además el estado de **Codex** y **GitHub Copilot**. Cada cambio gasta cuota de tus cuentas.
+Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con la sesión iniciada: **Claude**, **Codex**, **GitHub Copilot** y **OpenCode**. Puedes usar una distinta para redactar, revisar e implementar. Cada cambio gasta cuota de tus cuentas.
 
 **Riesgo:** las comprobaciones ejecutan código escrito por agentes con tus permisos, sin sandbox, y el código del proyecto se envía a los proveedores de los modelos elegidos.
 
@@ -31,6 +31,8 @@ Carpetas de documentos por proyecto, reparto automático de modelos y lectura de
 ## Limitaciones actuales
 
 - Una comprobación que ya falla antes de empezar no detecta errores nuevos; la app lo avisa al aprobar la propuesta.
+- Codex y GitHub Copilot no informan del coste; el resumen muestra sus tokens.
+- Los modelos de GitHub Copilot dependen de la cuenta: algunas solo ofrecen `auto`. En ese caso, el resumen dice qué modelo respondió.
 - La sesión de GitHub Copilot siempre aparece como desconocida, porque su CLI no ofrece consulta de sesión.
 - «Sesión no iniciada» significa que no hay una sesión guardada visible para la app. Si la CLI usa una credencial externa, la app no lo puede saber.
 - Las CLI instaladas con un gestor de versiones de Node pueden no encontrarse si quedan fuera de las carpetas de búsqueda conocidas.
@@ -111,7 +113,7 @@ Los tests de Rust usan CLI falsas en una carpeta temporal y los de la interfaz s
 
 ## Probar el motor desde la terminal
 
-El ejemplo `crates/core/examples/run.rs` ejecuta el motor completo sin interfaz. Es un programa de terminal para probar el motor y gasta cuota real de tus cuentas de Claude y OpenCode.
+El ejemplo `crates/core/examples/run.rs` ejecuta el motor completo sin interfaz. Es un programa de terminal para probar el motor y gasta cuota real de tus cuentas en las CLI que elijas.
 
 Necesita `git`, `openspec` 2.4.x y las CLI de los agentes instaladas y con sesión iniciada. Para probar la mejora de la demo desde la raíz del repositorio:
 
@@ -130,7 +132,7 @@ cargo run --locked -p harness-core --example run -- \
   --check "tests=node --test"
 ```
 
-Con `--bug`, la petición describe un bug y sigue el flujo de reproducción. Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer` y `--implementer` (`cli:modelo`, con `claude` u `opencode`) y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
+Con `--bug`, la petición describe un bug y sigue el flujo de reproducción. Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer` y `--implementer` (`cli:modelo`, con `claude`, `codex`, `copilot` u `opencode`) y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
 
 Durante la ejecución se ven los eventos con su hora y tipo. Cuando el motor espera aprobación muestra la propuesta o el resultado y admite estas órdenes por la entrada estándar:
 

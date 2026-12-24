@@ -1,6 +1,11 @@
 import { listModels, type CliModels } from './api';
 
-const ALL_CLIS: readonly CliModels['cli'][] = ['claude', 'opencode'];
+const ALL_CLIS: readonly CliModels['cli'][] = [
+  'claude',
+  'codex',
+  'copilot',
+  'opencode',
+];
 
 export const modelsState = $state<{
   loading: boolean;
@@ -15,10 +20,13 @@ export const modelsState = $state<{
 let inFlight: Promise<void> | null = null;
 let requestId = 0;
 
-function allSucceeded(clis: CliModels[]): boolean {
+function allResolved(clis: CliModels[]): boolean {
   return ALL_CLIS.every((cli) => {
     const entry = clis.find((item) => item.cli === cli);
-    return entry !== undefined && entry.problem === null;
+    return (
+      entry !== undefined &&
+      (entry.problem === null || entry.problem === 'notInstalled')
+    );
   });
 }
 
@@ -69,6 +77,6 @@ export function reloadModels(): Promise<void> {
 
 export function loadModels(): Promise<void> {
   if (inFlight) return inFlight;
-  if (allSucceeded(modelsState.clis)) return Promise.resolve();
+  if (allResolved(modelsState.clis)) return Promise.resolve();
   return reloadModels();
 }

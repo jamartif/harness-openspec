@@ -235,3 +235,10 @@ The system SHALL pedir al redactor, junto a cada propuesta, un resumen en lengua
 #### Scenario: Ejecución anterior
 - **WHEN** se abre una ejecución guardada antes de que existiera el resumen
 - **THEN** se lee sin error
+
+### Requirement: Modelo que respondió
+The system SHALL registrar qué modelo respondió cuando lo elige la CLI, y mostrarlo junto al uso.
+
+#### Scenario: Copilot elige el modelo
+- **WHEN** una función usa Copilot con el modelo `auto`
+- **THEN** en el uso se ve `auto` y el modelo que respondió

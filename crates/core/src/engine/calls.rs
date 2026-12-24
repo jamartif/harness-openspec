@@ -33,6 +33,7 @@ fn unknown_usage() -> Usage {
         cost_usd: None,
         input_tokens: None,
         output_tokens: None,
+        model: None,
     }
 }
 

@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import type {
-    ExecCli,
-    ModelChoice,
-    ModelOption,
-    ModelsProblem,
+  import {
+    CLI_NAMES,
+    type ExecCli,
+    type ModelChoice,
+    type ModelOption,
+    type ModelsProblem,
   } from './api';
   import { loadModels, modelsState, reloadModels } from './models.svelte';
 
@@ -34,10 +35,7 @@
     onChange,
   }: Props = $props();
 
-  const CLI_NAMES: Record<ExecCli, string> = {
-    claude: 'Claude',
-    opencode: 'OpenCode',
-  };
+  const CLI_OPTIONS = Object.entries(CLI_NAMES) as Array<[ExecCli, string]>;
 
   const initialChoice = untrack(() => ({
     cli: choice.cli,
@@ -45,6 +43,8 @@
   }));
   let remembered = $state<Record<ExecCli, string>>({
     claude: initialChoice.cli === 'claude' ? initialChoice.model : '',
+    codex: initialChoice.cli === 'codex' ? initialChoice.model : '',
+    copilot: initialChoice.cli === 'copilot' ? initialChoice.model : '',
     opencode: initialChoice.cli === 'opencode' ? initialChoice.model : '',
   });
 
@@ -185,8 +185,9 @@
       disabled={disabled}
       onchange={handleCliChange}
     >
-      <option value="claude">Claude</option>
-      <option value="opencode">OpenCode</option>
+      {#each CLI_OPTIONS as [value, name] (value)}
+        <option {value}>{name}</option>
+      {/each}
     </select>
   </div>
 

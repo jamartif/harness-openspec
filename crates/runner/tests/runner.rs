@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command as StdCommand, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use harness_runner::{filtered_env, kill_leftovers, run, Ending, ProcessSpec};
+use harness_runner::{filtered_env, kill_leftovers, run, run_until, Ending, ProcessSpec};
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
 
@@ -634,4 +634,163 @@ fn filtered_env_keeps_allowlist_and_hides_secrets() {
     for name in denied_names {
         std::env::remove_var(name);
     }
+}
+
+#[tokio::test]
+async fn run_until_mantiene_abierta_la_entrada() {
+    let dir = tempdir().unwrap();
+    let script = "read linea\nprintf '%s\n' \"$linea\"\n/bin/cat > /dev/null\nexit 0";
+    let mut spec = sh(script, dir.path());
+    spec.stdin = Some(b"hola\n".to_vec());
+    spec.timeout = Duration::from_millis(250);
+    let out = run_until(spec, &CancellationToken::new(), |_| false)
+        .await
+        .unwrap();
+    assert_eq!(out.ending, Ending::TimedOut);
+    assert_eq!(out.stdout, b"hola\n");
+}
+
+#[tokio::test]
+async fn run_until_reconoce_solo_lineas_completas_aunque_lleguen_por_trozos() {
+    let dir = tempdir().unwrap();
+    let script = "printf '{\"id\":2'\n/bin/sleep 0.2\nprintf ',\"result\":{}}\\n'\n/bin/sleep 30";
+    let mut spec = sh(script, dir.path());
+    spec.timeout = Duration::from_secs(5);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_closure = std::sync::Arc::clone(&seen);
+    let started = Instant::now();
+    let out = run_until(spec, &CancellationToken::new(), move |line| {
+        let text = String::from_utf8_lossy(line).into_owned();
+        seen_closure.lock().unwrap().push(text.clone());
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| {
+                (value.get("id").and_then(|id| id.as_i64()) == Some(2)
+                    && value.get("result").is_some())
+                .then_some(())
+            })
+            .is_some()
+    })
+    .await
+    .unwrap();
+    assert_eq!(out.ending, Ending::Stopped);
+    assert_eq!(out.stdout, b"{\"id\":2,\"result\":{}}\n");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["{\"id\":2,\"result\":{}}".to_owned()]
+    );
+    assert!(started.elapsed() >= Duration::from_millis(150));
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn run_until_no_considera_completa_una_linea_sin_salto() {
+    let dir = tempdir().unwrap();
+    let mut spec = sh("printf listo\n/bin/sleep 30", dir.path());
+    spec.timeout = Duration::from_millis(250);
+    let out = run_until(spec, &CancellationToken::new(), |line| line == b"listo")
+        .await
+        .unwrap();
+    assert_eq!(out.ending, Ending::TimedOut);
+}
+
+#[tokio::test]
+async fn run_until_devuelve_exited_si_el_proceso_termina_antes_de_done() {
+    let dir = tempdir().unwrap();
+    let spec = sh("printf 'linea\\n'\nexit 0", dir.path());
+    let out = run_until(spec, &CancellationToken::new(), |_| false)
+        .await
+        .unwrap();
+    assert_eq!(out.ending, Ending::Exited(Some(0)));
+    assert_eq!(out.stdout, b"linea\n");
+}
+
+#[tokio::test]
+async fn run_until_detiene_el_grupo_entero_al_cumplirse_done() {
+    let dir = tempdir().unwrap();
+    let main_pid = dir.path().join("main.pid");
+    let child_pid = dir.path().join("child.pid");
+    let main_arg = main_pid.to_str().unwrap();
+    let child_arg = child_pid.to_str().unwrap();
+    let script =
+        r#"echo $$ > "$1"; /bin/sleep 30 & echo $! > "$2"; printf 'listo\n'; /bin/sleep 30"#;
+    let spec = shell(script, dir.path(), &[main_arg, child_arg]);
+    let started = Instant::now();
+    let out = run_until(spec, &CancellationToken::new(), |line| line == b"listo")
+        .await
+        .unwrap();
+    assert_eq!(out.ending, Ending::Stopped);
+    assert_eq!(out.stdout, b"listo\n");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let main = wait_for_pid_file(&main_pid).await;
+    let child = wait_for_pid_file(&child_pid).await;
+    wait_pid_gone(main).await;
+    wait_pid_gone(child).await;
+}
+
+#[tokio::test]
+async fn run_until_respeta_tiempo_limite_y_cancelacion() {
+    let dir = tempdir().unwrap();
+    let mut spec = sh("exec /bin/sleep 5", dir.path());
+    spec.timeout = Duration::from_millis(150);
+    let out = run_until(spec, &CancellationToken::new(), |_| false)
+        .await
+        .unwrap();
+    assert_eq!(out.ending, Ending::TimedOut);
+
+    let pidfile = dir.path().join("pid");
+    let pid_arg = pidfile.to_str().unwrap();
+    let mut spec = shell(
+        "echo $$ > \"$1\"; exec /bin/sleep 5",
+        dir.path(),
+        &[pid_arg],
+    );
+    let cancel = CancellationToken::new();
+    let cancel_task = {
+        let cancel = cancel.clone();
+        let pidfile = pidfile.clone();
+        tokio::spawn(async move {
+            wait_for_pid_file(&pidfile).await;
+            cancel.cancel();
+        })
+    };
+    let started = Instant::now();
+    let out = run_until(spec, &cancel, |_| false).await.unwrap();
+    cancel_task.await.unwrap();
+    assert_eq!(out.ending, Ending::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let pid = wait_for_pid_file(&pidfile).await;
+    wait_pid_gone(pid).await;
+
+    spec = sh("exec /bin/sleep 5", dir.path());
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let out = run_until(spec, &cancel, |_| false).await.unwrap();
+    assert_eq!(out.ending, Ending::Cancelled);
+}
+
+#[tokio::test]
+async fn run_until_respeta_los_limites_con_una_salida_continua() {
+    let dir = tempdir().unwrap();
+    let mut spec = sh("exec /usr/bin/yes", dir.path());
+    spec.timeout = Duration::from_millis(200);
+    let started = Instant::now();
+    let out = run_until(spec, &CancellationToken::new(), |_| false)
+        .await
+        .unwrap();
+    assert_eq!(out.ending, Ending::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        trigger.cancel();
+    });
+    let started = Instant::now();
+    let out = run_until(sh("exec /usr/bin/yes", dir.path()), &cancel, |_| false)
+        .await
+        .unwrap();
+    assert_eq!(out.ending, Ending::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(3));
 }

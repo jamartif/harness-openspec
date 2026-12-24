@@ -19,6 +19,19 @@ export function defaultModelLists(): CliModels[] {
       problem: null,
     },
     {
+      cli: 'codex',
+      models: [
+        { id: 'gpt-5.2-codex', name: 'GPT-5.2-Codex' },
+        { id: 'gpt-5.1-codex-mini', name: 'GPT-5.1-Codex-Mini' },
+      ],
+      problem: null,
+    },
+    {
+      cli: 'copilot',
+      models: [{ id: 'auto', name: 'Auto' }],
+      problem: null,
+    },
+    {
       cli: 'opencode',
       models: [
         {

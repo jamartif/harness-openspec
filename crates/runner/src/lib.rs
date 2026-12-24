@@ -31,6 +31,7 @@ pub enum Ending {
     Exited(Option<i32>),
     TimedOut,
     Cancelled,
+    Stopped,
 }
 
 /// Resultado de una ejecución, con la salida ya recortada.
@@ -135,6 +136,176 @@ pub async fn run(spec: ProcessSpec, cancel: &CancellationToken) -> io::Result<Pr
             }
             _ = cancel.cancelled() => {
                 ending = Ending::Cancelled;
+            }
+        }
+    }
+
+    cleanup_group(&mut child, pgid, reaped).await;
+    guard.disarm();
+
+    if let Some(path) = proc_file {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Some(task) = stdin_task {
+        task.abort();
+        let _ = task.await;
+    }
+
+    let reader_deadline = Instant::now() + Duration::from_secs(1);
+    finish_reader(stdout_reader, reader_deadline).await;
+    finish_reader(stderr_reader, reader_deadline).await;
+
+    let (stdout, stdout_truncated) = {
+        let buffer = lock_buffer(&stdout_buffer);
+        (buffer.to_vec(), buffer.truncated)
+    };
+    let (stderr, stderr_truncated) = {
+        let buffer = lock_buffer(&stderr_buffer);
+        (buffer.to_vec(), buffer.truncated)
+    };
+
+    if let Some(err) = wait_error {
+        return Err(err);
+    }
+
+    Ok(ProcessOutput {
+        ending,
+        stdout,
+        stderr,
+        truncated: stdout_truncated || stderr_truncated,
+        duration: started.elapsed(),
+    })
+}
+
+/// Como `run`, pero mantiene abierta la entrada y termina el grupo en cuanto
+/// una línea completa de la salida cumple `done`.
+pub async fn run_until(
+    spec: ProcessSpec,
+    cancel: &CancellationToken,
+    done: impl Fn(&[u8]) -> bool + Send,
+) -> io::Result<ProcessOutput> {
+    let started = Instant::now();
+    if cancel.is_cancelled() {
+        return Ok(ProcessOutput {
+            ending: Ending::Cancelled,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            truncated: false,
+            duration: started.elapsed(),
+        });
+    }
+
+    let mut command = Command::new(&spec.program);
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .env_clear()
+        .envs(
+            spec.env
+                .iter()
+                .map(|(key, value)| (key.as_os_str(), value.as_os_str())),
+        )
+        .stdin(if spec.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+
+    let mut child = command.spawn()?;
+    let pid = child
+        .id()
+        .ok_or_else(|| io::Error::other("el proceso lanzado no tiene identificador"))?;
+    let pgid = pid as i32;
+    let mut guard = GroupGuard::new(pgid);
+
+    let proc_file = if let Some(dir) = spec.proc_dir.as_deref() {
+        Some(write_proc_record(dir, pgid)?)
+    } else {
+        None
+    };
+
+    let stdout_buffer = Arc::new(Mutex::new(TailBuffer::new(spec.max_output_bytes)));
+    let stderr_buffer = Arc::new(Mutex::new(TailBuffer::new(spec.max_output_bytes)));
+
+    let (stdout_reader, mut line_rx) = match child.stdout.take() {
+        Some(reader) => {
+            let (line_tx, line_rx) = tokio::sync::mpsc::unbounded_channel();
+            let handle = tokio::spawn(read_stream_lines(
+                reader,
+                Arc::clone(&stdout_buffer),
+                line_tx,
+            ));
+            (Some(handle), Some(line_rx))
+        }
+        None => (None, None),
+    };
+    let stderr_reader = child
+        .stderr
+        .take()
+        .map(|reader| tokio::spawn(read_stream(reader, Arc::clone(&stderr_buffer))));
+
+    let stdin_task = match (spec.stdin, child.stdin.take()) {
+        (Some(bytes), Some(mut stdin)) => Some(tokio::spawn(async move {
+            // Se escribe la entrada y se deja abierta hasta que el proceso termina.
+            let _ = stdin.write_all(&bytes).await;
+            std::future::pending::<()>().await;
+        })),
+        _ => None,
+    };
+
+    let ending;
+    let mut reaped = false;
+    let mut wait_error = None;
+    {
+        let wait = child.wait();
+        tokio::pin!(wait);
+        let timeout_sleep = tokio::time::sleep(spec.timeout);
+        tokio::pin!(timeout_sleep);
+        let mut lines_open = line_rx.is_some();
+        loop {
+            tokio::select! {
+                biased;
+                // Van primero: una salida continua no debe retrasar el límite ni la cancelación.
+                _ = &mut timeout_sleep => {
+                    ending = Ending::TimedOut;
+                    break;
+                }
+                _ = cancel.cancelled() => {
+                    ending = Ending::Cancelled;
+                    break;
+                }
+                line = async {
+                    match line_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => None,
+                    }
+                }, if lines_open => {
+                    match line {
+                        Some(line) => {
+                            if done(&line) {
+                                ending = Ending::Stopped;
+                                break;
+                            }
+                        }
+                        None => lines_open = false,
+                    }
+                }
+                result = &mut wait => {
+                    match result {
+                        Ok(status) => {
+                            ending = Ending::Exited(status.code());
+                            reaped = true;
+                        }
+                        Err(err) => {
+                            ending = Ending::Exited(None);
+                            wait_error = Some(err);
+                        }
+                    }
+                    break;
+                }
             }
         }
     }
@@ -292,6 +463,35 @@ async fn read_stream<R: AsyncRead + Unpin>(mut reader: R, buffer: Arc<Mutex<Tail
         match reader.read(&mut chunk).await {
             Ok(0) => break,
             Ok(n) => lock_buffer(&buffer).push(&chunk[..n]),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+async fn read_stream_lines<R: AsyncRead + Unpin>(
+    mut reader: R,
+    buffer: Arc<Mutex<TailBuffer>>,
+    lines: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+) {
+    let mut chunk = [0u8; 8192];
+    let mut pending = Vec::new();
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                lock_buffer(&buffer).push(&chunk[..n]);
+                for &byte in &chunk[..n] {
+                    if byte == b'\n' {
+                        let line = std::mem::take(&mut pending);
+                        if lines.send(line).is_err() {
+                            return;
+                        }
+                    } else {
+                        pending.push(byte);
+                    }
+                }
+            }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,
         }

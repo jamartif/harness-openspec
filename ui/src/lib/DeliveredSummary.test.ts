@@ -94,6 +94,72 @@ describe('DeliveredSummary', () => {
     ).toBeInTheDocument();
   });
 
+  it('muestra el nombre de la CLI y el modelo respondido solo si hay valor', () => {
+    const usage = {
+      costUsd: null,
+      inputTokens: null,
+      outputTokens: null,
+    };
+    render(DeliveredSummary, {
+      run: deliveredRun({
+        calls: [
+          {
+            role: 'drafter',
+            choice: { cli: 'claude', model: 'claude-opus-5-6' },
+            usage,
+            durationMs: 100,
+            ok: true,
+          },
+          {
+            role: 'reviewer',
+            choice: { cli: 'codex', model: 'gpt-5.2-codex' },
+            usage: { ...usage, model: null },
+            durationMs: 100,
+            ok: true,
+          },
+          {
+            role: 'implementer',
+            choice: { cli: 'copilot', model: 'auto' },
+            usage: { ...usage, model: '' },
+            durationMs: 100,
+            ok: true,
+          },
+          {
+            role: 'drafter',
+            choice: { cli: 'opencode', model: 'auto' },
+            usage: { ...usage, model: 'gpt-6-luna' },
+            durationMs: 100,
+            ok: true,
+          },
+        ],
+      }),
+      commandsText,
+      copyError: null,
+    });
+
+    const table = screen.getByRole('table');
+    const rows = within(table).getAllByRole('row');
+    expect(within(rows[1]).getAllByRole('cell')[0]).toHaveTextContent('Claude');
+    expect(within(rows[1]).getAllByRole('cell')[1]).toHaveTextContent(
+      'claude-opus-5-6',
+    );
+    expect(within(rows[1]).getAllByRole('cell')[1]).not.toHaveTextContent('(');
+    expect(within(rows[2]).getAllByRole('cell')[0]).toHaveTextContent('Codex');
+    expect(within(rows[2]).getAllByRole('cell')[1]).toHaveTextContent(
+      'gpt-5.2-codex',
+    );
+    expect(within(rows[2]).getAllByRole('cell')[1]).not.toHaveTextContent('(');
+    expect(within(rows[3]).getAllByRole('cell')[0]).toHaveTextContent(
+      'GitHub Copilot',
+    );
+    expect(within(rows[3]).getAllByRole('cell')[1]).toHaveTextContent('auto');
+    expect(within(rows[3]).getAllByRole('cell')[1]).not.toHaveTextContent('(');
+    expect(within(rows[4]).getAllByRole('cell')[0]).toHaveTextContent('OpenCode');
+    expect(within(rows[4]).getAllByRole('cell')[1]).toHaveTextContent(
+      'auto (gpt-6-luna)',
+    );
+  });
+
   it('muestra el fallo al copiar y la evidencia de reproducción', () => {
     render(DeliveredSummary, {
       run: deliveredRun({

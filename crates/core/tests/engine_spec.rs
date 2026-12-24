@@ -482,6 +482,7 @@ async fn drafting_reintenta_json_invalido_y_recorta_respuesta_anterior() {
                 cost_usd: None,
                 input_tokens: None,
                 output_tokens: None,
+                model: None,
             },
             duration_ms: 10,
         })),

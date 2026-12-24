@@ -250,6 +250,13 @@ async fn execute(
                 .join(" ")
         ))),
         Ending::Cancelled => Err(WorkspaceError::Cancelled),
+        Ending::Stopped => Err(WorkspaceError::Git(format!(
+            "git se detuvo inesperadamente: {}",
+            args.iter()
+                .map(|arg| arg.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ))),
     }
 }
 

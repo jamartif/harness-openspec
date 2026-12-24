@@ -336,6 +336,26 @@ describe('RunView: situaciones de la ejecución', () => {
     expect(screen.queryByText(/Segundo intento/)).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['codex' as const, 'gpt-5.2-codex', 'gpt-5.2-codex con Codex, 5 s'],
+    ['copilot' as const, 'auto', 'auto con GitHub Copilot, 5 s'],
+  ])('muestra el nombre de %s en la nota del modelo', async (cli, model, expected) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-24T10:00:05Z'));
+    const models = defaultModels();
+    models.drafter = { cli, model };
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({ phase: { name: 'drafting' }, models }),
+        working: true,
+        workingSince: '2026-12-24T10:00:00Z',
+      }),
+    );
+    renderRun();
+    await flushMicrotasks();
+    expect(screen.getByText(expected)).toBeInTheDocument();
+  });
+
   it('en la tarea de reproducción muestra su título y el segundo intento', async () => {
     const change = makeChange(3);
     change.tasks[0] = {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { CallRecord, Role, Run } from './api';
+  import { CLI_NAMES, type CallRecord, type Role, type Run } from './api';
   import { cost, duration } from './format';
   import FileList from './FileList.svelte';
   import ReproductionEvidence from './ReproductionEvidence.svelte';
@@ -28,6 +28,18 @@
 
   function formatNumber(value: number | null | undefined): string {
     return typeof value === 'number' ? String(value) : 'desconocido';
+  }
+
+  function cliName(call: CallRecord): string {
+    return CLI_NAMES[call.choice.cli] ?? call.choice.cli;
+  }
+
+  function modelText(call: CallRecord): string {
+    const answered = call.usage?.model;
+    if (typeof answered === 'string' && answered.trim() !== '') {
+      return `${call.choice.model} (${answered})`;
+    }
+    return call.choice.model;
   }
 
   function totalCostText(list: CallRecord[]): string {
@@ -107,8 +119,8 @@
             {#each calls as call, index (index)}
               <tr>
                 <th scope="row">{ROLE_LABELS[call.role] ?? call.role}</th>
-                <td>{call.choice.cli}</td>
-                <td><code>{call.choice.model}</code></td>
+                <td>{cliName(call)}</td>
+                <td><code>{modelText(call)}</code></td>
                 <td>{duration(call.durationMs)}</td>
                 <td>{formatNumber(call.usage?.inputTokens)}</td>
                 <td>{formatNumber(call.usage?.outputTokens)}</td>

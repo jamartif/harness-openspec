@@ -55,6 +55,27 @@ describe('estado compartido de modelos', () => {
     expect(listModelsMock).toHaveBeenCalledTimes(1);
   });
 
+  it('da por resuelta una CLI con problem notInstalled, pero Volver a buscar la consulta', async () => {
+    const lists = defaultModelLists().map((entry) =>
+      entry.cli === 'copilot'
+        ? { ...entry, models: [], problem: 'notInstalled' as const }
+        : entry,
+    );
+    listModelsMock.mockResolvedValue(lists);
+
+    await loadModels();
+    expect(listModelsMock).toHaveBeenCalledTimes(1);
+    expect(modelsState.clis.find((item) => item.cli === 'copilot')?.problem).toBe(
+      'notInstalled',
+    );
+
+    await loadModels();
+    expect(listModelsMock).toHaveBeenCalledTimes(1);
+
+    await reloadModels();
+    expect(listModelsMock).toHaveBeenCalledTimes(2);
+  });
+
   it('marca commandFailed al fallar el comando, conserva las listas y solo lo limpia al terminar bien', async () => {
     listModelsMock.mockResolvedValueOnce(defaultModelLists());
     await loadModels();
@@ -80,7 +101,8 @@ describe('estado compartido de modelos', () => {
 
     const next = defaultModelLists();
     next[0] = { cli: 'claude', models: [], problem: 'timeout' };
-    next[1] = {
+    const opencodeIndex = next.findIndex((item) => item.cli === 'opencode');
+    next[opencodeIndex] = {
       cli: 'opencode',
       models: [{ id: 'otro-proveedor/modelo-x', name: 'otro-proveedor/modelo-x' }],
       problem: null,

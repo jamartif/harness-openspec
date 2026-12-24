@@ -468,7 +468,7 @@ fn argumentos_incorrectos_salen_dos_sin_crear_nada() {
             s("--data"),
             data.clone(),
             s("--drafter"),
-            s("codex:gpt-5"),
+            s("gemini:gpt-5"),
         ],
         vec![
             repo.clone(),
