@@ -8,7 +8,8 @@ import {
 } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { getProjectDraft, setProjectDraft } from './drafts';
-import { makeConfig, makeProject } from '../test/fixtures';
+import { resetModels } from './models.svelte';
+import { defaultModelLists, makeConfig, makeProject } from '../test/fixtures';
 import type { CommandSuggestion, Project } from './api';
 
 const {
@@ -16,11 +17,13 @@ const {
   updateProjectMock,
   removeProjectMock,
   suggestCommandsMock,
+  listModelsMock,
 } = vi.hoisted(() => ({
   projectBranchesMock: vi.fn(),
   updateProjectMock: vi.fn(),
   removeProjectMock: vi.fn(),
   suggestCommandsMock: vi.fn(),
+  listModelsMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
@@ -31,6 +34,7 @@ vi.mock('./api', async (importOriginal) => {
     updateProject: updateProjectMock,
     removeProject: removeProjectMock,
     suggestCommands: suggestCommandsMock,
+    listModels: listModelsMock,
   };
 });
 
@@ -42,11 +46,14 @@ beforeEach(() => {
   updateProjectMock.mockReset();
   removeProjectMock.mockReset();
   suggestCommandsMock.mockReset();
+  listModelsMock.mockReset();
+  resetModels();
   projectBranchesMock.mockResolvedValue({
     branches: ['main', 'dev'],
     current: 'main',
   });
   suggestCommandsMock.mockResolvedValue({ setup: [], checks: [] });
+  listModelsMock.mockResolvedValue(defaultModelLists());
 });
 
 function deferred<T>() {
@@ -73,6 +80,9 @@ async function renderSettings(
   const result = render(ProjectSettings, { project, ...extra });
   await waitFor(() =>
     expect(screen.queryByText('Cargando ramas…')).not.toBeInTheDocument(),
+  );
+  await waitFor(() =>
+    expect(screen.queryAllByText('Buscando modelos…')).toHaveLength(0),
   );
   return result;
 }
@@ -125,6 +135,42 @@ describe('ProjectSettings', () => {
     expect(screen.getByLabelText('Modelo para implementar')).toHaveValue(
       'opencode-go/deepseek-v4.1-flash',
     );
+    expect(screen.getByText('CLI para redactar')).toHaveClass(
+      'visually-hidden',
+    );
+    expect(screen.getByText('Modelo para redactar')).toHaveClass(
+      'visually-hidden',
+    );
+    expect(listModelsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cambia de CLI sin elegir por su cuenta y recuerda lo elegido por CLI', async () => {
+    const user = userEvent.setup();
+    await renderSettings(makeProject());
+
+    const cli = screen.getByLabelText('CLI para redactar');
+    const model = screen.getByLabelText('Modelo para redactar');
+    expect(cli).toHaveValue('claude');
+    expect(model).toHaveValue('claude-opus-5-6');
+
+    await user.selectOptions(cli, 'opencode');
+    expect(model).toHaveValue('');
+    expect(
+      within(model).getByRole('option', { name: 'Elige un modelo' }),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(model, 'opencode-go/glm-5');
+    await user.selectOptions(cli, 'claude');
+    expect(model).toHaveValue('claude-opus-5-6');
+    await user.selectOptions(cli, 'opencode');
+    expect(model).toHaveValue('opencode-go/glm-5');
+
+    const implementerCli = screen.getByLabelText('CLI para implementar');
+    const implementerModel = screen.getByLabelText('Modelo para implementar');
+    expect(implementerCli).toHaveValue('opencode');
+    await user.selectOptions(implementerCli, 'claude');
+    expect(implementerModel).toHaveValue('');
+    expect(listModelsMock).toHaveBeenCalledTimes(1);
   });
 
   it('mantiene visible la rama guardada aunque ya no exista y avisa', async () => {
@@ -256,8 +302,8 @@ describe('ProjectSettings', () => {
     await user.type(timeout, '15');
     await user.selectOptions(screen.getByLabelText('CLI para redactar'), 'opencode');
     const drafterModel = screen.getByLabelText('Modelo para redactar');
-    await user.clear(drafterModel);
-    await user.type(drafterModel, 'nuevo-modelo');
+    expect(drafterModel).toHaveValue('');
+    await user.selectOptions(drafterModel, 'opencode-go/glm-5');
 
     expect(
       screen.getByText('Hay cambios sin guardar'),
@@ -277,7 +323,7 @@ describe('ProjectSettings', () => {
         checkTimeoutSecs: 900,
       },
       models: {
-        drafter: { cli: 'opencode', model: 'nuevo-modelo' },
+        drafter: { cli: 'opencode', model: 'opencode-go/glm-5' },
         reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
         implementer: {
           cli: 'opencode',
@@ -395,7 +441,9 @@ describe('ProjectSettings', () => {
 
     const model = screen.getByLabelText('Modelo para redactar');
     const modelError = screen.getByText('Escribe un modelo.');
+    expect(model).toHaveAttribute('aria-invalid', 'true');
     expect(model).toHaveAttribute('aria-describedby', modelError.id);
+    expect(modelError.closest('.field')).toBe(model.closest('.field'));
 
     const timeout = screen.getByLabelText(
       'Límite de cada comprobación (minutos)',

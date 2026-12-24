@@ -31,6 +31,19 @@ export type Models = {
   implementer: ModelChoice;
 };
 
+export type ModelOption = {
+  id: string;
+  name: string;
+};
+
+export type ModelsProblem = 'notInstalled' | 'timeout' | 'failed';
+
+export type CliModels = {
+  cli: ExecCli;
+  models: ModelOption[];
+  problem: ModelsProblem | null;
+};
+
 export type Check = {
   name: string;
   command: string;
@@ -340,6 +353,10 @@ async function call<T>(
 
 export async function detectAgents(): Promise<AgentReport[]> {
   return invoke<AgentReport[]>('detect_agents');
+}
+
+export async function listModels(): Promise<CliModels[]> {
+  return invoke<CliModels[]>('list_models');
 }
 
 export async function listProjects(): Promise<Project[]> {

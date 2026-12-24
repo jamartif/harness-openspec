@@ -6,7 +6,7 @@
     suggestCommands,
     toAppError,
     updateProject,
-    type ExecCli,
+    type ModelChoice,
     type Models,
     type Project,
   } from './api';
@@ -29,6 +29,7 @@
   import { mergeSuggestions } from './suggestions';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import DecisionBar from './DecisionBar.svelte';
+  import ModelFields from './ModelFields.svelte';
 
   type Props = {
     project: Project;
@@ -51,16 +52,21 @@
   }: Props = $props();
 
   const MODEL_ROLES = [
-    { key: 'drafter', label: 'Redactar' },
-    { key: 'reviewer', label: 'Revisar' },
-    { key: 'implementer', label: 'Implementar' },
-  ] as const satisfies ReadonlyArray<{ key: keyof Models; label: string }>;
+    { key: 'drafter', label: 'Redactar', role: 'redactar' },
+    { key: 'reviewer', label: 'Revisar', role: 'revisar' },
+    { key: 'implementer', label: 'Implementar', role: 'implementar' },
+  ] as const satisfies ReadonlyArray<{
+    key: keyof Models;
+    label: string;
+    role: 'redactar' | 'revisar' | 'implementar';
+  }>;
 
   const initialProject = untrack(() => project);
   const initialDraft = readConfigDraft(initialProject.id);
   let form = $state<ConfigFormState>(
     initialDraft ?? formFromProject(initialProject),
   );
+  let formVersion = $state(0);
   let savedSignature = $state(projectSignature(initialProject));
   let knownProject = initialProject;
   let destroyed = false;
@@ -195,9 +201,11 @@
         detectError = null;
         const draft = readConfigDraft(incoming.id);
         form = draft ?? formFromProject(incoming);
+        formVersion += 1;
         void loadBranches(incoming.id);
       } else if (!wasDirty) {
         form = formFromProject(incoming);
+        formVersion += 1;
       }
     });
   });
@@ -312,12 +320,14 @@
     form.checks = form.checks.filter((_, position) => position !== index);
   }
 
-  function updateModelCli(key: keyof Models, value: string) {
-    form.models[key].cli = value as ExecCli;
+  function updateModel(key: keyof Models, choice: ModelChoice) {
+    form.models[key].cli = choice.cli;
+    form.models[key].model = choice.model;
   }
 
   function discardChanges() {
     form = formFromProject(project);
+    formVersion += 1;
     fieldErrors = {};
     formError = null;
     savedNotice = false;
@@ -352,6 +362,7 @@
       }
       savedSignature = projectSignature(updated);
       form = formFromProject(updated);
+      formVersion += 1;
       knownProject = updated;
       clearProjectDraft(project.id, CONFIG_DRAFT_FIELD);
       detectNotice = null;
@@ -670,48 +681,20 @@
             <div class="model-row">
               <fieldset class="model-group">
                 <legend>{role.label}</legend>
-                <div class="model-fields">
-                  <div class="field">
-                    <label
-                      class="visually-hidden"
-                      for={`settings-cli-${role.key}`}
-                    >
-                      CLI para {role.label.toLowerCase()}
-                    </label>
-                    <select
-                      id={`settings-cli-${role.key}`}
-                      value={form.models[role.key].cli}
-                      onchange={(event) => {
-                        updateModelCli(role.key, event.currentTarget.value);
-                      }}
-                    >
-                      <option value="claude">Claude</option>
-                      <option value="opencode">OpenCode</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label
-                      class="visually-hidden"
-                      for={`settings-model-${role.key}`}
-                    >
-                      Modelo para {role.label.toLowerCase()}
-                    </label>
-                    <input
-                      id={`settings-model-${role.key}`}
-                      type="text"
-                      value={form.models[role.key].model}
-                      oninput={(event) => {
-                        form.models[role.key].model = event.currentTarget.value;
-                      }}
-                      aria-invalid={errorFor(key) ? 'true' : undefined}
-                      aria-describedby={describedBy(key)}
-                    />
-                  </div>
-                </div>
+                {#key formVersion}
+                  <ModelFields
+                    role={role.role}
+                    choice={form.models[role.key]}
+                    error={errorFor(key)}
+                    errorId={errorId(key)}
+                    cliId={`settings-cli-${role.key}`}
+                    modelId={`settings-model-${role.key}`}
+                    hideLabels
+                    disabled={saving}
+                    onChange={(choice) => updateModel(role.key, choice)}
+                  />
+                {/key}
               </fieldset>
-              {#if errorFor(key)}
-                <p id={errorId(key)} class="field-error">{errorFor(key)}</p>
-              {/if}
             </div>
           {/each}
         </fieldset>
@@ -788,6 +771,7 @@
     flex: 1 1 0;
     min-width: 0;
     min-height: 0;
+    position: relative;
     overflow-y: auto;
     padding: 22px 24px 24px;
   }
@@ -871,8 +855,7 @@
   }
 
   .row,
-  .check-row,
-  .model-fields {
+  .check-row {
     display: grid;
     align-items: start;
     gap: 10px;
@@ -885,10 +868,6 @@
 
   .check-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr) 76px;
-  }
-
-  .model-fields {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
   }
 
   .row > button,
@@ -911,9 +890,8 @@
 
   .model-group {
     margin: 0;
-    padding: 0 0 8px;
+    padding: 0;
     border: 0;
-    border-bottom: 1px solid var(--linea);
     min-width: 0;
   }
 
@@ -940,9 +918,12 @@
   }
 
   .danger-zone {
-    margin-top: 24px;
-    padding-top: 12px;
-    border-top: 1px solid var(--linea);
+    align-items: flex-start;
+    margin-top: 32px;
+  }
+
+  .danger-zone > h2 {
+    align-self: stretch;
   }
 
   @media (max-width: 560px) {

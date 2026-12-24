@@ -14,6 +14,7 @@ import {
   makeConfig,
   makeRun,
   makeRunDetails,
+  defaultModelLists,
   defaultModels,
 } from '../test/fixtures';
 import type {
@@ -25,6 +26,7 @@ import type {
   RunEvent,
 } from './api';
 import { getRunDraft } from './drafts';
+import { resetModels } from './models.svelte';
 
 const {
   getRunMock,
@@ -36,6 +38,7 @@ const {
   retryRunMock,
   reviseRunMock,
   discardRunMock,
+  listModelsMock,
 } = vi.hoisted(() => ({
   getRunMock: vi.fn(),
   runEventsMock: vi.fn(),
@@ -46,6 +49,7 @@ const {
   retryRunMock: vi.fn(),
   reviseRunMock: vi.fn(),
   discardRunMock: vi.fn(),
+  listModelsMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
@@ -61,6 +65,7 @@ vi.mock('./api', async (importOriginal) => {
     retryRun: retryRunMock,
     reviseRun: reviseRunMock,
     discardRun: discardRunMock,
+    listModels: listModelsMock,
   };
 });
 
@@ -220,6 +225,9 @@ beforeEach(() => {
   retryRunMock.mockReset();
   reviseRunMock.mockReset();
   discardRunMock.mockReset();
+  listModelsMock.mockReset();
+  resetModels();
+  listModelsMock.mockResolvedValue(defaultModelLists());
 
   runEventsMock.mockResolvedValue({ events: [], total: 0 });
   resumeRunMock.mockResolvedValue(undefined);
@@ -1825,15 +1833,19 @@ describe('RunView: ayuda', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     const model = screen.getByLabelText('Modelo para implementar');
-    await user.clear(model);
-    await user.type(model, 'otro-modelo');
+    await waitFor(() =>
+      expect(
+        within(model).getByRole('option', { name: 'glm-5' }),
+      ).toBeInTheDocument(),
+    );
+    await user.selectOptions(model, 'opencode-go/glm-5');
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
 
     await waitFor(() =>
       expect(retryRunMock).toHaveBeenCalledWith('r1', {
         drafter: { cli: 'claude', model: 'claude-opus-5-6' },
         reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
-        implementer: { cli: 'opencode', model: 'otro-modelo' },
+        implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
       }),
     );
     expect(await screen.findByRole('alert')).toHaveTextContent(
@@ -1842,7 +1854,7 @@ describe('RunView: ayuda', () => {
     const error = screen.getByText('Escribe un modelo válido.');
     expect(model).toHaveAttribute('aria-invalid', 'true');
     expect(model).toHaveAttribute('aria-describedby', error.id);
-    expect(model).toHaveValue('otro-modelo');
+    expect(model).toHaveValue('opencode-go/glm-5');
   });
 
   it('Corregir la propuesta envía el comentario, desactiva y vuelve a consultar', async () => {
@@ -1996,8 +2008,12 @@ describe('RunView: ayuda', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     const model = screen.getByLabelText('Modelo para implementar');
-    await user.clear(model);
-    await user.type(model, 'modelo-nuevo');
+    await waitFor(() =>
+      expect(
+        within(model).getByRole('option', { name: 'glm-5' }),
+      ).toBeInTheDocument(),
+    );
+    await user.selectOptions(model, 'opencode-go/glm-5');
     await user.click(screen.getByRole('button', { name: 'Cerrar' }));
     expect(
       screen.getByText('Se usarán los modelos que has cambiado.'),
@@ -2011,14 +2027,14 @@ describe('RunView: ayuda', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     expect(screen.getByLabelText('Modelo para implementar')).toHaveValue(
-      'modelo-nuevo',
+      'opencode-go/glm-5',
     );
     await user.click(screen.getByRole('button', { name: 'Cerrar' }));
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
     expect(retryRunMock).toHaveBeenCalledWith('r1', {
       drafter: { cli: 'claude', model: 'claude-opus-5-6' },
       reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
-      implementer: { cli: 'opencode', model: 'modelo-nuevo' },
+      implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
     });
     view.unmount();
   });

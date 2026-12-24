@@ -3,12 +3,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use harness_agents::{detect_all, AgentReport, CliAgentRunner, SearchDirs};
+use harness_agents::{
+    detect_all, list_models as detect_models, AgentReport, CliAgentRunner, CliModels, SearchDirs,
+};
 use harness_app::commands;
 use harness_app::runs::RunManager;
 use tauri::Manager;
 
 const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MODELS_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[tauri::command]
@@ -17,11 +20,18 @@ async fn detect_agents() -> Vec<AgentReport> {
     detect_all(&dirs, DETECT_TIMEOUT).await
 }
 
+#[tauri::command]
+async fn list_models() -> Vec<CliModels> {
+    let dirs = SearchDirs::from_system();
+    detect_models(&dirs, MODELS_TIMEOUT).await
+}
+
 fn main() {
     let app = match tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             detect_agents,
+            list_models,
             commands::tauri_list_projects,
             commands::tauri_pick_folder,
             commands::tauri_add_project,

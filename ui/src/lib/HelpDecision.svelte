@@ -5,8 +5,9 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import type { Snippet } from 'svelte';
-  import type { ExecCli, Models, Run } from './api';
+  import type { ModelChoice, Models, Run } from './api';
   import DecisionBar from './DecisionBar.svelte';
+  import ModelFields from './ModelFields.svelte';
   import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
 
   type Props = {
@@ -32,12 +33,12 @@
   const REVISE_FIELD = 'comment:revise';
   const uid = `help-decision-${++nextHelpDecisionId}`;
   const MODEL_ROLES = [
-    { key: 'drafter', label: 'redactar' },
-    { key: 'reviewer', label: 'revisar' },
-    { key: 'implementer', label: 'implementar' },
+    { key: 'drafter', role: 'redactar' },
+    { key: 'reviewer', role: 'revisar' },
+    { key: 'implementer', role: 'implementar' },
   ] as const satisfies ReadonlyArray<{
     key: keyof Models;
-    label: string;
+    role: 'redactar' | 'revisar' | 'implementar';
   }>;
 
   function cloneModels(models: Models): Models {
@@ -103,12 +104,9 @@
   const disabled = $derived(busy || sending);
   const modelsDirty = $derived(!sameModels(selected, baseModels));
 
-  function updateCli(role: keyof Models, value: string) {
-    selected[role].cli = value as ExecCli;
-  }
-
-  function updateModel(role: keyof Models, value: string) {
-    selected[role].model = value;
+  function updateModel(role: keyof Models, choice: ModelChoice) {
+    selected[role].cli = choice.cli;
+    selected[role].model = choice.model;
   }
 
   function errorFor(role: keyof Models): string | undefined {
@@ -200,47 +198,24 @@
 
 {#snippet formContent()}
   {#if formOpen === 'models'}
-    <fieldset class="decision-form models-form">
-      <legend>Modelos por función</legend>
-      {#each MODEL_ROLES as role (role.key)}
-        {@const fieldError = errorFor(role.key)}
-        <div class="model-row">
-          <div class="field">
-            <label for={`${uid}-cli-${role.key}`}>
-              CLI para {role.label}
-            </label>
-            <select
-              id={`${uid}-cli-${role.key}`}
-              value={selected[role.key].cli}
-              onchange={(event) => {
-                updateCli(role.key, event.currentTarget.value);
-              }}
-            >
-              <option value="claude">Claude</option>
-              <option value="opencode">OpenCode</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for={`${uid}-model-${role.key}`}>
-              Modelo para {role.label}
-            </label>
-            <input
-              id={`${uid}-model-${role.key}`}
-              type="text"
-              value={selected[role.key].model}
-              oninput={(event) => {
-                updateModel(role.key, event.currentTarget.value);
-              }}
-              aria-invalid={fieldError ? 'true' : undefined}
-              aria-describedby={fieldError ? errorId(role.key) : undefined}
-            />
-            {#if fieldError}
-              <p id={errorId(role.key)} class="field-error">{fieldError}</p>
-            {/if}
-          </div>
-        </div>
-      {/each}
-    </fieldset>
+    {#key currentRunId}
+      <fieldset class="decision-form models-form">
+        <legend>Modelos por función</legend>
+        {#each MODEL_ROLES as role (role.key)}
+          {@const fieldError = errorFor(role.key)}
+          <ModelFields
+            role={role.role}
+            choice={selected[role.key]}
+            error={fieldError}
+            errorId={errorId(role.key)}
+            cliId={`${uid}-cli-${role.key}`}
+            modelId={`${uid}-model-${role.key}`}
+            disabled={disabled}
+            onChange={(choice) => updateModel(role.key, choice)}
+          />
+        {/each}
+      </fieldset>
+    {/key}
   {:else if formOpen === 'revise'}
     <div class="decision-form field">
       <label for={`${uid}-revise`}>
@@ -350,14 +325,6 @@
     padding: 0;
     margin-bottom: 2px;
     font-weight: 600;
-  }
-
-  .model-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
-    align-items: start;
-    gap: 10px;
-    min-width: 0;
   }
 
   .decision-form textarea {

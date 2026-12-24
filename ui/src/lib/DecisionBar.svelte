@@ -140,6 +140,7 @@
     flex: 1 1 auto;
     min-height: 0;
     padding: 12px 24px 0;
+    position: relative;
     overflow-y: auto;
   }
 

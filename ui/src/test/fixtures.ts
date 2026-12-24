@@ -1,4 +1,5 @@
 import type {
+  CliModels,
   Models,
   Project,
   ProjectConfig,
@@ -6,6 +7,31 @@ import type {
   RunDetails,
   RunSummary,
 } from '../lib/api';
+
+export function defaultModelLists(): CliModels[] {
+  return [
+    {
+      cli: 'claude',
+      models: [
+        { id: 'claude-opus-5-6', name: 'Opus 5.6' },
+        { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6' },
+      ],
+      problem: null,
+    },
+    {
+      cli: 'opencode',
+      models: [
+        {
+          id: 'opencode-go/deepseek-v4.1-flash',
+          name: 'opencode-go/deepseek-v4.1-flash',
+        },
+        { id: 'opencode-go/glm-5', name: 'opencode-go/glm-5' },
+        { id: 'otro-proveedor/modelo-x', name: 'otro-proveedor/modelo-x' },
+      ],
+      problem: null,
+    },
+  ];
+}
 
 export function defaultModels(): Models {
   return {

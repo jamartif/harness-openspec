@@ -1553,6 +1553,7 @@
     flex: 1 1 auto;
     min-height: 0;
     padding: 18px 24px;
+    position: relative;
     overflow-y: auto;
   }
 
@@ -1625,6 +1626,7 @@
     flex-direction: column;
     min-height: 40px;
     min-width: 0;
+    position: relative;
     overflow-y: auto;
     padding: 18px 24px 24px;
   }
@@ -1682,6 +1684,7 @@
 
   .events-scroll {
     max-height: 22rem;
+    position: relative;
     overflow-y: auto;
     border-top: 1px solid var(--linea);
   }

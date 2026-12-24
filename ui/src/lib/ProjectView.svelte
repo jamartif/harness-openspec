@@ -318,6 +318,7 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
+    position: relative;
     overflow-y: auto;
     padding: 22px 24px 24px;
   }
