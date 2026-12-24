@@ -13,6 +13,7 @@ import {
   removeProject,
   resumeRun,
   retryRun,
+  reviseRun,
   runEvents,
   startRun,
   toAppError,
@@ -128,13 +129,37 @@ describe('comandos de la API', () => {
     expect(invokeMock).toHaveBeenCalledWith('approval_view', { id: 'r1' });
   });
 
-  it('inicia una ejecución con proyecto y petición', async () => {
+  it('inicia una ejecución con proyecto, petición y tipo', async () => {
     invokeMock.mockResolvedValueOnce('r1');
+    invokeMock.mockResolvedValueOnce('r2');
 
     await expect(startRun('p1', 'Añade envío gratis')).resolves.toBe('r1');
-    expect(invokeMock).toHaveBeenCalledWith('start_run', {
+    await expect(startRun('p1', 'El envío falla', 'bug')).resolves.toBe('r2');
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'start_run', {
       projectId: 'p1',
       request: 'Añade envío gratis',
+      kind: 'change',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'start_run', {
+      projectId: 'p1',
+      request: 'El envío falla',
+      kind: 'bug',
+    });
+  });
+
+  it('corrige la propuesta con un comentario, también vacío', async () => {
+    invokeMock.mockResolvedValue(undefined);
+
+    await reviseRun('r1', 'El diagnóstico no es correcto');
+    await reviseRun('r2', '');
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'revise_run', {
+      id: 'r1',
+      comment: 'El diagnóstico no es correcto',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'revise_run', {
+      id: 'r2',
+      comment: '',
     });
   });
 

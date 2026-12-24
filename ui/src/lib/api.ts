@@ -74,12 +74,28 @@ export type ChangedFile = {
   binary: boolean;
 };
 
+export type RunKind = 'change' | 'bug';
+
+export type Diagnosis = {
+  expected: string;
+  observed: string;
+  cause: string;
+};
+
 export type CheckResult = {
   name: string;
   passed: boolean;
   failedBefore: boolean;
   outputTail: string;
   durationMs: number;
+  timedOut?: boolean;
+};
+
+export type Reproduction = {
+  checks: CheckResult[];
+  commit: string;
+  testFiles: string[];
+  files: string[];
 };
 
 export type Finding = {
@@ -104,6 +120,8 @@ export type Task = {
   files: string[];
   commit: string | null;
   lastFailure: string | null;
+  reproduces?: string[];
+  mayEditReproduction?: boolean;
 };
 
 export type Change = {
@@ -112,6 +130,8 @@ export type Change = {
   skipSpecs: boolean;
   openQuestions: string[];
   tasks: Task[];
+  diagnosis?: Diagnosis | null;
+  noReproductionReason?: string | null;
 };
 
 export type ResultSummary = {
@@ -119,6 +139,7 @@ export type ResultSummary = {
   modifiedTests: string[];
   extendedTests: string[];
   checks: CheckResult[];
+  reproductionChanged?: boolean;
 };
 
 export type Usage = {
@@ -150,6 +171,7 @@ export type Run = {
   id: string;
   createdAt: string;
   request: string;
+  kind?: RunKind;
   project: ProjectConfig;
   models: Models;
   phase: Phase;
@@ -164,6 +186,7 @@ export type Run = {
   redrafted: boolean;
   diffFixed: boolean;
   result: ResultSummary | null;
+  reproduction?: Reproduction | null;
   calls: CallRecord[];
   help: Help | null;
 };
@@ -193,6 +216,7 @@ export type RunSummary = {
   createdAt: string;
   request: string;
   title: string | null;
+  kind?: RunKind;
   phase: Phase;
   working: boolean;
 };
@@ -350,8 +374,9 @@ export async function approvalView(id: string): Promise<ApprovalView> {
 export async function startRun(
   projectId: string,
   request: string,
+  kind: RunKind = 'change',
 ): Promise<string> {
-  return call<string>('start_run', { projectId, request });
+  return call<string>('start_run', { projectId, request, kind });
 }
 
 export async function resumeRun(id: string): Promise<void> {
@@ -371,6 +396,10 @@ export async function retryRun(
   models: Models | null,
 ): Promise<void> {
   return call<void>('retry_run', { id, models });
+}
+
+export async function reviseRun(id: string, comment: string): Promise<void> {
+  return call<void>('revise_run', { id, comment });
 }
 
 export async function discardRun(id: string): Promise<void> {

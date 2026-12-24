@@ -3,13 +3,16 @@ import {
   clearProjectDraft,
   clearProjectDrafts,
   clearRequestDraft,
+  clearRequestKindDraft,
   clearRunDraft,
   clearRunDrafts,
   getProjectDraft,
   getRequestDraft,
+  getRequestKindDraft,
   getRunDraft,
   setProjectDraft,
   setRequestDraft,
+  setRequestKindDraft,
   setRunDraft,
 } from './drafts';
 
@@ -31,6 +34,19 @@ describe('borradores', () => {
     clearRequestDraft('p1');
     expect(getRequestDraft('p1')).toBe('');
     expect(getRequestDraft('p2')).toBe('Otro cambio');
+  });
+
+  it('guarda el tipo de petición y lee como cambio un borrador antiguo', () => {
+    setRequestDraft('p1', 'Texto antiguo');
+    expect(getRequestKindDraft('p1')).toBe('change');
+
+    setRequestKindDraft('p1', 'bug');
+    expect(getRequestKindDraft('p1')).toBe('bug');
+    expect(getRequestDraft('p1')).toBe('Texto antiguo');
+
+    clearRequestKindDraft('p1');
+    expect(getRequestKindDraft('p1')).toBe('change');
+    expect(getRequestDraft('p1')).toBe('Texto antiguo');
   });
 
   it('separa borradores de proyecto y de ejecución', () => {

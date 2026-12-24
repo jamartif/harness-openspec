@@ -3,7 +3,13 @@ import { act, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import ResultApproval from './ResultApproval.svelte';
 import { makeRun } from '../test/fixtures';
-import type { ApprovalView, CheckResult, ResultSummary } from './api';
+import type {
+  ApprovalView,
+  Change,
+  CheckResult,
+  Reproduction,
+  ResultSummary,
+} from './api';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -48,12 +54,46 @@ function makeResult(overrides: Partial<ResultSummary> = {}): ResultSummary {
   };
 }
 
+function makeChange(overrides: Partial<Change> = {}): Change {
+  return {
+    id: 'cambio-1',
+    title: 'Arreglar el envío',
+    skipSpecs: false,
+    openQuestions: [],
+    tasks: [],
+    ...overrides,
+  };
+}
+
+function makeReproduction(
+  overrides: Partial<Reproduction> = {},
+): Reproduction {
+  return {
+    checks: [
+      {
+        name: 'tests',
+        passed: false,
+        failedBefore: false,
+        outputTail: 'fallo anterior: esperaba 5 y llegó 0',
+        durationMs: 100,
+      },
+    ],
+    commit: 'abc123',
+    testFiles: ['tests/envio.test.ts'],
+    files: ['tests/envio.test.ts'],
+    ...overrides,
+  };
+}
+
 function makeView(options: {
   id?: string;
   result?: ResultSummary | null;
   patch?: string | null;
   diffReviews?: ApprovalView['run']['diffReviews'];
   tree?: string;
+  reproduction?: ApprovalView['run']['reproduction'];
+  change?: ApprovalView['run']['change'];
+  kind?: ApprovalView['run']['kind'];
 } = {}): ApprovalView {
   const id = options.id ?? 'r1';
   const run = makeRun({
@@ -61,6 +101,9 @@ function makeView(options: {
     phase: { name: 'awaitingResult' },
     result: options.result === undefined ? makeResult() : options.result,
     diffReviews: options.diffReviews ?? [],
+    reproduction: options.reproduction ?? null,
+    change: options.change ?? null,
+    kind: options.kind ?? 'change',
   });
   return {
     run,
@@ -373,6 +416,169 @@ describe('ResultApproval', () => {
     expect(
       screen.getByLabelText('Comentario para ajustar el código'),
     ).toHaveValue('');
+  });
+
+  it('muestra la evidencia de reproducción con la salida anterior y el estado final', () => {
+    render(ResultApproval, {
+      view: makeView({
+        kind: 'bug',
+        change: makeChange(),
+        reproduction: makeReproduction(),
+        result: makeResult({
+          checks: [
+            {
+              name: 'tests',
+              passed: true,
+              failedBefore: false,
+              outputTail: '',
+              durationMs: 1200,
+            },
+          ],
+        }),
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    expect(
+      screen.getByRole('heading', { name: 'Reproducción' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Antes del arreglo fallaba «tests»:'),
+    ).toBeInTheDocument();
+    const output = screen.getByText('fallo anterior: esperaba 5 y llegó 0');
+    expect(output.tagName).toBe('PRE');
+    expect(output.closest('details')).not.toBeNull();
+    expect(screen.getByText(/Ahora: Correcta/)).toBeInTheDocument();
+  });
+
+  it('destaca que el test cambió después de reproducir el bug', () => {
+    render(ResultApproval, {
+      view: makeView({
+        kind: 'bug',
+        change: makeChange(),
+        reproduction: makeReproduction(),
+        result: makeResult({ reproductionChanged: true }),
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    expect(
+      screen.getByText(
+        'El test cambió después de reproducir el bug: esta salida ya no demuestra el arreglo.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Antes del arreglo fallaba «tests»:'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('avisa cuando el test está dentro de un archivo de código', () => {
+    render(ResultApproval, {
+      view: makeView({
+        kind: 'bug',
+        change: makeChange(),
+        reproduction: makeReproduction({ testFiles: [] }),
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    expect(
+      screen.getByText(
+        'El test está dentro de un archivo de código: comprueba en el diff que el arreglo no lo cambia.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('avisa junto al botón cuando no hay reproducción, con su motivo', () => {
+    render(ResultApproval, {
+      view: makeView({
+        kind: 'bug',
+        change: makeChange({
+          noReproductionReason: 'No se puede automatizar este defecto visual.',
+        }),
+        reproduction: null,
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    const actions = document.querySelector('.approval-actions') as HTMLElement;
+    expect(
+      within(actions).getByText(
+        'No hay un test que demuestre el arreglo: No se puede automatizar este defecto visual.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'Reproducción' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('pinta como texto el HTML de la evidencia de reproducción y del motivo', () => {
+    const payload = '<img src=x onerror="window.__x=1">';
+    const first = render(ResultApproval, {
+      view: makeView({
+        kind: 'bug',
+        change: makeChange(),
+        reproduction: makeReproduction({
+          checks: [
+            {
+              name: `check ${payload}`,
+              passed: false,
+              failedBefore: false,
+              outputTail: `salida ${payload}`,
+              durationMs: 1,
+            },
+          ],
+          testFiles: [`tests/${payload}.test.ts`],
+        }),
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    expect(document.body.textContent).toContain(`check ${payload}`);
+    expect(document.body.textContent).toContain(`salida ${payload}`);
+    expect(document.querySelector('img')).toBeNull();
+    first.unmount();
+
+    render(ResultApproval, {
+      view: makeView({
+        kind: 'bug',
+        change: makeChange({ noReproductionReason: `Motivo ${payload}` }),
+        reproduction: null,
+      }),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+    expect(document.body.textContent).toContain(`Motivo ${payload}`);
+    expect(document.querySelector('img')).toBeNull();
+  });
+
+  it('tolera un resultado antiguo sin campos nuevos', () => {
+    const view = makeView();
+    const oldRun = { ...view.run } as Record<string, unknown>;
+    delete oldRun.kind;
+    delete oldRun.reproduction;
+    delete oldRun.change;
+    render(ResultApproval, {
+      view: {
+        ...view,
+        run: oldRun as unknown as ApprovalView['run'],
+      },
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    expect(screen.getByText('Resultado')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'Reproducción' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/No hay un test que demuestre el arreglo/),
+    ).not.toBeInTheDocument();
   });
 
   it('pinta como texto el HTML de archivos, comprobaciones y diff', () => {

@@ -9,8 +9,12 @@
   } from './api';
   import {
     clearRequestDraft,
+    clearRequestKindDraft,
     getRequestDraft,
+    getRequestKindDraft,
     setRequestDraft,
+    setRequestKindDraft,
+    type RequestKind,
   } from './drafts';
   import { runStatusText } from './phases';
   import ProjectSettings from './ProjectSettings.svelte';
@@ -35,8 +39,19 @@
   const initiallyOpen = untrack(() => openSettingsInitially);
   let settingsOpen = $state(initiallyOpen);
   let requestText = $state(getRequestDraft(initialProject.id));
+  let requestKind = $state<RequestKind>(getRequestKindDraft(initialProject.id));
   let requestError = $state<string | null>(null);
   let submitting = $state(false);
+
+  const isBug = $derived(requestKind === 'bug');
+  const requestLabel = $derived(
+    isBug ? '¿Qué falla?' : '¿Qué quieres cambiar?',
+  );
+  const requestHelp = $derived(
+    isBug
+      ? 'Di qué esperabas, qué ocurre y cómo provocarlo. Pulsa Cmd+Intro para empezar.'
+      : 'Describe el cambio que quieres. Pulsa Cmd+Intro para empezar.',
+  );
 
   let runs = $state<RunSummary[]>([]);
   let warnings = $state<string[]>([]);
@@ -106,6 +121,7 @@
     runsError = null;
     runsLoading = true;
     requestText = getRequestDraft(projectId);
+    requestKind = getRequestKindDraft(projectId);
     requestError = null;
     void refreshRuns(generation, projectId);
   }
@@ -136,6 +152,11 @@
     setRequestDraft(project.id, value);
   }
 
+  function updateKind(value: RequestKind) {
+    requestKind = value;
+    setRequestKindDraft(project.id, value);
+  }
+
   async function submitRequest() {
     if (submitting) return;
     if (requestText.trim() === '') return;
@@ -143,11 +164,14 @@
     requestError = null;
     // El usuario puede cambiar de proyecto mientras se envía.
     const projectId = project.id;
+    const kind = requestKind;
     try {
-      const runId = await startRun(projectId, requestText.trim());
+      const runId = await startRun(projectId, requestText.trim(), kind);
       clearRequestDraft(projectId);
+      clearRequestKindDraft(projectId);
       if (destroyed || projectId !== project.id) return;
       requestText = '';
+      requestKind = 'change';
       onOpenRun(runId);
     } catch (error) {
       if (projectId === project.id) requestError = toAppError(error).message;
@@ -176,8 +200,31 @@
   </header>
 
   <form class="request-form" onsubmit={handleSubmit}>
+    <fieldset class="request-kind">
+      <legend>Tipo de petición</legend>
+      <label class="kind-option">
+        <input
+          type="radio"
+          name="request-kind"
+          value="change"
+          checked={requestKind === 'change'}
+          onchange={() => updateKind('change')}
+        />
+        Cambio
+      </label>
+      <label class="kind-option">
+        <input
+          type="radio"
+          name="request-kind"
+          value="bug"
+          checked={requestKind === 'bug'}
+          onchange={() => updateKind('bug')}
+        />
+        Bug
+      </label>
+    </fieldset>
     <div class="field">
-      <label for="request-text">¿Qué quieres cambiar?</label>
+      <label for="request-text">{requestLabel}</label>
       <textarea
         id="request-text"
         bind:value={requestText}
@@ -185,9 +232,7 @@
         onkeydown={handleRequestKeydown}
         aria-describedby="request-help"
       ></textarea>
-      <p id="request-help" class="hint">
-        Describe el cambio que quieres. Pulsa Cmd+Intro para empezar.
-      </p>
+      <p id="request-help" class="hint">{requestHelp}</p>
     </div>
     {#if requestError}
       <p class="notice error" role="alert">{requestError}</p>
@@ -235,7 +280,9 @@
             >
               <span class="run-title">{run.title || run.request}</span>
               <span class="run-status">
-                {runStatusText(run.phase, run.working)}
+                {run.kind === 'bug'
+                  ? `Bug · ${runStatusText(run.phase, run.working)}`
+                  : runStatusText(run.phase, run.working)}
               </span>
             </button>
           </li>
@@ -296,10 +343,42 @@
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
+    min-width: 0;
     padding: 1rem;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--surface);
+  }
+
+  .request-kind {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .request-kind > legend {
+    margin-bottom: 0.35rem;
+    padding: 0;
+    font-weight: 600;
+  }
+
+  .kind-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    cursor: pointer;
+  }
+
+  .kind-option input {
+    width: auto;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
   }
 
   .run-list {

@@ -7,7 +7,12 @@ import {
   waitFor,
 } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { getRequestDraft, setRequestDraft } from './drafts';
+import {
+  getRequestDraft,
+  getRequestKindDraft,
+  setRequestDraft,
+  setRequestKindDraft,
+} from './drafts';
 import { makeProject, makeRunSummary } from '../test/fixtures';
 import type { Project, RunList } from './api';
 
@@ -171,6 +176,7 @@ describe('ProjectView', () => {
       expect(startRunMock).toHaveBeenCalledWith(
         project.id,
         'Añade envío gratis',
+        'change',
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -241,6 +247,179 @@ describe('ProjectView', () => {
       'Texto del segundo',
     );
     expect(onOpenRun).not.toHaveBeenCalled();
+  });
+
+  it('permite elegir Bug, cambia etiqueta y ayuda, y envía el tipo', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    startRunMock.mockResolvedValueOnce('r1');
+    const { onOpenRun } = renderView({ project });
+
+    const changeRadio = screen.getByRole('radio', { name: 'Cambio' });
+    const bugRadio = screen.getByRole('radio', { name: 'Bug' });
+    expect(changeRadio).toBeChecked();
+    expect(bugRadio).not.toBeChecked();
+    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Describe el cambio que quieres. Pulsa Cmd+Intro para empezar.',
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(bugRadio);
+    expect(bugRadio).toBeChecked();
+    expect(screen.getByLabelText('¿Qué falla?')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Di qué esperabas, qué ocurre y cómo provocarlo. Pulsa Cmd+Intro para empezar.',
+      ),
+    ).toBeInTheDocument();
+    expect(getRequestKindDraft(project.id)).toBe('bug');
+
+    await user.type(screen.getByLabelText('¿Qué falla?'), 'El envío falla');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        project.id,
+        'El envío falla',
+        'bug',
+      ),
+    );
+    expect(onOpenRun).toHaveBeenCalledWith('r1');
+    expect(getRequestDraft(project.id)).toBe('');
+    expect(getRequestKindDraft(project.id)).toBe('change');
+    expect(screen.getByRole('radio', { name: 'Cambio' })).toBeChecked();
+    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toHaveValue('');
+  });
+
+  it('muestra «Bug · » delante del estado en la lista de ejecuciones', async () => {
+    const project = makeProject();
+    listRunsMock.mockResolvedValueOnce({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          request: 'Bug en el carrito',
+          kind: 'bug',
+          phase: { name: 'awaitingSpec' },
+          working: false,
+        }),
+        makeRunSummary({
+          id: 'r2',
+          request: 'Cambio normal',
+          kind: 'change',
+          phase: { name: 'preparing' },
+          working: false,
+        }),
+      ],
+      warnings: [],
+    });
+    renderView({ project });
+
+    expect(await screen.findByText('Bug · Espera tu aprobación')).toBeInTheDocument();
+    expect(screen.getByText('En pausa')).toBeInTheDocument();
+    expect(screen.queryByText('Bug · En pausa')).not.toBeInTheDocument();
+  });
+
+  it('conserva texto y tipo al fallar el envío', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    startRunMock.mockRejectedValueOnce({
+      code: 'busy',
+      message: 'Ya hay una ejecución en marcha en este proyecto.',
+    });
+    renderView({ project });
+
+    await user.click(screen.getByRole('radio', { name: 'Bug' }));
+    const textarea = screen.getByLabelText('¿Qué falla?');
+    await user.type(textarea, 'El envío falla');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Ya hay una ejecución en marcha en este proyecto.',
+    );
+    expect(textarea).toHaveValue('El envío falla');
+    expect(screen.getByRole('radio', { name: 'Bug' })).toBeChecked();
+    expect(getRequestDraft(project.id)).toBe('El envío falla');
+    expect(getRequestKindDraft(project.id)).toBe('bug');
+  });
+
+  it('conserva texto y tipo al cambiar de proyecto y volver', async () => {
+    const user = userEvent.setup();
+    const first = makeProject({ id: 'p1', name: 'Uno' });
+    const second = makeProject({ id: 'p2', name: 'Dos' });
+    const view = renderView({ project: first });
+
+    await user.click(screen.getByRole('radio', { name: 'Bug' }));
+    await user.type(screen.getByLabelText('¿Qué falla?'), 'Fallo del primero');
+
+    await view.rerender({ ...view.props, project: second });
+    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toHaveValue('');
+    expect(screen.getByRole('radio', { name: 'Cambio' })).toBeChecked();
+
+    await view.rerender({ ...view.props, project: first });
+    expect(screen.getByLabelText('¿Qué falla?')).toHaveValue(
+      'Fallo del primero',
+    );
+    expect(screen.getByRole('radio', { name: 'Bug' })).toBeChecked();
+  });
+
+  it('lee un borrador antiguo que solo guarda texto como Cambio', () => {
+    const project = makeProject();
+    setRequestDraft(project.id, 'Borrador antiguo');
+    renderView({ project });
+
+    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toHaveValue(
+      'Borrador antiguo',
+    );
+    expect(screen.getByRole('radio', { name: 'Cambio' })).toBeChecked();
+    expect(getRequestKindDraft(project.id)).toBe('change');
+  });
+
+  it('no toca el borrador ni el tipo de otro proyecto si se cambia durante el envío', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<string>();
+    startRunMock.mockReturnValueOnce(pending.promise);
+    const first = makeProject({ id: 'p1' });
+    const second = makeProject({ id: 'p2' });
+    setRequestDraft('p2', 'Texto del segundo');
+    setRequestKindDraft('p2', 'bug');
+    const { onOpenRun, rerender } = renderView({ project: first });
+
+    await user.click(screen.getByRole('radio', { name: 'Bug' }));
+    await user.type(screen.getByLabelText('¿Qué falla?'), 'Fallo del primero');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    await rerender({ project: second });
+    pending.resolve('r1');
+    await flushMicrotasks();
+
+    expect(getRequestDraft('p1')).toBe('');
+    expect(getRequestKindDraft('p1')).toBe('change');
+    expect(getRequestDraft('p2')).toBe('Texto del segundo');
+    expect(getRequestKindDraft('p2')).toBe('bug');
+    expect(screen.getByLabelText('¿Qué falla?')).toHaveValue(
+      'Texto del segundo',
+    );
+    expect(screen.getByRole('radio', { name: 'Bug' })).toBeChecked();
+    expect(onOpenRun).not.toHaveBeenCalled();
+  });
+
+  it('una respuesta tardía fallida de otro proyecto no muestra el error en el actual', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<string>();
+    startRunMock.mockReturnValueOnce(pending.promise);
+    const first = makeProject({ id: 'p1' });
+    const second = makeProject({ id: 'p2' });
+    const view = renderView({ project: first });
+
+    await user.type(screen.getByLabelText('¿Qué quieres cambiar?'), 'Cambio');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    await view.rerender({ ...view.props, project: second });
+    pending.reject({ code: 'busy', message: 'Error del proyecto uno' });
+    await flushMicrotasks();
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toHaveValue('');
   });
 
   it('recupera el borrador al volver a montar la vista', async () => {

@@ -8,6 +8,7 @@
     pauseRun,
     resumeRun,
     retryRun,
+    reviseRun,
     runEvents,
     toAppError,
     type ApprovalView,
@@ -22,6 +23,7 @@
   } from './api';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import HelpPanel from './HelpPanel.svelte';
+  import ReproductionEvidence from './ReproductionEvidence.svelte';
   import ResultApproval from './ResultApproval.svelte';
   import SpecApproval from './SpecApproval.svelte';
   import { isWorkPhase, runStatusText } from './phases';
@@ -81,6 +83,7 @@
   let pausing = $state(false);
   let resuming = $state(false);
   let retrying = $state(false);
+  let revising = $state(false);
   let submitting = $state(false);
   let discarding = $state(false);
   let confirmDiscard = $state(false);
@@ -218,8 +221,12 @@
     if (run.phase.name === 'implementing') {
       const total = run.change?.tasks.length ?? 0;
       const number = run.phase.task + 1;
+      const task = run.change?.tasks[run.phase.task];
+      const isReproduction = (task?.reproduces?.length ?? 0) > 0;
+      const taskText =
+        total > 0 ? `Tarea ${number} de ${total}` : `Tarea ${number}`;
       parts.push(
-        total > 0 ? `Tarea ${number} de ${total}` : `Tarea ${number}`,
+        isReproduction ? `${taskText}: Reproducir el bug` : taskText,
       );
       if (run.phase.attempt > 1) {
         parts.push(`Intento ${run.phase.attempt}`);
@@ -580,6 +587,7 @@
     pausing = false;
     resuming = false;
     retrying = false;
+    revising = false;
     submitting = false;
     discarding = false;
     confirmDiscard = false;
@@ -772,6 +780,33 @@
     } finally {
       if (!destroyed && gen === generation && id === currentRunId) {
         retrying = false;
+      }
+    }
+  }
+
+  async function handleRevise(comment: string): Promise<boolean> {
+    if (revising || !run) return false;
+    const gen = generation;
+    const id = currentRunId;
+    revising = true;
+    actionError = null;
+    actionFieldErrors = {};
+    try {
+      await reviseRun(id, comment);
+      if (!destroyed && gen === generation && id === currentRunId) {
+        requestCycle(gen, { followUp: true, invalidateCycle: true });
+      }
+      return true;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        const appError = toAppError(error);
+        actionError = appError.message;
+        actionFieldErrors = appError.fields ?? {};
+      }
+      return false;
+    } finally {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        revising = false;
       }
     }
   }
@@ -987,6 +1022,7 @@
             onApprove={handleApprove}
             onRequestChanges={(_comment) =>
               handleRequestChanges('spec', _comment)}
+            {onOpenProjectSettings}
           />
         {:else if approval && awaitingResult}
           <ResultApproval
@@ -1017,9 +1053,10 @@
         {/if}
         <HelpPanel
           run={run}
-          busy={retrying}
+          busy={retrying || revising}
           fieldErrors={actionFieldErrors}
           onRetry={handleRetry}
+          onRevise={handleRevise}
           onOpenSettings={onOpenProjectSettings}
         />
         {#if canDiscard}
@@ -1028,7 +1065,7 @@
               type="button"
               class="danger"
               onclick={openDiscard}
-              disabled={retrying || discarding}
+              disabled={retrying || revising || discarding}
             >
               Descartar
             </button>
@@ -1086,6 +1123,15 @@
             </ul>
           {/if}
         </section>
+
+        {#if run.reproduction}
+          <ReproductionEvidence
+            reproduction={run.reproduction}
+            resultChecks={run.result?.checks ?? []}
+            reproductionChanged={run.result?.reproductionChanged ?? false}
+            headingLevel={3}
+          />
+        {/if}
 
         <section aria-labelledby="delivery-usage-title">
           <h3 id="delivery-usage-title">Uso</h3>

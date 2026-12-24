@@ -15,9 +15,16 @@
     onRequestChanges: (
       comment: string,
     ) => Promise<boolean> | boolean | void;
+    onOpenProjectSettings?: () => void;
   };
 
-  let { view, busy = false, onApprove, onRequestChanges }: Props = $props();
+  let {
+    view,
+    busy = false,
+    onApprove,
+    onRequestChanges,
+    onOpenProjectSettings,
+  }: Props = $props();
 
   const COMMENT_FIELD = 'comment:requestChanges';
   const uid = `spec-approval-${++nextApprovalId}`;
@@ -44,6 +51,11 @@
   });
 
   const change = $derived(view.run.change);
+  const diagnosis = $derived(change?.diagnosis ?? null);
+  const noReproductionReason = $derived(change?.noReproductionReason ?? '');
+  const failingBaseline = $derived(
+    (view.run.baseline ?? []).filter((check) => !check.passed),
+  );
   const blocking = $derived(latestBlockingFindings(view.run.specReviews));
   const disabled = $derived(busy || sending);
 
@@ -95,6 +107,26 @@
   {#if change}
     <p class="muted change-id">Cambio: {change.id}</p>
     <h3 class="change-title">{change.title}</h3>
+
+    {#if diagnosis}
+      <section class="diagnosis" aria-labelledby={`${uid}-diagnosis`}>
+        <h4 id={`${uid}-diagnosis`}>Diagnóstico</h4>
+        <dl>
+          <div class="diagnosis-row">
+            <dt>Se espera</dt>
+            <dd>{diagnosis.expected}</dd>
+          </div>
+          <div class="diagnosis-row">
+            <dt>Ocurre</dt>
+            <dd>{diagnosis.observed}</dd>
+          </div>
+          <div class="diagnosis-row">
+            <dt>Causa</dt>
+            <dd>{diagnosis.cause}</dd>
+          </div>
+        </dl>
+      </section>
+    {/if}
 
     <section
       class="notice open-questions"
@@ -177,6 +209,42 @@
       </div>
     {/if}
 
+    {#if failingBaseline.length > 0}
+      <div class="notice warning baseline-warning" role="status">
+        <p>
+          Estas comprobaciones ya fallaban antes de empezar, así que no
+          detectarán errores nuevos. Si el comando está mal, corrígelo en la
+          configuración, descarta esta ejecución y pídelo de nuevo.
+        </p>
+        <ul class="baseline-checks">
+          {#each failingBaseline as check, index (index)}
+            <li>
+              <details class="output-details">
+                <summary>{check.name}</summary>
+                {#if (check.outputTail ?? '').trim() !== ''}
+                  <pre class="check-output">{check.outputTail}</pre>
+                {:else}
+                  <p class="hint">Sin salida.</p>
+                {/if}
+              </details>
+            </li>
+          {/each}
+        </ul>
+        <button
+          type="button"
+          onclick={() => onOpenProjectSettings?.()}
+        >
+          Abrir configuración del proyecto
+        </button>
+      </div>
+    {/if}
+
+    {#if noReproductionReason.trim() !== ''}
+      <p class="notice warning no-reproduction" role="status">
+        No hay un test que demuestre el arreglo: {noReproductionReason}
+      </p>
+    {/if}
+
     <div class="action-row">
       <button
         type="button"
@@ -224,6 +292,31 @@
   }
 
   .change-title {
+    overflow-wrap: anywhere;
+  }
+
+  .diagnosis {
+    min-width: 0;
+  }
+
+  .diagnosis dl {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0;
+  }
+
+  .diagnosis-row {
+    min-width: 0;
+  }
+
+  .diagnosis dt {
+    font-weight: 600;
+  }
+
+  .diagnosis dd {
+    margin: 0;
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
@@ -301,8 +394,57 @@
     border-top: 1px solid var(--border);
   }
 
-  .blocking-warning p {
+  .blocking-warning p,
+  .baseline-warning p,
+  .no-reproduction {
     margin: 0;
+  }
+
+  .baseline-warning {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.6rem;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .baseline-checks {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .baseline-checks li {
+    min-width: 0;
+  }
+
+  .output-details {
+    min-width: 0;
+  }
+
+  .output-details summary {
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+
+  .check-output {
+    margin: 0.4rem 0 0;
+    padding: 0.6rem;
+    max-width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.85rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .action-row {

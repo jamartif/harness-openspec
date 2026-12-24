@@ -6,7 +6,7 @@
 ## 2. Ventana
 
 - [ ] 2.1 `src-tauri`: `kind`, `revise_run` y las formas JSON nuevas
-- [ ] 2.2 `ui`: decisión 7, con tests de cada escenario de `run-window`
+- [x] 2.2 `ui`: decisión 7, con tests de cada escenario de `run-window`
 
 ## 3. Comprobación
 

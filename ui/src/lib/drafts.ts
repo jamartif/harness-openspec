@@ -169,3 +169,20 @@ export function setRequestDraft(projectId: string, value: string): void {
 export function clearRequestDraft(projectId: string): void {
   clearProjectDraft(projectId, 'request');
 }
+
+export type RequestKind = 'change' | 'bug';
+
+export function getRequestKindDraft(projectId: string): RequestKind {
+  return getProjectDraft(projectId, 'requestKind') === 'bug' ? 'bug' : 'change';
+}
+
+export function setRequestKindDraft(
+  projectId: string,
+  kind: RequestKind,
+): void {
+  setProjectDraft(projectId, 'requestKind', kind);
+}
+
+export function clearRequestKindDraft(projectId: string): void {
+  clearProjectDraft(projectId, 'requestKind');
+}
