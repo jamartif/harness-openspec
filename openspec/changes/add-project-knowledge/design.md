@@ -2,7 +2,7 @@
 
 ## 1. Decisiones y medidas
 
-**Búsqueda por palabras, sin *embeddings*.** Medido el 24-12-2026 con los 18 documentos Markdown de Ariadna y 30 preguntas escritas antes de probar: el documento correcto está entre los 5 primeros en 29 (97 %) y entre los 5 primeros fragmentos en 27 (90 %). El objetivo del plan es el 85 %.
+**Búsqueda por palabras, sin *embeddings*.** Medido el 24-12-2026 con los 18 documentos Markdown de Ariadna y 30 preguntas escritas antes de probar: el documento correcto está entre los 5 primeros en 29 (97 %) y entre los 5 primeros fragmentos en 27 (90 %). El objetivo del plan es el 85 %. El crate ya implementado, que además divide los párrafos largos, acierta 28 (93 %) y 27.
 
 **Busca la app, no el agente.** Dar una herramienta de búsqueda exigiría un servidor MCP en cuatro CLI que hoy se lanzan sin ellos a propósito. La app pide consultas al redactor, busca y añade los resultados a la petición. Así funciona igual en todas, las citas se pueden comprobar y el agente no accede a las carpetas.
 
@@ -41,7 +41,7 @@ pub struct Corpus {
 
 Solo devuelve `Err` al cancelar (`Interrupted`); lo demás va a `unreadable`. El motor pasa `Some(procs)`, para que un proceso huérfano se termine al recuperar la ejecución, y la ventana, `None`. El recorrido y `search` se ejecutan en `spawn_blocking`.
 
-**Exclusiones:** antes de recorrer nada se forma `carpeta / exclusión` con cada par y se guarda la identidad (`dev`, `ino`) de las que existen. Se omite todo archivo o carpeta con esa identidad, y también una carpeta configurada que esté dentro de una ruta excluida (se miran sus antecesores). Así no importa si dos carpetas se solapan ni cómo esté escrito el nombre. Las que no existen en ninguna carpeta van a `unmatched_exclusions`. Tests: carpetas solapadas, mayúsculas, acentos compuestos y descompuestos y una carpeta configurada dentro de lo excluido.
+**Exclusiones:** antes de recorrer nada se forma `carpeta / exclusión` con cada par y se guarda la identidad (`dev`, `ino`) de las que existen; si es un enlace, también la de su destino. Se omite todo archivo o carpeta con esa identidad, y también una carpeta configurada que esté dentro de una ruta excluida (se miran sus antecesores). Así no importa si dos carpetas se solapan ni cómo esté escrito el nombre. Las que no existen en ninguna carpeta van a `unmatched_exclusions`. Tests: carpetas solapadas, mayúsculas, acentos compuestos y descompuestos y una carpeta configurada dentro de lo excluido.
 
 
 - `SourceFile { path, sections }`; `path` es la ruta que se muestra: nombre de la carpeta y ruta relativa (`docs/ipc.md`). Si dos carpetas se llaman igual, la segunda es `docs (2)`.

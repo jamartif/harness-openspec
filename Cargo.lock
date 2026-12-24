@@ -1238,6 +1238,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-knowledge"
+version = "0.1.0"
+dependencies = [
+ "harness-runner",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "harness-runner"
 version = "0.1.0"
 dependencies = [
