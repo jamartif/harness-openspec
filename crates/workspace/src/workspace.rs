@@ -8,10 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
 use crate::git::{
-    bytes_to_string_trim_slash, opt_path, parse_name_status_z, parse_nul_paths, run_plain_copy,
-    run_source, GitContext,
+    bytes_to_string_trim_slash, opt_path, parse_name_status_z, parse_nul_paths, parse_numstat_z,
+    parse_raw_z, run_plain_copy, run_source, GitContext,
 };
 use crate::shield;
 
@@ -36,13 +37,27 @@ pub enum ChangeStatus {
 pub struct ChangedFile {
     pub path: String,
     pub status: ChangeStatus,
+    #[serde(default)]
+    pub old_path: Option<String>,
+    #[serde(default)]
+    pub only_additions: bool,
+    #[serde(default)]
+    pub binary: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffSummary {
+    pub commit: String,
     pub patch: String,
     pub files: Vec<ChangedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRepo {
+    pub root: PathBuf,
+    pub branches: Vec<String>,
+    pub current: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -59,6 +74,96 @@ pub enum WorkspaceError {
     Git(String),
     #[error("error de archivos: {0}")]
     Io(#[from] io::Error),
+    #[error("la operación se canceló")]
+    Cancelled,
+}
+
+/// Inspecciona el origen sin modificarlo: raíz canónica, ramas locales y rama activa.
+pub async fn inspect_source(path: &Path) -> Result<SourceRepo, WorkspaceError> {
+    let source_path = path.to_path_buf();
+    let source = fs::canonicalize(&source_path)
+        .map_err(|_| WorkspaceError::NotARepository(source_path.clone()))?;
+    let top_output = match run_source(
+        &source,
+        &[
+            OsString::from("rev-parse"),
+            OsString::from("--show-toplevel"),
+        ],
+    )
+    .await
+    {
+        Ok(output) => output,
+        Err(WorkspaceError::Git(_)) => return Err(WorkspaceError::NotARepository(source)),
+        Err(err) => return Err(err),
+    };
+    let top = String::from_utf8_lossy(&top_output).trim().to_string();
+    if top.is_empty() {
+        return Err(WorkspaceError::NotARepository(source));
+    }
+    let root =
+        fs::canonicalize(&top).map_err(|_| WorkspaceError::NotARepository(source_path.clone()))?;
+
+    match run_source(
+        &source,
+        &[
+            OsString::from("rev-parse"),
+            OsString::from("--verify"),
+            OsString::from("--quiet"),
+            OsString::from("HEAD^{commit}"),
+        ],
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(WorkspaceError::Git(_)) => return Err(WorkspaceError::NoCommits),
+        Err(err) => return Err(err),
+    }
+
+    let branches_output = run_source(
+        &root,
+        &[
+            OsString::from("for-each-ref"),
+            OsString::from("--format=%(refname:short)"),
+            OsString::from("refs/heads"),
+        ],
+    )
+    .await?;
+    let mut branches: Vec<String> = String::from_utf8_lossy(&branches_output)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    branches.sort();
+
+    let current = match run_source(
+        &root,
+        &[
+            OsString::from("symbolic-ref"),
+            OsString::from("--quiet"),
+            OsString::from("--short"),
+            OsString::from("HEAD"),
+        ],
+    )
+    .await
+    {
+        Ok(output) => {
+            let name = String::from_utf8_lossy(&output).trim().to_string();
+            if name.is_empty() {
+                None
+            } else {
+                Some(name)
+            }
+        }
+        Err(WorkspaceError::Git(_)) => None,
+        Err(err) => return Err(err),
+    };
+
+    Ok(SourceRepo {
+        root,
+        branches,
+        current,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +177,8 @@ impl Workspace {
         source_repo: impl AsRef<Path>,
         base_branch: &str,
         run_branch: &str,
+        cancel: &CancellationToken,
+        proc_dir: Option<&Path>,
     ) -> Result<(Self, SourceInfo), WorkspaceError> {
         if base_branch.is_empty() || base_branch.starts_with('-') {
             return Err(WorkspaceError::BranchNotFound(base_branch.to_string()));
@@ -212,7 +319,7 @@ impl Workspace {
             source.as_os_str().to_os_string(),
             git.work().into_os_string(),
         ];
-        run_plain_copy(&root, &clone_args).await?;
+        run_plain_copy(&root, &clone_args, cancel, proc_dir).await?;
 
         git.copy(&[
             OsString::from("config"),
@@ -364,9 +471,11 @@ impl Workspace {
         let index_path = temp_index_path(&git);
         let _guard = RemoveOnDrop(index_path.clone());
         snapshot_index(&git, &index_path).await?;
-        let tracked = git
+        let extra = diff_extra(&git.empty_tree().await?);
+        let status = git
             .copy_with_index(
                 &index_path,
+                &extra,
                 &[
                     OsString::from("diff"),
                     OsString::from("--cached"),
@@ -381,17 +490,43 @@ impl Workspace {
                 ],
             )
             .await?;
-        let mut files = BTreeMap::new();
-        for entry in parse_name_status_z(&tracked)? {
-            files.insert(
-                String::from_utf8_lossy(&entry.path).into_owned(),
-                entry.status,
-            );
-        }
-        Ok(files
-            .into_iter()
-            .map(|(path, status)| ChangedFile { path, status })
-            .collect())
+        let numstat = git
+            .copy_with_index(
+                &index_path,
+                &extra,
+                &[
+                    OsString::from("diff"),
+                    OsString::from("--cached"),
+                    OsString::from("--numstat"),
+                    OsString::from("-z"),
+                    OsString::from("--no-ext-diff"),
+                    OsString::from("--no-textconv"),
+                    OsString::from("--no-color"),
+                    OsString::from("-M"),
+                    OsString::from("HEAD"),
+                    OsString::from("--"),
+                ],
+            )
+            .await?;
+        let raw = git
+            .copy_with_index(
+                &index_path,
+                &extra,
+                &[
+                    OsString::from("diff"),
+                    OsString::from("--cached"),
+                    OsString::from("--raw"),
+                    OsString::from("-z"),
+                    OsString::from("--no-ext-diff"),
+                    OsString::from("--no-textconv"),
+                    OsString::from("--no-color"),
+                    OsString::from("-M"),
+                    OsString::from("HEAD"),
+                    OsString::from("--"),
+                ],
+            )
+            .await?;
+        build_changed_files(&status, &numstat, &raw)
     }
 
     pub async fn commit(&self, message: &str) -> Result<String, WorkspaceError> {
@@ -447,33 +582,52 @@ impl Workspace {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
+    pub async fn head_commit(&self) -> Result<String, WorkspaceError> {
+        self.git().rev_parse_head().await
+    }
+
+    pub async fn tree_at(&self, commit: &str) -> Result<String, WorkspaceError> {
+        let git = self.git();
+        let resolved = git.resolve_commit(commit).await?;
+        let out = git
+            .copy(&[
+                OsString::from("rev-parse"),
+                OsString::from("--verify"),
+                OsString::from(format!("{resolved}^{{tree}}")),
+            ])
+            .await?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
     pub async fn diff(&self, base: &str) -> Result<DiffSummary, WorkspaceError> {
         let git = self.git();
-        let base_commit = git.resolve_commit(base).await?;
-        let index_path = temp_index_path(&git);
-        let _guard = RemoveOnDrop(index_path.clone());
-        snapshot_index(&git, &index_path).await?;
+        let head = git.rev_parse_head().await?;
+        let base_commit = if base == "HEAD" {
+            head.clone()
+        } else {
+            git.resolve_commit(base).await?
+        };
+        let extra = diff_extra(&git.empty_tree().await?);
         let patch = git
-            .copy_with_index(
-                &index_path,
+            .copy_with(
+                &extra,
                 &[
                     OsString::from("diff"),
-                    OsString::from("--cached"),
                     OsString::from("--no-ext-diff"),
                     OsString::from("--no-textconv"),
                     OsString::from("--no-color"),
                     OsString::from("-M"),
                     OsString::from(&base_commit),
+                    OsString::from(&head),
                     OsString::from("--"),
                 ],
             )
             .await?;
         let status = git
-            .copy_with_index(
-                &index_path,
+            .copy_with(
+                &extra,
                 &[
                     OsString::from("diff"),
-                    OsString::from("--cached"),
                     OsString::from("--name-status"),
                     OsString::from("-z"),
                     OsString::from("--no-ext-diff"),
@@ -481,24 +635,89 @@ impl Workspace {
                     OsString::from("--no-color"),
                     OsString::from("-M"),
                     OsString::from(&base_commit),
+                    OsString::from(&head),
                     OsString::from("--"),
                 ],
             )
             .await?;
-        let mut files = BTreeMap::new();
-        for entry in parse_name_status_z(&status)? {
-            files.insert(
-                String::from_utf8_lossy(&entry.path).into_owned(),
-                entry.status,
-            );
-        }
+        let numstat = git
+            .copy_with(
+                &extra,
+                &[
+                    OsString::from("diff"),
+                    OsString::from("--numstat"),
+                    OsString::from("-z"),
+                    OsString::from("--no-ext-diff"),
+                    OsString::from("--no-textconv"),
+                    OsString::from("--no-color"),
+                    OsString::from("-M"),
+                    OsString::from(&base_commit),
+                    OsString::from(&head),
+                    OsString::from("--"),
+                ],
+            )
+            .await?;
+        let raw = git
+            .copy_with(
+                &extra,
+                &[
+                    OsString::from("diff"),
+                    OsString::from("--raw"),
+                    OsString::from("-z"),
+                    OsString::from("--no-ext-diff"),
+                    OsString::from("--no-textconv"),
+                    OsString::from("--no-color"),
+                    OsString::from("-M"),
+                    OsString::from(&base_commit),
+                    OsString::from(&head),
+                    OsString::from("--"),
+                ],
+            )
+            .await?;
+        let files = build_changed_files(&status, &numstat, &raw)?;
         Ok(DiffSummary {
+            commit: head,
             patch: String::from_utf8_lossy(&patch).into_owned(),
-            files: files
-                .into_iter()
-                .map(|(path, status)| ChangedFile { path, status })
-                .collect(),
+            files,
         })
+    }
+
+    pub async fn read_at(
+        &self,
+        commit: &str,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>, WorkspaceError> {
+        let git = self.git();
+        let resolved = git.resolve_commit(commit).await?;
+        for entry in git.entries_at(&resolved).await? {
+            if entry.path == path.as_bytes() {
+                if entry.mode == "100644" || entry.mode == "100755" {
+                    return Ok(Some(git.cat_file_blob(&entry.oid).await?));
+                }
+                return Ok(None);
+            }
+        }
+        Ok(None)
+    }
+
+    pub async fn list_at(&self, commit: &str, folder: &str) -> Result<Vec<String>, WorkspaceError> {
+        let git = self.git();
+        let resolved = git.resolve_commit(commit).await?;
+        let mut prefix = folder.trim_end_matches('/').as_bytes().to_vec();
+        if !prefix.is_empty() {
+            prefix.push(b'/');
+        }
+        let mut paths = Vec::new();
+        for entry in git.entries_at(&resolved).await? {
+            if entry.mode != "100644" && entry.mode != "100755" {
+                continue;
+            }
+            if prefix.is_empty() || entry.path.starts_with(&prefix) {
+                paths.push(String::from_utf8_lossy(&entry.path).into_owned());
+            }
+        }
+        paths.sort();
+        Ok(paths)
     }
 
     pub async fn deliver(
@@ -580,16 +799,76 @@ impl Workspace {
     }
 }
 
+fn diff_extra(empty_tree: &str) -> Vec<OsString> {
+    vec![
+        OsString::from("-c"),
+        OsString::from("core.quotePath=false"),
+        OsString::from(format!("--attr-source={empty_tree}")),
+    ]
+}
+
+fn build_changed_files(
+    status_bytes: &[u8],
+    numstat_bytes: &[u8],
+    raw_bytes: &[u8],
+) -> Result<Vec<ChangedFile>, WorkspaceError> {
+    let mut raw = BTreeMap::new();
+    for entry in parse_raw_z(raw_bytes)? {
+        raw.insert(
+            String::from_utf8_lossy(&entry.path).into_owned(),
+            (entry.old_mode, entry.new_mode),
+        );
+    }
+    let mut stats = BTreeMap::new();
+    for entry in parse_numstat_z(numstat_bytes)? {
+        stats.insert(String::from_utf8_lossy(&entry.path).into_owned(), entry);
+    }
+    let mut files = BTreeMap::new();
+    for entry in parse_name_status_z(status_bytes)? {
+        let path = String::from_utf8_lossy(&entry.path).into_owned();
+        let stat = stats.get(&path);
+        let binary = stat.is_some_and(|stat| stat.added.is_none() || stat.deleted.is_none());
+        let same_mode = raw
+            .get(&path)
+            .is_some_and(|(old_mode, new_mode)| old_mode == new_mode);
+        let only_additions = entry.status == ChangeStatus::Modified
+            && !binary
+            && same_mode
+            && stat.is_some_and(|stat| {
+                stat.added.is_some_and(|added| added > 0) && stat.deleted == Some(0)
+            });
+        let old_path = entry
+            .old_path
+            .map(|old_path| String::from_utf8_lossy(&old_path).into_owned());
+        files.insert(
+            path.clone(),
+            ChangedFile {
+                path,
+                status: entry.status,
+                old_path,
+                only_additions,
+                binary,
+            },
+        );
+    }
+    Ok(files.into_values().collect())
+}
+
 /// Índice temporal con el estado actual de la copia. Parte de HEAD porque `add`
 /// omite lo ignorado: sin él, un archivo seguido e ignorado parecería borrado.
 async fn snapshot_index(git: &GitContext, index_path: &Path) -> Result<(), WorkspaceError> {
     git.copy_with_index(
         index_path,
+        &[],
         &[OsString::from("read-tree"), OsString::from("HEAD")],
     )
     .await?;
-    git.copy_with_index(index_path, &[OsString::from("add"), OsString::from("-A")])
-        .await?;
+    git.copy_with_index(
+        index_path,
+        &[],
+        &[OsString::from("add"), OsString::from("-A")],
+    )
+    .await?;
     Ok(())
 }
 

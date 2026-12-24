@@ -1,10 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use harness_agents::{detect_all, AgentReport, SearchDirs};
+use harness_agents::{detect_all, AgentReport, CliAgentRunner, SearchDirs};
+use harness_app::commands;
+use harness_app::runs::RunManager;
+use tauri::Manager;
 
 const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[tauri::command]
 async fn detect_agents() -> Vec<AgentReport> {
@@ -13,8 +18,79 @@ async fn detect_agents() -> Vec<AgentReport> {
 }
 
 fn main() {
-    tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![detect_agents])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+    let app = match tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            detect_agents,
+            commands::tauri_list_projects,
+            commands::tauri_pick_folder,
+            commands::tauri_add_project,
+            commands::tauri_project_branches,
+            commands::tauri_update_project,
+            commands::tauri_remove_project,
+            commands::tauri_list_runs,
+            commands::tauri_get_run,
+            commands::tauri_run_events,
+            commands::tauri_approval_view,
+            commands::tauri_start_run,
+            commands::tauri_resume_run,
+            commands::tauri_pause_run,
+            commands::tauri_decide_run,
+            commands::tauri_retry_run,
+            commands::tauri_discard_run,
+        ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                window.app_handle().exit(0);
+            }
+        })
+        .build(tauri::generate_context!())
+    {
+        Ok(app) => app,
+        Err(err) => {
+            eprintln!("No se pudo iniciar la aplicación: {err}");
+            std::process::exit(1);
+        }
+    };
+
+    let data_dir = match app.path().app_data_dir() {
+        Ok(path) => path,
+        Err(err) => {
+            eprintln!("No se pudo determinar la carpeta de datos de la aplicación: {err}");
+            std::process::exit(1);
+        }
+    };
+    let dirs = SearchDirs::from_system();
+    let runner = Arc::new(CliAgentRunner::new(dirs.clone()));
+    let manager = match RunManager::new(&data_dir, runner, dirs) {
+        Ok(manager) => manager,
+        Err(err) => {
+            eprintln!(
+                "No se pudo preparar la carpeta de datos {}: {}",
+                data_dir.display(),
+                err.message
+            );
+            std::process::exit(1);
+        }
+    };
+
+    let delivered = manager.recover();
+    if !app.manage(manager.clone()) {
+        eprintln!("No se pudo guardar el estado de la aplicación.");
+        std::process::exit(1);
+    }
+    if !delivered.is_empty() {
+        let cleaner = manager.clone();
+        tauri::async_runtime::spawn(async move {
+            cleaner.clean_delivered(delivered).await;
+        });
+    }
+
+    app.run(move |app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(manager) = app_handle.try_state::<RunManager>() {
+                manager.shutdown(SHUTDOWN_TIMEOUT);
+            }
+        }
+    });
 }

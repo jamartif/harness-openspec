@@ -207,7 +207,27 @@ pub struct ResultSummary {
     #[serde(default)]
     pub modified_tests: Vec<String>,
     #[serde(default)]
+    pub extended_tests: Vec<String>,
+    #[serde(default)]
     pub checks: Vec<CheckResult>,
+}
+
+/// Vista completa para una aprobación, leída del commit de la ejecución.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalView {
+    pub run: Run,
+    pub tree: String,
+    pub documents: Vec<Document>,
+    pub patch: Option<String>,
+}
+
+/// Documento del cambio que se muestra en una aprobación.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Document {
+    pub path: String,
+    pub content: String,
 }
 
 /// Registro de una llamada a un agente.
@@ -408,8 +428,12 @@ mod tests {
                 files: vec![ChangedFile {
                     path: "src/carrito.js".to_owned(),
                     status: harness_workspace::ChangeStatus::Modified,
+                    old_path: None,
+                    only_additions: false,
+                    binary: false,
                 }],
                 modified_tests: vec!["test/carrito.test.js".to_owned()],
+                extended_tests: vec!["test/nuevo.test.js".to_owned()],
                 checks: vec![CheckResult {
                     name: "tests".to_owned(),
                     passed: true,
@@ -469,8 +493,10 @@ mod tests {
             r#""diffReviews":[{"kind":"diff","round":2,"summary":"Bien","findings":[]}],"#,
             r#""specFeedback":{"comment":"Más simple","afterCode":true},"#,
             r#""redrafted":true,"diffFixed":false,"#,
-            r#""result":{"files":[{"path":"src/carrito.js","status":"modified"}],"#,
+            r#""result":{"files":[{"path":"src/carrito.js","status":"modified","#,
+            r#""oldPath":null,"onlyAdditions":false,"binary":false}],"#,
             r#""modifiedTests":["test/carrito.test.js"],"#,
+            r#""extendedTests":["test/nuevo.test.js"],"#,
             r#""checks":[{"name":"tests","passed":true,"failedBefore":false,"#,
             r#""outputTail":"ok","durationMs":100}]},"#,
             r#""calls":[{"role":"implementer","choice":{"cli":"opencode","#,
@@ -621,6 +647,39 @@ mod tests {
         }))
         .unwrap();
         assert!(!feedback.after_code);
+    }
+
+    #[test]
+    fn run_antiguo_sin_campos_de_changed_file_se_lee() {
+        let literal = r#"{
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición antigua",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "delivered"},
+            "result": {
+                "files": [{"path": "src/app.js", "status": "modified"}],
+                "modifiedTests": ["tests/app.test.js"],
+                "checks": []
+            }
+        }"#;
+        let run: Run = serde_json::from_str(literal).unwrap();
+        let result = run.result.unwrap();
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].path, "src/app.js");
+        assert_eq!(
+            result.files[0].status,
+            harness_workspace::ChangeStatus::Modified
+        );
+        assert_eq!(result.files[0].old_path, None);
+        assert!(!result.files[0].only_additions);
+        assert!(!result.files[0].binary);
+        assert!(result.extended_tests.is_empty());
     }
 
     #[test]

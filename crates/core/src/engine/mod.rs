@@ -4,10 +4,12 @@ mod calls;
 mod deliver;
 mod draft;
 mod implement;
+mod maintenance;
 mod prepare;
 mod review;
 mod review_common;
 mod review_diff;
+mod view;
 
 use std::fs;
 use std::io;
@@ -186,6 +188,9 @@ impl Engine {
             match result {
                 Ok(()) => {
                     self.store.save(&run)?;
+                    if run.phase == Phase::Delivered {
+                        self.remove_copies(&run.id)?;
+                    }
                     on_change(&run);
                 }
                 Err(PhaseError::Cancelled) => {
@@ -360,11 +365,27 @@ impl Engine {
         Ok(run)
     }
 
-    pub async fn retry(&self, id: &str, models: Option<Models>) -> Result<Run, CoreError> {
+    pub async fn retry(
+        &self,
+        id: &str,
+        models: Option<Models>,
+        project: Option<ProjectConfig>,
+    ) -> Result<Run, CoreError> {
+        if let Some(project) = project.as_ref() {
+            let snapshot = self.store.load(id)?;
+            if !project_is_allowed(&snapshot, project) {
+                return Err(CoreError::WrongPhase);
+            }
+        }
         let _lock = self.store.lock(id)?;
         let mut run = self.store.load(id)?;
-        if run.phase != Phase::NeedsHelp {
+        if run.phase != Phase::NeedsHelp || run.help.is_none() {
             return Err(CoreError::WrongPhase);
+        }
+        if let Some(project) = project.as_ref() {
+            if !project_is_allowed(&run, project) {
+                return Err(CoreError::WrongPhase);
+            }
         }
         let Some(help) = run.help.take() else {
             return Err(CoreError::WrongPhase);
@@ -375,6 +396,9 @@ impl Engine {
         };
         if let Some(models) = models {
             run.models = models;
+        }
+        if let Some(project) = project {
+            run.project = project;
         }
         self.store.save(&run)?;
         self.store
@@ -479,6 +503,23 @@ pub(super) fn files_outside_openspec(files: &[ChangedFile]) -> Vec<String> {
         .filter(|file| file.path != "openspec" && !file.path.starts_with("openspec/"))
         .map(|file| file.path.clone())
         .collect()
+}
+
+fn same_repo(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn project_is_allowed(run: &Run, project: &ProjectConfig) -> bool {
+    run.phase == Phase::NeedsHelp
+        && run.help.as_ref().is_some_and(|help| {
+            help.resume_phase == Phase::Preparing && same_repo(&project.repo, &run.project.repo)
+        })
 }
 
 fn phase_label(phase: &Phase) -> &'static str {

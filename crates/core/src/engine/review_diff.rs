@@ -350,7 +350,10 @@ mod tests {
         let empty = "diff --git a/.env b/.env\nnew file mode 100644\n";
         let accent =
             "diff --git \"a/\\303\\261/.env\" \"b/\\303\\261/.env\"\n@@ -1 +1 @@\n+CLAVE=2\n";
-        let patch = format!("{env}{sql}{empty}{accent}");
+        let unquoted =
+            "diff --git a/ñ/.env b/ñ/.env\n--- a/ñ/.env\n+++ b/ñ/.env\n@@ -1 +1 @@\n+CLAVE=3\n";
+        let quoted = "diff --git \"a/raro \\\"x\\\"/.env\" \"b/raro \\\"x\\\"/.env\"\n--- \"a/raro \\\"x\\\"/.env\"\t\n+++ \"b/raro \\\"x\\\"/.env\"\t\n@@ -1 +1 @@\n+CLAVE=4\n";
+        let patch = format!("{env}{sql}{empty}{accent}{unquoted}{quoted}");
         assert_eq!(strip_env_sections(&patch), sql);
     }
 }

@@ -6,5 +6,6 @@ mod shield;
 mod workspace;
 
 pub use workspace::{
-    ChangeStatus, ChangedFile, DiffSummary, SourceInfo, Workspace, WorkspaceError,
+    inspect_source, ChangeStatus, ChangedFile, DiffSummary, SourceInfo, SourceRepo, Workspace,
+    WorkspaceError,
 };

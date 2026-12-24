@@ -24,6 +24,21 @@ pub(crate) struct TreeEntry {
 pub(crate) struct NameStatusEntry {
     pub status: ChangeStatus,
     pub path: Vec<u8>,
+    pub old_path: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct NumStatEntry {
+    pub path: Vec<u8>,
+    pub added: Option<u64>,
+    pub deleted: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RawEntry {
+    pub path: Vec<u8>,
+    pub old_mode: String,
+    pub new_mode: String,
 }
 
 pub(crate) struct GitContext {
@@ -51,22 +66,26 @@ impl GitContext {
         let mut full = self.copy_prefix();
         full.extend(extra.iter().cloned());
         full.extend(args.iter().cloned());
-        execute(&self.work(), copy_env(), &full).await
+        let cancel = CancellationToken::new();
+        execute(&self.work(), copy_env(), &full, &cancel, None).await
     }
 
     pub async fn copy_with_index(
         &self,
         index_file: &Path,
+        extra: &[OsString],
         args: &[OsString],
     ) -> Result<Vec<u8>, WorkspaceError> {
         let mut full = self.copy_prefix();
+        full.extend(extra.iter().cloned());
         full.extend(args.iter().cloned());
         let mut env = copy_env();
         env.push((
             OsString::from("GIT_INDEX_FILE"),
             index_file.as_os_str().to_os_string(),
         ));
-        execute(&self.work(), env, &full).await
+        let cancel = CancellationToken::new();
+        execute(&self.work(), env, &full, &cancel, None).await
     }
 
     fn copy_prefix(&self) -> Vec<OsString> {
@@ -113,16 +132,38 @@ impl GitContext {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
-    pub async fn head_entries(&self) -> Result<Vec<TreeEntry>, WorkspaceError> {
+    pub async fn entries_at(&self, commit: &str) -> Result<Vec<TreeEntry>, WorkspaceError> {
         let out = self
             .copy(&[
                 OsString::from("ls-tree"),
                 OsString::from("-r"),
                 OsString::from("-z"),
-                OsString::from("HEAD"),
+                OsString::from(commit),
             ])
             .await?;
         parse_ls_tree(&out)
+    }
+
+    pub async fn head_entries(&self) -> Result<Vec<TreeEntry>, WorkspaceError> {
+        self.entries_at("HEAD").await
+    }
+
+    pub async fn empty_tree(&self) -> Result<String, WorkspaceError> {
+        let out = self
+            .copy(&[
+                OsString::from("hash-object"),
+                OsString::from("-t"),
+                OsString::from("tree"),
+                OsString::from("/dev/null"),
+            ])
+            .await?;
+        let oid = String::from_utf8_lossy(&out).trim().to_string();
+        if oid.is_empty() {
+            return Err(WorkspaceError::Git(
+                "git hash-object no devolvió el árbol vacío".to_string(),
+            ));
+        }
+        Ok(oid)
     }
 
     pub async fn cat_file_blob(&self, oid: &str) -> Result<Vec<u8>, WorkspaceError> {
@@ -145,14 +186,17 @@ pub(crate) async fn run_source(
         OsString::from("--no-optional-locks"),
     ];
     full.extend(args.iter().cloned());
-    execute(source, source_env(), &full).await
+    let cancel = CancellationToken::new();
+    execute(source, source_env(), &full, &cancel, None).await
 }
 
 pub(crate) async fn run_plain_copy(
     cwd: &Path,
     args: &[OsString],
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
 ) -> Result<Vec<u8>, WorkspaceError> {
-    execute(cwd, copy_env(), args).await
+    execute(cwd, copy_env(), args, cancel, proc_dir).await
 }
 
 pub(crate) fn opt_path(prefix: &str, path: &Path) -> OsString {
@@ -165,6 +209,8 @@ async fn execute(
     cwd: &Path,
     env: Vec<(OsString, OsString)>,
     args: &[OsString],
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
 ) -> Result<Vec<u8>, WorkspaceError> {
     let spec = ProcessSpec {
         program: locate_git(),
@@ -174,11 +220,9 @@ async fn execute(
         stdin: None,
         timeout: GIT_TIMEOUT,
         max_output_bytes: MAX_GIT_OUTPUT,
-        proc_dir: None,
+        proc_dir: proc_dir.map(Path::to_path_buf),
     };
-    let output = run(spec, &CancellationToken::new())
-        .await
-        .map_err(WorkspaceError::Io)?;
+    let output = run(spec, cancel).await.map_err(WorkspaceError::Io)?;
     match output.ending {
         Ending::Exited(Some(0)) => Ok(output.stdout),
         Ending::Exited(code) => {
@@ -205,7 +249,7 @@ async fn execute(
                 .collect::<Vec<_>>()
                 .join(" ")
         ))),
-        Ending::Cancelled => Err(WorkspaceError::Git("git fue cancelado".to_string())),
+        Ending::Cancelled => Err(WorkspaceError::Cancelled),
     }
 }
 
@@ -337,10 +381,129 @@ pub(crate) fn parse_name_status_z(bytes: &[u8]) -> Result<Vec<NameStatusEntry>, 
             b'C' => ChangeStatus::Added,
             _ => ChangeStatus::Modified,
         };
-        let path = if code == b'R' || code == b'C' {
+        let (path, old_path) = if code == b'R' || code == b'C' {
             let Some(second_path) = fields.get(index) else {
                 return Err(WorkspaceError::Git(
                     "salida de diff --name-status inesperada".to_string(),
+                ));
+            };
+            index += 1;
+            (
+                (*second_path).to_vec(),
+                if code == b'R' {
+                    Some((*first_path).to_vec())
+                } else {
+                    None
+                },
+            )
+        } else {
+            ((*first_path).to_vec(), None)
+        };
+        entries.push(NameStatusEntry {
+            status,
+            path,
+            old_path,
+        });
+    }
+    Ok(entries)
+}
+
+pub(crate) fn parse_numstat_z(bytes: &[u8]) -> Result<Vec<NumStatEntry>, WorkspaceError> {
+    let fields: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
+    let mut entries = Vec::new();
+    let mut index = 0;
+    while index < fields.len() {
+        let header = fields[index];
+        index += 1;
+        if header.is_empty() {
+            continue;
+        }
+        let mut parts = header.splitn(3, |byte| *byte == b'\t');
+        let added_raw = parts.next().unwrap_or_default();
+        let deleted_raw = parts.next().ok_or_else(|| {
+            WorkspaceError::Git("salida de diff --numstat inesperada".to_string())
+        })?;
+        let rest = parts.next().ok_or_else(|| {
+            WorkspaceError::Git("salida de diff --numstat inesperada".to_string())
+        })?;
+        let path = if rest.is_empty() {
+            if fields.get(index).is_none() {
+                return Err(WorkspaceError::Git(
+                    "salida de diff --numstat inesperada".to_string(),
+                ));
+            }
+            let Some(new_path) = fields.get(index + 1) else {
+                return Err(WorkspaceError::Git(
+                    "salida de diff --numstat inesperada".to_string(),
+                ));
+            };
+            index += 2;
+            (*new_path).to_vec()
+        } else {
+            rest.to_vec()
+        };
+        let (added, deleted) = if added_raw == b"-" || deleted_raw == b"-" {
+            (None, None)
+        } else {
+            let added = std::str::from_utf8(added_raw)
+                .ok()
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or_else(|| {
+                    WorkspaceError::Git("salida de diff --numstat inesperada".to_string())
+                })?;
+            let deleted = std::str::from_utf8(deleted_raw)
+                .ok()
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or_else(|| {
+                    WorkspaceError::Git("salida de diff --numstat inesperada".to_string())
+                })?;
+            (Some(added), Some(deleted))
+        };
+        entries.push(NumStatEntry {
+            path,
+            added,
+            deleted,
+        });
+    }
+    Ok(entries)
+}
+
+pub(crate) fn parse_raw_z(bytes: &[u8]) -> Result<Vec<RawEntry>, WorkspaceError> {
+    let fields: Vec<&[u8]> = bytes
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty())
+        .collect();
+    let mut entries = Vec::new();
+    let mut index = 0;
+    while index < fields.len() {
+        let header = fields[index];
+        index += 1;
+        let header = header
+            .strip_prefix(b":")
+            .ok_or_else(|| WorkspaceError::Git("salida de diff --raw inesperada".to_string()))?;
+        let text = String::from_utf8_lossy(header);
+        let mut parts = text.split_whitespace();
+        let old_mode = parts.next().unwrap_or_default().to_string();
+        let new_mode = parts.next().unwrap_or_default().to_string();
+        let _old_oid = parts.next();
+        let _new_oid = parts.next();
+        let status = parts.next().unwrap_or("M");
+        if old_mode.is_empty() || new_mode.is_empty() {
+            return Err(WorkspaceError::Git(
+                "salida de diff --raw inesperada".to_string(),
+            ));
+        }
+        let code = status.as_bytes().first().copied().unwrap_or(b'M');
+        let Some(first_path) = fields.get(index) else {
+            return Err(WorkspaceError::Git(
+                "salida de diff --raw inesperada".to_string(),
+            ));
+        };
+        index += 1;
+        let path = if code == b'R' || code == b'C' {
+            let Some(second_path) = fields.get(index) else {
+                return Err(WorkspaceError::Git(
+                    "salida de diff --raw inesperada".to_string(),
                 ));
             };
             index += 1;
@@ -348,7 +511,11 @@ pub(crate) fn parse_name_status_z(bytes: &[u8]) -> Result<Vec<NameStatusEntry>, 
         } else {
             (*first_path).to_vec()
         };
-        entries.push(NameStatusEntry { status, path });
+        entries.push(RawEntry {
+            path,
+            old_mode,
+            new_mode,
+        });
     }
     Ok(entries)
 }

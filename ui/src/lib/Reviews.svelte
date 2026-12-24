@@ -1,0 +1,156 @@
+<script module lang="ts">
+  import type { Finding, Review, ReviewKind } from './api';
+
+  const KIND_ORDER: ReviewKind[] = ['comprehension', 'design', 'diff'];
+
+  export function latestReviews(reviews: Review[]): Review[] {
+    const groups = new Map<ReviewKind, Review[]>();
+    for (const review of reviews) {
+      const list = groups.get(review.kind) ?? [];
+      list.push(review);
+      groups.set(review.kind, list);
+    }
+    const kinds = [...groups.keys()].sort((a, b) => {
+      const order =
+        KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b);
+      return order !== 0 ? order : a.localeCompare(b);
+    });
+    const result: Review[] = [];
+    for (const kind of kinds) {
+      const list = groups.get(kind) ?? [];
+      const maxRound = Math.max(...list.map((review) => review.round));
+      result.push(...list.filter((review) => review.round === maxRound));
+    }
+    return result;
+  }
+
+  export function latestFindings(reviews: Review[]): Finding[] {
+    return latestReviews(reviews)
+      .flatMap((review) => review.findings)
+      .map((finding, index) => ({ finding, index }))
+      .sort(
+        (a, b) =>
+          Number(b.finding.blocking) - Number(a.finding.blocking) ||
+          a.index - b.index,
+      )
+      .map((item) => item.finding);
+  }
+
+  export function latestBlockingFindings(reviews: Review[]): Finding[] {
+    return latestFindings(reviews).filter((finding) => finding.blocking);
+  }
+
+  const KIND_LABELS: Record<ReviewKind, string> = {
+    comprehension: 'Comprensión',
+    design: 'Diseño',
+    diff: 'Diff',
+  };
+</script>
+
+<script lang="ts">
+  type Props = {
+    reviews: Review[];
+    title: string;
+  };
+
+  let { reviews, title }: Props = $props();
+
+  const shownReviews = $derived(latestReviews(reviews));
+  const findings = $derived(latestFindings(reviews));
+</script>
+
+<section class="reviews" aria-label={title}>
+  <h3>{title}</h3>
+  {#if shownReviews.length === 0}
+    <p class="muted">Sin revisiones.</p>
+  {:else}
+    <ul class="review-summaries">
+      {#each shownReviews as review, index (index)}
+        <li>
+          <p class="review-heading">
+            <strong>{KIND_LABELS[review.kind] ?? review.kind}</strong>
+            <span class="muted"> · Ronda {review.round}</span>
+          </p>
+          <p class="review-summary">{review.summary}</p>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if findings.length > 0}
+    <h4>Hallazgos</h4>
+    <ul class="findings">
+      {#each findings as finding, index (index)}
+        <li class="finding" class:blocking={finding.blocking}>
+          <p class="finding-kind">
+            {finding.blocking ? 'Bloqueante' : 'Menor'}
+          </p>
+          <p><span class="label">Cita:</span> {finding.quote}</p>
+          <p><span class="label">Problema:</span> {finding.problem}</p>
+          {#if finding.suggestion.trim() !== ''}
+            <p><span class="label">Sugerencia:</span> {finding.suggestion}</p>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {:else if shownReviews.length > 0}
+    <p class="muted">Sin hallazgos.</p>
+  {/if}
+</section>
+
+<style>
+  .reviews {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  h3,
+  h4 {
+    margin: 0;
+  }
+
+  .review-summaries,
+  .findings {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .review-heading,
+  .review-summary,
+  .finding p {
+    margin: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  .finding {
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border);
+    border-left-width: 4px;
+    border-radius: 6px;
+    background: var(--surface);
+  }
+
+  .finding.blocking {
+    border-color: var(--error);
+    border-left-color: var(--error);
+  }
+
+  .finding-kind {
+    font-weight: 700;
+  }
+
+  .finding.blocking .finding-kind {
+    color: var(--error);
+  }
+
+  .label {
+    font-weight: 600;
+  }
+</style>

@@ -1,0 +1,1844 @@
+//! Ejecuciones en marcha: reservas por repositorio, trabajo en segundo plano y cierre.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use harness_agents::{AgentRunner, SearchDirs};
+use harness_core::{
+    now_rfc3339, ApprovalView, CoreError, Decision, Engine, Event, Models, NewRun, Phase, Run,
+    Scope, Store,
+};
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::error::AppError;
+use crate::projects::{ensure_data_dir, AddProjectResult, Project, ProjectBranches, ProjectStore};
+
+const START_BUSY: &str =
+    "Ya hay una ejecución en marcha en este proyecto. Espera a que termine o ponla en pausa.";
+const RESUME_BUSY: &str =
+    "Ya hay una ejecución en marcha en este proyecto. Espera a que termine o ponla en pausa.";
+const DECIDE_BUSY: &str =
+    "Ya hay una ejecución en marcha en este proyecto. Espera a que termine o ponla en pausa.";
+const RETRY_BUSY: &str =
+    "Ya hay una ejecución en marcha en este proyecto. Espera a que termine o ponla en pausa.";
+const DISCARD_BUSY: &str =
+    "Hay una ejecución en marcha en este proyecto. Ponla en pausa antes de descartarla.";
+const REMOVE_BUSY: &str =
+    "Hay una ejecución en marcha en este proyecto. Ponla en pausa antes de quitar el proyecto.";
+const CLEAN_BUSY: &str = "Hay una ejecución en marcha en este proyecto. No se puede limpiar ahora.";
+
+/// Resumen de una ejecución para la lista del proyecto.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSummary {
+    pub id: String,
+    pub created_at: String,
+    pub request: String,
+    pub title: Option<String>,
+    pub phase: Phase,
+    pub working: bool,
+}
+
+/// Lista de ejecuciones con avisos de las que no se pudieron leer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunList {
+    pub items: Vec<RunSummary>,
+    pub warnings: Vec<String>,
+}
+
+/// Detalle de una ejecución y su estado en esta ventana.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunDetails {
+    pub run: Run,
+    pub working: bool,
+    pub working_since: Option<String>,
+    pub last_error: Option<String>,
+}
+
+/// Sucesos desde una posición del registro.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunEvents {
+    pub events: Vec<Event>,
+    pub total: usize,
+}
+
+/// Decisión del usuario tal como la envía la ventana.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DecisionInput {
+    Approve {
+        tree: String,
+    },
+    RequestChanges {
+        tree: String,
+        comment: String,
+        scope: ScopeInput,
+    },
+}
+
+/// Alcance de una petición de cambios.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScopeInput {
+    Code,
+    Spec,
+}
+
+impl DecisionInput {
+    pub fn into_core(self) -> Result<Decision, AppError> {
+        match self {
+            DecisionInput::Approve { tree } => Ok(Decision::Approve { tree }),
+            DecisionInput::RequestChanges {
+                tree,
+                comment,
+                scope,
+            } => {
+                if comment.trim().is_empty() {
+                    return Err(AppError::invalid_simple(
+                        "Escribe un comentario para pedir cambios.",
+                    ));
+                }
+                let scope = match scope {
+                    ScopeInput::Code => Scope::Code,
+                    ScopeInput::Spec => Scope::Spec,
+                };
+                Ok(Decision::RequestChanges {
+                    tree,
+                    comment,
+                    scope,
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+type AfterWorkingHook = Arc<
+    dyn Fn(&'static str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+struct Reservation {
+    id: Option<String>,
+    cancel: CancellationToken,
+    working: bool,
+    since: Option<String>,
+}
+
+struct State {
+    reservations: HashMap<PathBuf, Reservation>,
+    last_errors: HashMap<String, String>,
+    closing: bool,
+}
+
+struct Inner {
+    engine: Arc<Engine>,
+    store: Store,
+    projects: ProjectStore,
+    state: Mutex<State>,
+    done: Condvar,
+    changes: tokio::sync::watch::Sender<u64>,
+    #[cfg(test)]
+    after_working_hook: Mutex<Option<AfterWorkingHook>>,
+}
+
+#[derive(Clone)]
+pub struct RunManager {
+    inner: Arc<Inner>,
+}
+
+struct ReservationGuard {
+    inner: Arc<Inner>,
+    key: PathBuf,
+    token: CancellationToken,
+    disarmed: bool,
+}
+
+impl ReservationGuard {
+    fn mark_working(&mut self, id: &str) -> Result<(), AppError> {
+        let since = now_rfc3339().map_err(AppError::from)?;
+        let mut state = lock_state(&self.inner);
+        let Some(slot) = state.reservations.get_mut(&self.key) else {
+            return Ok(());
+        };
+        slot.id = Some(id.to_owned());
+        slot.working = true;
+        slot.since = Some(since);
+        state.last_errors.remove(id);
+        drop(state);
+        bump_changes(&self.inner);
+        Ok(())
+    }
+
+    fn finish(mut self, last_error: Option<String>) {
+        self.release(last_error, None);
+    }
+
+    fn finish_clean(mut self, clear_id: Option<&str>) {
+        self.release(None, clear_id);
+    }
+
+    fn release(&mut self, last_error: Option<String>, clear_id: Option<&str>) {
+        if self.disarmed {
+            return;
+        }
+        self.disarmed = true;
+        let mut state = lock_state(&self.inner);
+        let id = state
+            .reservations
+            .get(&self.key)
+            .and_then(|reservation| reservation.id.clone());
+        if let Some(error) = last_error {
+            if let Some(id) = id {
+                state.last_errors.insert(id, error);
+            }
+        }
+        if let Some(clear_id) = clear_id {
+            state.last_errors.remove(clear_id);
+        }
+        state.reservations.remove(&self.key);
+        drop(state);
+        self.inner.done.notify_all();
+        bump_changes(&self.inner);
+    }
+}
+
+impl Drop for ReservationGuard {
+    fn drop(&mut self) {
+        self.release(None, None);
+    }
+}
+
+fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
+    match inner.state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn bump_changes(inner: &Inner) {
+    inner.changes.send_modify(|version| {
+        *version = version.wrapping_add(1);
+    });
+}
+
+fn is_working_phase(phase: &Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Preparing
+            | Phase::Drafting
+            | Phase::ReviewingSpec
+            | Phase::Implementing { .. }
+            | Phase::ReviewingDiff
+            | Phase::Delivering
+    )
+}
+
+fn validate_models(models: Models) -> Result<Models, AppError> {
+    let mut fields = std::collections::BTreeMap::new();
+    let mut models = models;
+    if models.drafter.model.trim().is_empty() {
+        fields.insert(
+            "models.drafter".to_owned(),
+            "El modelo del redactor es obligatorio.".to_owned(),
+        );
+    }
+    if models.reviewer.model.trim().is_empty() {
+        fields.insert(
+            "models.reviewer".to_owned(),
+            "El modelo del revisor es obligatorio.".to_owned(),
+        );
+    }
+    if models.implementer.model.trim().is_empty() {
+        fields.insert(
+            "models.implementer".to_owned(),
+            "El modelo del implementador es obligatorio.".to_owned(),
+        );
+    }
+    if !fields.is_empty() {
+        return Err(AppError::invalid("Revisa los modelos marcados.", fields));
+    }
+    models.drafter.model = models.drafter.model.trim().to_owned();
+    models.reviewer.model = models.reviewer.model.trim().to_owned();
+    models.implementer.model = models.implementer.model.trim().to_owned();
+    Ok(models)
+}
+
+impl RunManager {
+    pub fn new(
+        root: impl AsRef<Path>,
+        runner: Arc<dyn AgentRunner>,
+        dirs: SearchDirs,
+    ) -> Result<Self, AppError> {
+        let root = root.as_ref();
+        ensure_data_dir(root)?;
+        let store = Store::new(root);
+        let projects = ProjectStore::new(root);
+        let engine = Arc::new(Engine::new(store.clone(), runner, dirs));
+        let (changes, _) = tokio::sync::watch::channel(0);
+        Ok(Self {
+            inner: Arc::new(Inner {
+                engine,
+                store,
+                projects,
+                state: Mutex::new(State {
+                    reservations: HashMap::new(),
+                    last_errors: HashMap::new(),
+                    closing: false,
+                }),
+                done: Condvar::new(),
+                changes,
+                #[cfg(test)]
+                after_working_hook: Mutex::new(None),
+            }),
+        })
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    pub fn projects(&self) -> &ProjectStore {
+        &self.inner.projects
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_after_working_hook(&self, hook: Option<AfterWorkingHook>) {
+        let mut slot = match self.inner.after_working_hook.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = hook;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn wait_idle_for_test(&self, id: &str) {
+        let mut changes = self.inner.changes.subscribe();
+        loop {
+            let idle = {
+                let state = lock_state(&self.inner);
+                !state
+                    .reservations
+                    .values()
+                    .any(|reservation| reservation.id.as_deref() == Some(id))
+            };
+            if idle {
+                return;
+            }
+            changes.changed().await.unwrap();
+        }
+    }
+
+    async fn after_working(&self, label: &'static str) {
+        #[cfg(test)]
+        {
+            let hook = {
+                let slot = match self.inner.after_working_hook.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                slot.clone()
+            };
+            if let Some(hook) = hook {
+                hook(label).await;
+            }
+        }
+        #[cfg(not(test))]
+        let _ = label;
+    }
+
+    fn reserve(
+        &self,
+        repo: &Path,
+        id: Option<String>,
+        busy_message: &str,
+    ) -> Result<ReservationGuard, AppError> {
+        let mut state = lock_state(&self.inner);
+        if state.closing {
+            return Err(AppError::busy(
+                "La aplicación se está cerrando y no acepta más trabajo.",
+            ));
+        }
+        if state.reservations.contains_key(repo) {
+            return Err(AppError::busy(busy_message));
+        }
+        let token = CancellationToken::new();
+        state.reservations.insert(
+            repo.to_path_buf(),
+            Reservation {
+                id,
+                cancel: token.clone(),
+                working: false,
+                since: None,
+            },
+        );
+        drop(state);
+        bump_changes(&self.inner);
+        Ok(ReservationGuard {
+            inner: self.inner.clone(),
+            key: repo.to_path_buf(),
+            token,
+            disarmed: false,
+        })
+    }
+
+    fn launch_advance(guard: ReservationGuard, id: String) {
+        let cancel = guard.token.clone();
+        let inner = guard.inner.clone();
+        tokio::spawn(async move {
+            let result = inner.engine.advance(&id, &cancel, &|_| {}).await;
+            let error = match result {
+                Ok(_) => None,
+                Err(CoreError::Cancelled) => None,
+                Err(err) => Some(AppError::from(err).message),
+            };
+            guard.finish(error);
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Proyectos
+    // -----------------------------------------------------------------------
+
+    pub async fn list_projects(&self) -> Result<Vec<Project>, AppError> {
+        self.inner.projects.list()
+    }
+
+    pub async fn add_project(&self, path: &str) -> Result<AddProjectResult, AppError> {
+        self.inner.projects.add(path).await
+    }
+
+    pub async fn project_branches(&self, id: &str) -> Result<ProjectBranches, AppError> {
+        self.inner.projects.branches(id).await
+    }
+
+    pub async fn update_project(&self, project: Project) -> Result<Project, AppError> {
+        self.inner.projects.update(project).await
+    }
+
+    pub async fn remove_project(&self, id: &str) -> Result<(), AppError> {
+        let project = self.inner.projects.get(id)?;
+        let guard = self.reserve(&project.config.repo, None, REMOVE_BUSY)?;
+        self.inner.projects.remove(id)?;
+        guard.finish_clean(None);
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Arranque y cierre
+    // -----------------------------------------------------------------------
+
+    /// Recorre las ejecuciones antes de aceptar comandos y devuelve las entregadas por limpiar.
+    pub fn recover(&self) -> Vec<String> {
+        self.inner.engine.recover()
+    }
+
+    /// Limpia en segundo plano las entregadas devueltas por `recover`, con reserva.
+    pub async fn clean_delivered(&self, ids: Vec<String>) {
+        for id in ids {
+            let _ = self.clean(&id).await;
+        }
+    }
+
+    pub async fn clean(&self, id: &str) -> Result<(), AppError> {
+        let snapshot = self.inner.store.load(id)?;
+        let guard = self.reserve(&snapshot.project.repo, Some(id.to_owned()), CLEAN_BUSY)?;
+        self.inner.engine.clean(id).await?;
+        guard.finish_clean(Some(id));
+        Ok(())
+    }
+
+    /// Cierra: rechaza reservas nuevas, cancela todo y espera como mucho `timeout`.
+    pub fn shutdown(&self, timeout: Duration) {
+        let mut state = lock_state(&self.inner);
+        state.closing = true;
+        let tokens: Vec<CancellationToken> = state
+            .reservations
+            .values()
+            .map(|reservation| reservation.cancel.clone())
+            .collect();
+        for token in tokens {
+            token.cancel();
+        }
+        let deadline = Instant::now() + timeout;
+        while !state.reservations.is_empty() {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (guard, outcome) = match self.inner.done.wait_timeout(state, remaining) {
+                Ok(pair) => pair,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state = guard;
+            if outcome.timed_out() && !state.reservations.is_empty() {
+                break;
+            }
+        }
+        drop(state);
+        bump_changes(&self.inner);
+    }
+
+    // -----------------------------------------------------------------------
+    // Consultas
+    // -----------------------------------------------------------------------
+
+    pub async fn list_runs(&self, project_id: &str) -> Result<RunList, AppError> {
+        let project = self.inner.projects.get(project_id)?;
+        let working_ids: HashSet<String> = {
+            let state = lock_state(&self.inner);
+            state
+                .reservations
+                .values()
+                .filter(|reservation| reservation.working)
+                .filter_map(|reservation| reservation.id.clone())
+                .collect()
+        };
+        self.after_working("list_runs").await;
+        let (runs, warnings) = self.inner.store.list()?;
+        let mut items = Vec::new();
+        for run in runs {
+            if run.project.repo != project.config.repo {
+                continue;
+            }
+            let working = working_ids.contains(&run.id);
+            let title = run.change.as_ref().map(|change| change.title.clone());
+            items.push(RunSummary {
+                id: run.id,
+                created_at: run.created_at,
+                request: run.request,
+                title,
+                phase: run.phase,
+                working,
+            });
+        }
+        Ok(RunList { items, warnings })
+    }
+
+    pub async fn get_run(&self, id: &str) -> Result<RunDetails, AppError> {
+        let (working, working_since, last_error) = {
+            let state = lock_state(&self.inner);
+            let mut working = false;
+            let mut working_since = None;
+            for reservation in state.reservations.values() {
+                if reservation.id.as_deref() == Some(id) {
+                    working = reservation.working;
+                    if working {
+                        working_since = reservation.since.clone();
+                    }
+                    break;
+                }
+            }
+            (working, working_since, state.last_errors.get(id).cloned())
+        };
+        self.after_working("get_run").await;
+        let run = self.inner.store.load(id)?;
+        Ok(RunDetails {
+            run,
+            working,
+            working_since,
+            last_error,
+        })
+    }
+
+    pub async fn run_events(&self, id: &str, after: usize) -> Result<RunEvents, AppError> {
+        self.inner.store.load(id)?;
+        let all = self.inner.store.events(id)?;
+        let total = all.len();
+        let events = if after >= total {
+            Vec::new()
+        } else {
+            all.into_iter().skip(after).collect()
+        };
+        Ok(RunEvents { events, total })
+    }
+
+    pub async fn approval_view(&self, id: &str) -> Result<ApprovalView, AppError> {
+        self.inner
+            .engine
+            .approval_view(id)
+            .await
+            .map_err(AppError::from)
+    }
+
+    // -----------------------------------------------------------------------
+    // Acciones sobre ejecuciones
+    // -----------------------------------------------------------------------
+
+    pub async fn start_run(&self, project_id: &str, request: &str) -> Result<String, AppError> {
+        if request.trim().is_empty() {
+            return Err(AppError::invalid_simple(
+                "Escribe una petición para empezar.",
+            ));
+        }
+        let project = self.inner.projects.get(project_id)?;
+        let guard = self.reserve(&project.config.repo, None, START_BUSY)?;
+        let run = self.inner.engine.start(NewRun {
+            request: request.to_owned(),
+            project: project.config.clone(),
+            models: project.models.clone(),
+        })?;
+        let id = run.id;
+        let mut guard = guard;
+        guard.mark_working(&id)?;
+        Self::launch_advance(guard, id.clone());
+        Ok(id)
+    }
+
+    pub async fn resume_run(&self, id: &str) -> Result<(), AppError> {
+        let snapshot = self.inner.store.load(id)?;
+        let guard = self.reserve(&snapshot.project.repo, Some(id.to_owned()), RESUME_BUSY)?;
+        let run = self.inner.store.load(id)?;
+        if !is_working_phase(&run.phase) {
+            return Err(AppError::wrong_phase(
+                "La ejecución no está en pausa en una fase de trabajo.",
+            ));
+        }
+        let mut guard = guard;
+        guard.mark_working(id)?;
+        Self::launch_advance(guard, id.to_owned());
+        Ok(())
+    }
+
+    pub async fn pause_run(&self, id: &str) -> Result<(), AppError> {
+        let snapshot = self.inner.store.load(id)?;
+        let repo = snapshot.project.repo;
+        let mut changes = self.inner.changes.subscribe();
+        loop {
+            let working_here = {
+                let state = lock_state(&self.inner);
+                match state.reservations.get(&repo) {
+                    Some(reservation)
+                        if reservation.id.as_deref() == Some(id) && reservation.working =>
+                    {
+                        reservation.cancel.cancel();
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if !working_here {
+                return Ok(());
+            }
+            if changes.changed().await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+
+    pub async fn decide_run(&self, id: &str, decision: DecisionInput) -> Result<(), AppError> {
+        let decision = decision.into_core()?;
+        let snapshot = self.inner.store.load(id)?;
+        let guard = self.reserve(&snapshot.project.repo, Some(id.to_owned()), DECIDE_BUSY)?;
+        self.inner.engine.decide(id, decision).await?;
+        let mut guard = guard;
+        guard.mark_working(id)?;
+        Self::launch_advance(guard, id.to_owned());
+        Ok(())
+    }
+
+    pub async fn retry_run(&self, id: &str, models: Option<Models>) -> Result<(), AppError> {
+        let models = match models {
+            Some(models) => Some(validate_models(models)?),
+            None => None,
+        };
+        let snapshot = self.inner.store.load(id)?;
+        let resume_preparing = snapshot.phase == Phase::NeedsHelp
+            && snapshot
+                .help
+                .as_ref()
+                .is_some_and(|help| help.resume_phase == Phase::Preparing);
+        let project = if resume_preparing {
+            self.inner
+                .projects
+                .find_by_repo(&snapshot.project.repo)?
+                .map(|project| project.config)
+        } else {
+            None
+        };
+        let guard = self.reserve(&snapshot.project.repo, Some(id.to_owned()), RETRY_BUSY)?;
+        self.inner.engine.retry(id, models, project).await?;
+        let mut guard = guard;
+        guard.mark_working(id)?;
+        Self::launch_advance(guard, id.to_owned());
+        Ok(())
+    }
+
+    pub async fn discard_run(&self, id: &str) -> Result<(), AppError> {
+        let snapshot = self.inner.store.load(id)?;
+        let guard = self.reserve(&snapshot.project.repo, Some(id.to_owned()), DISCARD_BUSY)?;
+        self.inner.engine.discard(id).await?;
+        guard.finish_clean(Some(id));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use harness_agents::{AgentError, ExecCli};
+    use harness_core::Models;
+    use serde_json::json;
+    use tokio::sync::{Barrier, Notify};
+
+    use crate::commands;
+    use crate::error::ErrorCode;
+    use crate::projects::Project;
+    use crate::test_support::{
+        agent_reply_json, draft_json, draft_json_with_proposal, git_ok, process_alive,
+        register_proc, review_json, spawn_sleeper, task_json, FakeStep, TestEnv,
+    };
+
+    async fn add_project(manager: &RunManager, repo: &Path) -> Project {
+        commands::add_project(manager, repo.to_str().unwrap())
+            .await
+            .unwrap()
+            .project
+    }
+
+    async fn wait_until_idle(manager: &RunManager, id: &str) {
+        let mut changes = manager.inner.changes.subscribe();
+        loop {
+            let idle = {
+                let state = lock_state(&manager.inner);
+                !state
+                    .reservations
+                    .values()
+                    .any(|reservation| reservation.id.as_deref() == Some(id))
+            };
+            if idle {
+                return;
+            }
+            changes.changed().await.unwrap();
+        }
+    }
+
+    async fn wait_phase(manager: &RunManager, id: &str, target: Phase) -> Run {
+        let mut changes = manager.inner.changes.subscribe();
+        loop {
+            let idle = {
+                let state = lock_state(&manager.inner);
+                !state
+                    .reservations
+                    .values()
+                    .any(|reservation| reservation.id.as_deref() == Some(id))
+            };
+            if idle {
+                let run = manager.store().load(id).unwrap();
+                if run.phase == target {
+                    return run;
+                }
+                if run.phase == Phase::NeedsHelp && target != Phase::NeedsHelp {
+                    panic!("la ejecución pidió ayuda: {:?}", run.help);
+                }
+            }
+            changes.changed().await.unwrap();
+        }
+    }
+
+    fn assert_reservation_free(manager: &RunManager, repo: &Path) {
+        let state = lock_state(&manager.inner);
+        assert!(!state.reservations.contains_key(repo));
+    }
+
+    #[tokio::test]
+    async fn peticion_vacia_y_proyecto_inexistente_se_rechazan_sin_crear_nada() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let err = commands::start_run(&env.manager, &project.id, "   \n ")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert!(err.message.contains("petición"));
+        assert!(env.store.list().unwrap().0.is_empty());
+
+        let err = commands::start_run(&env.manager, "20261224-101112-ffff", "Haz algo")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert!(env.store.list().unwrap().0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn progreso_working_since_sucesos_y_limite_de_after() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let id = commands::start_run(&env.manager, &project.id, "Añade algo")
+            .await
+            .unwrap();
+        started.notified().await;
+
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(details.working);
+        assert!(details.working_since.is_some());
+        assert_eq!(details.last_error, None);
+        assert_eq!(details.run.phase, Phase::Drafting);
+
+        let list = commands::list_runs(&env.manager, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.items[0].id, id);
+        assert_eq!(list.items[0].request, "Añade algo");
+        assert_eq!(list.items[0].title, None);
+        assert_eq!(list.items[0].phase, Phase::Drafting);
+        assert!(list.items[0].working);
+        assert!(list.warnings.is_empty());
+
+        let events = commands::run_events(&env.manager, &id, 0).await.unwrap();
+        assert!(events.total > 0);
+        assert_eq!(events.events.len(), events.total);
+        let text = events
+            .events
+            .iter()
+            .map(|event| event.message.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Redactor: inicio"), "{text}");
+        assert!(text.contains("claude-opus-5-6"), "{text}");
+        assert!(text.contains("Fase Redacción: inicio"), "{text}");
+
+        let beyond = commands::run_events(&env.manager, &id, events.total + 7)
+            .await
+            .unwrap();
+        assert!(beyond.events.is_empty());
+        assert_eq!(beyond.total, events.total);
+
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(!details.working);
+        assert_eq!(details.working_since, None);
+        assert_eq!(details.last_error, None);
+        assert_eq!(details.run.phase, Phase::Drafting);
+
+        commands::discard_run(&env.manager, &id).await.unwrap();
+        let discarded = commands::get_run(&env.manager, &id).await.unwrap();
+        assert_eq!(discarded.run.phase, Phase::Discarded);
+        assert_reservation_free(&env.manager, &env.repo);
+    }
+
+    #[tokio::test]
+    async fn dos_start_run_simultaneas_solo_inician_una_ejecucion() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let barrier = Arc::new(Barrier::new(2));
+        let manager = env.manager.clone();
+        let project_id = project.id.clone();
+        let barrier_a = barrier.clone();
+        let manager_a = manager.clone();
+        let project_a = project_id.clone();
+        let first = tokio::spawn(async move {
+            barrier_a.wait().await;
+            commands::start_run(&manager_a, &project_a, "Primera").await
+        });
+        let manager_b = manager.clone();
+        let project_b = project_id.clone();
+        let second = tokio::spawn(async move {
+            barrier.wait().await;
+            commands::start_run(&manager_b, &project_b, "Segunda").await
+        });
+        let first = first.await.unwrap();
+        let second = second.await.unwrap();
+        let (winner, error) = match (first, second) {
+            (Ok(id), Err(error)) | (Err(error), Ok(id)) => (id, error),
+            (Ok(left), Ok(right)) => panic!("se iniciaron dos: {left}, {right}"),
+            (Err(left), Err(right)) => panic!("no se inició ninguna: {left:?}, {right:?}"),
+        };
+        assert_eq!(error.code, ErrorCode::Busy);
+        let (runs, _) = env.store.list().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, winner);
+        started.notified().await;
+        commands::pause_run(&env.manager, &winner).await.unwrap();
+        commands::discard_run(&env.manager, &winner).await.unwrap();
+        assert_reservation_free(&env.manager, &env.repo);
+    }
+
+    #[tokio::test]
+    async fn pausar_durante_un_agente_espera_a_que_termina_y_se_puede_continuar() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let started = Arc::new(Notify::new());
+        let cancel_seen = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let finished = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancelGate {
+                started: started.clone(),
+                cancel_seen: cancel_seen.clone(),
+                release: release.clone(),
+                finished: finished.clone(),
+            },
+        );
+        let id = commands::start_run(&env.manager, &project.id, "Petición")
+            .await
+            .unwrap();
+        started.notified().await;
+
+        let manager = env.manager.clone();
+        let pause_id = id.clone();
+        let pause_task =
+            tokio::spawn(async move { commands::pause_run(&manager, &pause_id).await });
+        cancel_seen.notified().await;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !pause_task.is_finished(),
+            "pausar volvió antes de que el agente terminara"
+        );
+        release.notify_one();
+        pause_task.await.unwrap().unwrap();
+        finished.notified().await;
+
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(!details.working);
+        assert_eq!(details.working_since, None);
+        assert_eq!(details.last_error, None);
+        assert_eq!(details.run.phase, Phase::Drafting);
+
+        commands::pause_run(&env.manager, &id).await.unwrap();
+
+        env.runner.reply_json(
+            "drafter",
+            draft_json(
+                "mejora",
+                "Mejora",
+                vec![task_json("Tarea", "Hazla.", &["src/app.js"])],
+            ),
+        );
+        env.push_happy_reviews();
+        commands::resume_run(&env.manager, &id).await.unwrap();
+        let run = wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        assert_eq!(run.phase, Phase::AwaitingSpec);
+
+        let err = commands::resume_run(&env.manager, &id).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::WrongPhase);
+        commands::discard_run(&env.manager, &id).await.unwrap();
+        assert_reservation_free(&env.manager, &env.repo);
+    }
+
+    #[tokio::test]
+    async fn get_run_y_list_runs_leen_working_antes_del_disco() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+
+        // get_run: el trabajo termina entre leer working y leer run.json.
+        let started = Arc::new(Notify::new());
+        let cancel_seen = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let finished = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancelGate {
+                started: started.clone(),
+                cancel_seen: cancel_seen.clone(),
+                release: release.clone(),
+                finished: finished.clone(),
+            },
+        );
+        let id = commands::start_run(&env.manager, &project.id, "Petición")
+            .await
+            .unwrap();
+        started.notified().await;
+
+        let entered = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        {
+            let entered = entered.clone();
+            let proceed = proceed.clone();
+            let hook: AfterWorkingHook = Arc::new(move |label| {
+                assert_eq!(label, "get_run");
+                let entered = entered.clone();
+                let proceed = proceed.clone();
+                Box::pin(async move {
+                    entered.notify_one();
+                    proceed.notified().await;
+                })
+            });
+            env.manager.set_after_working_hook(Some(hook));
+        }
+        let manager = env.manager.clone();
+        let get_id = id.clone();
+        let get_task = tokio::spawn(async move { commands::get_run(&manager, &get_id).await });
+        entered.notified().await;
+
+        let manager = env.manager.clone();
+        let pause_id = id.clone();
+        let pause_task =
+            tokio::spawn(async move { commands::pause_run(&manager, &pause_id).await });
+        cancel_seen.notified().await;
+        release.notify_one();
+        pause_task.await.unwrap().unwrap();
+        finished.notified().await;
+        wait_until_idle(&env.manager, &id).await;
+
+        proceed.notify_one();
+        let details = get_task.await.unwrap().unwrap();
+        assert!(
+            details.working,
+            "get_run debió capturar working antes del disco"
+        );
+        assert!(details.working_since.is_some());
+        assert_eq!(details.run.phase, Phase::Drafting);
+
+        // list_runs: mismo orden, captura working antes de listar el disco.
+        env.manager.set_after_working_hook(None);
+        let started2 = Arc::new(Notify::new());
+        let cancel_seen2 = Arc::new(Notify::new());
+        let release2 = Arc::new(Notify::new());
+        let finished2 = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancelGate {
+                started: started2.clone(),
+                cancel_seen: cancel_seen2.clone(),
+                release: release2.clone(),
+                finished: finished2.clone(),
+            },
+        );
+        commands::resume_run(&env.manager, &id).await.unwrap();
+        started2.notified().await;
+
+        let entered2 = Arc::new(Notify::new());
+        let proceed2 = Arc::new(Notify::new());
+        {
+            let entered = entered2.clone();
+            let proceed = proceed2.clone();
+            let hook: AfterWorkingHook = Arc::new(move |label| {
+                assert_eq!(label, "list_runs");
+                let entered = entered.clone();
+                let proceed = proceed.clone();
+                Box::pin(async move {
+                    entered.notify_one();
+                    proceed.notified().await;
+                })
+            });
+            env.manager.set_after_working_hook(Some(hook));
+        }
+        let manager = env.manager.clone();
+        let list_project = project.id.clone();
+        let list_task =
+            tokio::spawn(async move { commands::list_runs(&manager, &list_project).await });
+        entered2.notified().await;
+
+        let manager = env.manager.clone();
+        let pause_id = id.clone();
+        let pause_task =
+            tokio::spawn(async move { commands::pause_run(&manager, &pause_id).await });
+        cancel_seen2.notified().await;
+        release2.notify_one();
+        pause_task.await.unwrap().unwrap();
+        finished2.notified().await;
+        wait_until_idle(&env.manager, &id).await;
+
+        proceed2.notify_one();
+        let list = list_task.await.unwrap().unwrap();
+        assert_eq!(list.items.len(), 1);
+        assert!(
+            list.items[0].working,
+            "list_runs debió capturar working antes del disco"
+        );
+        assert_eq!(list.items[0].phase, Phase::Drafting);
+        env.manager.set_after_working_hook(None);
+        commands::discard_run(&env.manager, &id).await.unwrap();
+        assert_reservation_free(&env.manager, &env.repo);
+    }
+
+    #[tokio::test]
+    async fn recorrido_completo_hasta_la_entrega_con_la_capa_de_comandos() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let before_head = git_ok(&env.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+        let response = "Añade una mejora con <img src=x onerror=alert(1)>";
+        env.runner.reply_json(
+            "drafter",
+            draft_json_with_proposal(
+                "mejora",
+                "Mejora",
+                "## Why\n\n<img src=x onerror=alert(1)> y una mejora.\n",
+                vec![task_json(
+                    "Aplicar mejora",
+                    "Modifica la app.",
+                    &["src/app.js"],
+                )],
+            ),
+        );
+        env.push_happy_reviews();
+
+        let id = commands::start_run(&env.manager, &project.id, response)
+            .await
+            .unwrap();
+        let awaiting_spec = wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        assert_eq!(awaiting_spec.change.as_ref().unwrap().title, "Mejora");
+        assert_eq!(awaiting_spec.request, response);
+
+        let list = commands::list_runs(&env.manager, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.items[0].title.as_deref(), Some("Mejora"));
+        assert_eq!(list.items[0].request, response);
+        assert_eq!(list.items[0].phase, Phase::AwaitingSpec);
+        assert!(!list.items[0].working);
+
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(!details.working);
+        assert_eq!(details.working_since, None);
+        assert_eq!(details.last_error, None);
+
+        let events = commands::run_events(&env.manager, &id, 0).await.unwrap();
+        assert!(events
+            .events
+            .iter()
+            .any(|event| event.message.contains("Redactor: inicio")));
+        let beyond = commands::run_events(&env.manager, &id, events.total + 1)
+            .await
+            .unwrap();
+        assert!(beyond.events.is_empty());
+
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+        assert_eq!(view.run.phase, Phase::AwaitingSpec);
+        assert_eq!(view.patch, None);
+        let paths: Vec<&str> = view.documents.iter().map(|doc| doc.path.as_str()).collect();
+        assert_eq!(paths.first(), Some(&"proposal.md"));
+        let position = |wanted: &str| {
+            paths
+                .iter()
+                .position(|path| *path == wanted)
+                .unwrap_or_else(|| panic!("falta {wanted} en {paths:?}"))
+        };
+        assert!(position("proposal.md") < position("specs/mejora/spec.md"));
+        assert!(position("specs/mejora/spec.md") < position("tasks.md"));
+        assert!(position("tasks.md") < position(".openspec.yaml"));
+        let proposal = view
+            .documents
+            .iter()
+            .find(|doc| doc.path == "proposal.md")
+            .unwrap();
+        assert!(proposal.content.contains("<img src=x onerror=alert(1)>"));
+        assert_eq!(view.run.id, id);
+
+        let stale = commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::Approve {
+                tree: "arbol-que-no-es".to_owned(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale.code, ErrorCode::Stale);
+        assert_eq!(env.store.load(&id).unwrap().phase, Phase::AwaitingSpec);
+
+        let blank = commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::RequestChanges {
+                tree: view.tree.clone(),
+                comment: "   ".to_owned(),
+                scope: ScopeInput::Spec,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(blank.code, ErrorCode::Invalid);
+        assert_eq!(env.store.load(&id).unwrap().phase, Phase::AwaitingSpec);
+
+        env.runner.push(
+            "implementer",
+            FakeStep::Act {
+                action: Arc::new(|req| {
+                    fs::write(req.cwd.join("src/app.js"), "export const total = 12;\n").unwrap();
+                    fs::write(req.cwd.join("tests/app.test.js"), "// prueba\n// añadido\n")
+                        .unwrap();
+                    fs::write(req.cwd.join("logo.bin"), [0u8, 1, 2, 3, 0, 255]).unwrap();
+                }),
+                reply: Ok(agent_reply_json(json!({"ok": true}))),
+            },
+        );
+        env.runner
+            .reply_json("diff", review_json("Se puede entregar.", vec![]));
+
+        commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::Approve { tree: view.tree },
+        )
+        .await
+        .unwrap();
+        let awaiting_result = wait_phase(&env.manager, &id, Phase::AwaitingResult).await;
+        let summary = awaiting_result.result.as_ref().unwrap();
+        assert!(summary.checks.is_empty());
+        assert_eq!(summary.modified_tests, Vec::<String>::new());
+        assert!(
+            summary
+                .extended_tests
+                .contains(&"tests/app.test.js".to_owned()),
+            "{:?}",
+            summary.extended_tests
+        );
+        let binary = summary
+            .files
+            .iter()
+            .find(|file| file.path == "logo.bin")
+            .expect("archivo binario");
+        assert!(binary.binary);
+
+        let result_view = commands::approval_view(&env.manager, &id).await.unwrap();
+        assert_eq!(result_view.run.phase, Phase::AwaitingResult);
+        let patch = result_view.patch.as_ref().expect("patch del resultado");
+        assert!(patch.contains("src/app.js"), "{patch}");
+        assert!(patch.contains("tests/app.test.js"), "{patch}");
+
+        commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::Approve {
+                tree: result_view.tree,
+            },
+        )
+        .await
+        .unwrap();
+        let delivered = wait_phase(&env.manager, &id, Phase::Delivered).await;
+        assert_eq!(delivered.phase, Phase::Delivered);
+        assert!(delivered.archived);
+        assert!(delivered.result.is_some());
+
+        let branch = format!("harness/{id}");
+        let branch_head = git_ok(&env.repo, &["rev-parse", &branch]).trim().to_owned();
+        assert_eq!(delivered.head.as_deref(), Some(branch_head.as_str()));
+        assert_eq!(
+            git_ok(&env.repo, &["rev-parse", "HEAD"]).trim(),
+            before_head
+        );
+        assert_eq!(
+            git_ok(&env.repo, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+            "main"
+        );
+        assert_eq!(
+            git_ok(
+                &env.repo,
+                &["status", "--porcelain", "--untracked-files=all"]
+            ),
+            ""
+        );
+        assert_eq!(
+            fs::read_to_string(env.repo.join("src/app.js")).unwrap(),
+            "export const total = 10;\n"
+        );
+        assert!(!env.store.workspace_dir(&id).unwrap().exists());
+        assert!(!env.store.reviews_dir(&id).unwrap().exists());
+        assert_eq!(env.store.load(&id).unwrap().phase, Phase::Delivered);
+
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(!details.working);
+        assert_eq!(details.last_error, None);
+        let list = commands::list_runs(&env.manager, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(list.items[0].title.as_deref(), Some("Mejora"));
+        assert_eq!(list.items[0].phase, Phase::Delivered);
+
+        let err = commands::approval_view(&env.manager, &id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::WrongPhase);
+        let err = commands::discard_run(&env.manager, &id).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::WrongPhase);
+        assert_reservation_free(&env.manager, &env.repo);
+    }
+
+    #[tokio::test]
+    async fn retry_en_preparacion_usa_configuracion_actual_y_valida_modelos() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let mut failing = project.clone();
+        failing.config.setup = vec!["echo roto >&2; exit 2".to_owned()];
+        let failing = commands::update_project(&env.manager, failing)
+            .await
+            .unwrap();
+        let id = commands::start_run(&env.manager, &failing.id, "Petición")
+            .await
+            .unwrap();
+        let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
+        let help = failed.help.clone().unwrap();
+        assert_eq!(help.resume_phase, Phase::Preparing);
+
+        let mut updated = project.clone();
+        updated.config.setup = vec!["echo preparacion-corregida >/dev/null".to_owned()];
+        updated.config.check_timeout_secs = 60;
+        let updated = commands::update_project(&env.manager, updated)
+            .await
+            .unwrap();
+
+        let mut bad_models = Models::default();
+        bad_models.drafter.model = "  ".to_owned();
+        bad_models.reviewer.model = String::new();
+        let err = commands::retry_run(&env.manager, &id, Some(bad_models))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        let fields = err.fields.unwrap();
+        let keys: BTreeSet<&str> = fields.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            ["models.drafter", "models.reviewer"].into_iter().collect()
+        );
+        assert_eq!(env.store.load(&id).unwrap().phase, Phase::NeedsHelp);
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let mut models = Models::default();
+        models.drafter.model = "  nuevo-d  ".to_owned();
+        models.reviewer.model = "nuevo-r".to_owned();
+        models.implementer.cli = ExecCli::Claude;
+        models.implementer.model = "nuevo-i".to_owned();
+        commands::retry_run(&env.manager, &id, Some(models.clone()))
+            .await
+            .unwrap();
+        started.notified().await;
+        let run = env.store.load(&id).unwrap();
+        assert_eq!(run.phase, Phase::Drafting);
+        assert_eq!(run.project.setup, updated.config.setup);
+        assert_eq!(run.project.check_timeout_secs, 60);
+        assert_eq!(run.project.repo, project.config.repo);
+        assert_eq!(run.models.drafter.model, "nuevo-d");
+        assert_eq!(run.models.implementer.cli, ExecCli::Claude);
+        assert_eq!(run.models.implementer.model, "nuevo-i");
+
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        commands::discard_run(&env.manager, &id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn retry_en_otra_fase_no_cambia_la_configuracion_del_proyecto() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        env.runner
+            .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
+        env.runner
+            .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
+        let id = commands::start_run(&env.manager, &project.id, "Petición")
+            .await
+            .unwrap();
+        let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
+        assert_eq!(failed.help.as_ref().unwrap().resume_phase, Phase::Drafting);
+        let original_project = failed.project.clone();
+
+        let mut updated = project.clone();
+        updated.config.setup = vec!["echo no-se-debe-usar".to_owned()];
+        updated.config.check_timeout_secs = 99;
+        commands::update_project(&env.manager, updated)
+            .await
+            .unwrap();
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let mut models = Models::default();
+        models.drafter.model = "otro-d".to_owned();
+        commands::retry_run(&env.manager, &id, Some(models))
+            .await
+            .unwrap();
+        started.notified().await;
+        let run = env.store.load(&id).unwrap();
+        assert_eq!(run.project, original_project);
+        assert_eq!(run.models.drafter.model, "otro-d");
+
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        let err = commands::retry_run(&env.manager, &id, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::WrongPhase);
+        commands::discard_run(&env.manager, &id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reserva_se_libera_tras_un_error_y_tras_un_panico() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let id = commands::start_run(&env.manager, &project.id, "Roce")
+            .await
+            .unwrap();
+        started.notified().await;
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        let events_path = env.store.run_dir(&id).unwrap().join("events.jsonl");
+        let _ = fs::remove_file(&events_path);
+        fs::create_dir(&events_path).unwrap();
+
+        commands::resume_run(&env.manager, &id).await.unwrap();
+        wait_until_idle(&env.manager, &id).await;
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(!details.working);
+        assert_eq!(details.working_since, None);
+        let last_error = details.last_error.expect("último error guardado");
+        assert!(!last_error.trim().is_empty());
+        assert_eq!(details.run.phase, Phase::Drafting);
+        assert_reservation_free(&env.manager, &env.repo);
+        let guard = env
+            .manager
+            .reserve(&project.config.repo, None, "ocupado")
+            .expect("la reserva debe estar libre tras el error");
+        drop(guard);
+
+        let env2 = TestEnv::new();
+        let project2 = add_project(&env2.manager, &env2.repo).await;
+        let started2 = Arc::new(Notify::new());
+        env2.runner.push(
+            "drafter",
+            FakeStep::Panic {
+                started: started2.clone(),
+            },
+        );
+        let id2 = commands::start_run(&env2.manager, &project2.id, "Pánico")
+            .await
+            .unwrap();
+        started2.notified().await;
+        wait_until_idle(&env2.manager, &id2).await;
+        let details = commands::get_run(&env2.manager, &id2).await.unwrap();
+        assert!(!details.working);
+        assert_reservation_free(&env2.manager, &env2.repo);
+        let guard = env2
+            .manager
+            .reserve(&project2.config.repo, None, "ocupado")
+            .expect("la reserva debe liberarse tras el pánico");
+        drop(guard);
+        commands::discard_run(&env2.manager, &id2).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn descartar_y_quitar_proyecto_con_ejecucion_en_marcha_piden_pausa() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let id = commands::start_run(&env.manager, &project.id, "En marcha")
+            .await
+            .unwrap();
+        started.notified().await;
+
+        let err = commands::discard_run(&env.manager, &id).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert!(
+            err.message.to_lowercase().contains("pausa"),
+            "{}",
+            err.message
+        );
+
+        let err = commands::remove_project(&env.manager, &project.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert!(
+            err.message.to_lowercase().contains("pausa"),
+            "{}",
+            err.message
+        );
+        assert_eq!(
+            commands::list_projects(&env.manager).await.unwrap().len(),
+            1
+        );
+        assert_eq!(env.store.load(&id).unwrap().phase, Phase::Drafting);
+
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        commands::discard_run(&env.manager, &id).await.unwrap();
+        assert_eq!(env.store.load(&id).unwrap().phase, Phase::Discarded);
+        commands::remove_project(&env.manager, &project.id)
+            .await
+            .unwrap();
+        assert!(commands::list_projects(&env.manager)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(env.repo.is_dir());
+        assert_eq!(env.store.load(&id).unwrap().phase, Phase::Discarded);
+
+        let again = add_project(&env.manager, &env.repo).await;
+        assert_ne!(again.id, project.id);
+        let list = commands::list_runs(&env.manager, &again.id).await.unwrap();
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.items[0].id, id);
+        assert_eq!(list.items[0].phase, Phase::Discarded);
+    }
+
+    #[tokio::test]
+    async fn decidir_y_descartar_a_la_vez_no_se_pisan() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        env.runner.reply_json(
+            "drafter",
+            draft_json(
+                "mejora",
+                "Mejora",
+                vec![task_json("Aplicar", "Hazla.", &["src/app.js"])],
+            ),
+        );
+        env.push_happy_reviews();
+        let id = commands::start_run(&env.manager, &project.id, "Petición")
+            .await
+            .unwrap();
+        wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "implementer",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+
+        let barrier = Arc::new(Barrier::new(2));
+        let manager = env.manager.clone();
+        let decide_id = id.clone();
+        let tree = view.tree.clone();
+        let barrier_decide = barrier.clone();
+        let decide = tokio::spawn(async move {
+            barrier_decide.wait().await;
+            commands::decide_run(&manager, &decide_id, DecisionInput::Approve { tree }).await
+        });
+        let manager = env.manager.clone();
+        let discard_id = id.clone();
+        let discard = tokio::spawn(async move {
+            barrier.wait().await;
+            commands::discard_run(&manager, &discard_id).await
+        });
+        let decide_result = decide.await.unwrap();
+        let discard_result = discard.await.unwrap();
+        assert!(
+            !(decide_result.is_ok() && discard_result.is_ok()),
+            "no pueden tener éxito las dos"
+        );
+        if decide_result.is_ok() {
+            assert_eq!(discard_result.unwrap_err().code, ErrorCode::Busy);
+            started.notified().await;
+            commands::pause_run(&env.manager, &id).await.unwrap();
+            let run = env.store.load(&id).unwrap();
+            assert_eq!(
+                run.phase,
+                Phase::Implementing {
+                    task: 0,
+                    attempt: 1
+                }
+            );
+            commands::discard_run(&env.manager, &id).await.unwrap();
+        } else {
+            let err = decide_result.unwrap_err();
+            assert!(
+                matches!(err.code, ErrorCode::Busy | ErrorCode::WrongPhase),
+                "{err:?}"
+            );
+            assert!(discard_result.is_ok());
+            assert_eq!(env.store.load(&id).unwrap().phase, Phase::Discarded);
+        }
+        assert_reservation_free(&env.manager, &env.repo);
+    }
+
+    #[tokio::test]
+    async fn recover_termina_huerfanos_antes_de_arrancar_y_limpia_entregadas() {
+        let env = TestEnv::new();
+        let engine =
+            harness_core::Engine::new(env.store.clone(), env.runner.clone(), env.dirs.clone());
+        let project = env.project_config();
+        let run1 = engine
+            .start(harness_core::NewRun {
+                request: "Uno".to_owned(),
+                project: project.clone(),
+                models: Models::default(),
+            })
+            .unwrap();
+        let id1 = run1.id.clone();
+        let mut child1 = spawn_sleeper();
+        let proc1 = register_proc(&child1, &env.store.procs_dir(&id1).unwrap());
+
+        let run2 = engine
+            .start(harness_core::NewRun {
+                request: "Dos".to_owned(),
+                project,
+                models: Models::default(),
+            })
+            .unwrap();
+        let id2 = run2.id.clone();
+        let mut delivered = env.store.load(&id2).unwrap();
+        delivered.phase = Phase::Delivered;
+        env.store.save(&delivered).unwrap();
+
+        let pending = env.manager.recover();
+        assert_eq!(pending, vec![id2.clone()]);
+        child1.wait().unwrap();
+        assert!(!process_alive(child1.id()));
+        assert!(!proc1.exists());
+        assert_eq!(env.store.load(&id1).unwrap().phase, Phase::Preparing);
+        assert!(env.runner.requests().is_empty());
+        assert!(env.store.workspace_dir(&id2).unwrap().exists());
+        assert!(env.store.reviews_dir(&id2).unwrap().exists());
+
+        env.manager.clean_delivered(pending).await;
+        assert!(!env.store.workspace_dir(&id2).unwrap().exists());
+        assert!(!env.store.reviews_dir(&id2).unwrap().exists());
+        assert_eq!(env.store.load(&id2).unwrap().phase, Phase::Delivered);
+        assert_eq!(env.store.events(&id2).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn cierre_con_dos_proyectos_trabajando_cancela_y_rechaza_trabajo_nuevo() {
+        let env = TestEnv::new();
+        let repo2 = env.new_repo("otro");
+        let project1 = add_project(&env.manager, &env.repo).await;
+        let project2 = add_project(&env.manager, &repo2).await;
+        let started1 = Arc::new(Notify::new());
+        let started2 = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started1.clone(),
+            },
+        );
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started2.clone(),
+            },
+        );
+        let id1 = commands::start_run(&env.manager, &project1.id, "Uno")
+            .await
+            .unwrap();
+        let id2 = commands::start_run(&env.manager, &project2.id, "Dos")
+            .await
+            .unwrap();
+        started1.notified().await;
+        started2.notified().await;
+        assert!(commands::get_run(&env.manager, &id1).await.unwrap().working);
+        assert!(commands::get_run(&env.manager, &id2).await.unwrap().working);
+
+        let manager = env.manager.clone();
+        let shutdown = tokio::task::spawn_blocking(move || {
+            manager.shutdown(Duration::from_secs(5));
+        });
+        tokio::time::timeout(Duration::from_secs(5), shutdown)
+            .await
+            .expect("el cierre no debe bloquearse")
+            .unwrap();
+
+        for id in [&id1, &id2] {
+            let details = commands::get_run(&env.manager, id).await.unwrap();
+            assert!(!details.working);
+            assert_eq!(details.working_since, None);
+            assert_eq!(details.last_error, None);
+            assert_eq!(details.run.phase, Phase::Drafting);
+        }
+        assert!(lock_state(&env.manager.inner).reservations.is_empty());
+
+        let before = env.store.list().unwrap().0.len();
+        let err = commands::start_run(&env.manager, &project1.id, "Tarde")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert_eq!(env.store.list().unwrap().0.len(), before);
+        let err = commands::resume_run(&env.manager, &id1).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        let err = commands::remove_project(&env.manager, &project1.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        let err = commands::retry_run(&env.manager, &id1, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err.code, ErrorCode::Busy | ErrorCode::WrongPhase));
+        assert_reservation_free(&env.manager, &project1.config.repo);
+        assert_reservation_free(&env.manager, &project2.config.repo);
+    }
+
+    #[tokio::test]
+    async fn list_runs_filtra_por_repositorio_y_avisa_de_danadas() {
+        let env = TestEnv::new();
+        let project1 = add_project(&env.manager, &env.repo).await;
+        let repo2 = env.new_repo("otro");
+        let project2 = add_project(&env.manager, &repo2).await;
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let other_id = commands::start_run(&env.manager, &project2.id, "Otra")
+            .await
+            .unwrap();
+        started.notified().await;
+        commands::pause_run(&env.manager, &other_id).await.unwrap();
+
+        let broken_id = "20261224-101112-ffff";
+        let broken_dir = env.store.run_dir(broken_id).unwrap();
+        fs::create_dir_all(&broken_dir).unwrap();
+        fs::write(broken_dir.join("run.json"), b"{roto").unwrap();
+
+        let list1 = commands::list_runs(&env.manager, &project1.id)
+            .await
+            .unwrap();
+        assert!(list1.items.is_empty());
+        assert_eq!(list1.warnings.len(), 1);
+        assert!(list1.warnings[0].contains(broken_id));
+
+        let list2 = commands::list_runs(&env.manager, &project2.id)
+            .await
+            .unwrap();
+        assert_eq!(list2.items.len(), 1);
+        assert_eq!(list2.items[0].id, other_id);
+        assert_eq!(list2.warnings.len(), 1);
+
+        assert_eq!(
+            commands::list_runs(&env.manager, "20261224-101112-eeee")
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn aprobaciones_aceptan_los_dos_alcances_de_cambios() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        env.runner.reply_json(
+            "drafter",
+            draft_json(
+                "mejora",
+                "Mejora",
+                vec![task_json("Aplicar", "Hazla.", &["src/app.js"])],
+            ),
+        );
+        env.push_happy_reviews();
+        let id = commands::start_run(&env.manager, &project.id, "Petición")
+            .await
+            .unwrap();
+        wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+
+        env.runner.reply_json(
+            "drafter",
+            draft_json(
+                "mejora-dos",
+                "Mejora dos",
+                vec![task_json("Aplicar dos", "Hazla.", &["src/app.js"])],
+            ),
+        );
+        env.push_happy_reviews();
+        commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::RequestChanges {
+                tree: view.tree,
+                comment: "Cambia el alcance".to_owned(),
+                scope: ScopeInput::Spec,
+            },
+        )
+        .await
+        .unwrap();
+        let run = wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        assert_eq!(
+            run.change.as_ref().map(|change| change.title.as_str()),
+            Some("Mejora dos")
+        );
+        assert!(
+            env.runner
+                .requests()
+                .iter()
+                .any(|request| request.prompt.contains("Cambia el alcance")),
+            "el borrador reintentado debe recibir el comentario"
+        );
+
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+        commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::Approve { tree: view.tree },
+        )
+        .await
+        .unwrap();
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "implementer",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        started.notified().await;
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        commands::discard_run(&env.manager, &id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pausar_no_duplica_trabajo_ni_deja_reserva() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let id = commands::start_run(&env.manager, &project.id, "Petición")
+            .await
+            .unwrap();
+        started.notified().await;
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        assert_reservation_free(&env.manager, &env.repo);
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(!details.working);
+        assert_eq!(details.last_error, None);
+        commands::discard_run(&env.manager, &id).await.unwrap();
+    }
+}

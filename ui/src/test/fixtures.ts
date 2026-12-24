@@ -1,0 +1,88 @@
+import type {
+  Models,
+  Project,
+  ProjectConfig,
+  Run,
+  RunDetails,
+  RunSummary,
+} from '../lib/api';
+
+export function defaultModels(): Models {
+  return {
+    drafter: { cli: 'claude', model: 'claude-opus-5-6' },
+    reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
+    implementer: { cli: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' },
+  };
+}
+
+export function makeConfig(overrides: Partial<ProjectConfig> = {}): ProjectConfig {
+  return {
+    repo: '/tmp/proyecto',
+    baseBranch: 'main',
+    setup: [],
+    checks: [],
+    checkTimeoutSecs: 1800,
+    ...overrides,
+  };
+}
+
+export function makeProject(overrides: Partial<Project> = {}): Project {
+  return {
+    id: '20261224-101112-a1b2',
+    name: 'proyecto',
+    config: makeConfig(),
+    models: defaultModels(),
+    ...overrides,
+  };
+}
+
+export function makeRunSummary(
+  overrides: Partial<RunSummary> = {},
+): RunSummary {
+  return {
+    id: '20261224-101112-a1b2',
+    createdAt: '2026-12-24T10:11:12Z',
+    request: 'Añade envío gratis',
+    title: null,
+    phase: { name: 'awaitingSpec' },
+    working: false,
+    ...overrides,
+  };
+}
+
+export function makeRun(overrides: Partial<Run> = {}): Run {
+  return {
+    id: '20261224-101112-a1b2',
+    createdAt: '2026-12-24T10:11:12Z',
+    request: 'Añade envío gratis',
+    project: makeConfig(),
+    models: defaultModels(),
+    phase: { name: 'preparing' },
+    baseCommit: null,
+    head: null,
+    archived: false,
+    baseline: [],
+    change: null,
+    specReviews: [],
+    diffReviews: [],
+    specFeedback: null,
+    redrafted: false,
+    diffFixed: false,
+    result: null,
+    calls: [],
+    help: null,
+    ...overrides,
+  };
+}
+
+export function makeRunDetails(
+  overrides: Partial<RunDetails> = {},
+): RunDetails {
+  return {
+    run: makeRun(),
+    working: false,
+    workingSince: null,
+    lastError: null,
+    ...overrides,
+  };
+}

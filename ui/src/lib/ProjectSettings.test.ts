@@ -1,0 +1,453 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { getProjectDraft, setProjectDraft } from './drafts';
+import { makeConfig, makeProject } from '../test/fixtures';
+import type { Project } from './api';
+
+const {
+  projectBranchesMock,
+  updateProjectMock,
+  removeProjectMock,
+} = vi.hoisted(() => ({
+  projectBranchesMock: vi.fn(),
+  updateProjectMock: vi.fn(),
+  removeProjectMock: vi.fn(),
+}));
+
+vi.mock('./api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./api')>();
+  return {
+    ...actual,
+    projectBranches: projectBranchesMock,
+    updateProject: updateProjectMock,
+    removeProject: removeProjectMock,
+  };
+});
+
+import ProjectSettings from './ProjectSettings.svelte';
+
+beforeEach(() => {
+  localStorage.clear();
+  projectBranchesMock.mockReset();
+  updateProjectMock.mockReset();
+  removeProjectMock.mockReset();
+  projectBranchesMock.mockResolvedValue({
+    branches: ['main', 'dev'],
+    current: 'main',
+  });
+});
+
+async function renderSettings(
+  project: Project = makeProject(),
+  extra: { onSaved?: (p: Project) => void; onRemoved?: (id: string) => void } = {},
+) {
+  const result = render(ProjectSettings, { project, ...extra });
+  await waitFor(() =>
+    expect(screen.queryByText('Cargando ramas…')).not.toBeInTheDocument(),
+  );
+  return result;
+}
+
+describe('ProjectSettings', () => {
+  it('muestra los campos, el repositorio solo lectura, las ramas y los avisos de riesgo', async () => {
+    const project = makeProject({
+      name: 'Tienda',
+      config: makeConfig({
+        repo: '/tmp/tienda',
+        baseBranch: 'main',
+        checkTimeoutSecs: 900,
+      }),
+    });
+
+    await renderSettings(project);
+
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Tienda');
+    const repo = screen.getByLabelText('Repositorio');
+    expect(repo).toHaveValue('/tmp/tienda');
+    expect(repo).toHaveAttribute('readonly');
+
+    const branch = screen.getByLabelText('Rama de partida');
+    expect(branch).toHaveValue('main');
+    expect(
+      within(branch).getByRole('option', { name: 'dev' }),
+    ).toBeInTheDocument();
+    expect(
+      within(branch).getByRole('option', { name: 'main' }),
+    ).toBeInTheDocument();
+
+    expect(screen.getByLabelText('Límite de cada comprobación (minutos)')).toHaveValue(
+      15,
+    );
+    expect(
+      screen.getByText(/Las comprobaciones ejecutan código escrito por agentes/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /El código del proyecto se envía a los proveedores de los modelos elegidos/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Este proyecto no tiene comprobaciones: los cambios no se verificarán/),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('CLI para redactar')).toHaveValue('claude');
+    expect(screen.getByLabelText('Modelo para redactar')).toHaveValue(
+      'claude-opus-5-6',
+    );
+    expect(screen.getByLabelText('Modelo para implementar')).toHaveValue(
+      'opencode-go/deepseek-v4.1-flash',
+    );
+  });
+
+  it('mantiene visible la rama guardada aunque ya no exista y avisa', async () => {
+    const project = makeProject({
+      config: makeConfig({ baseBranch: 'antigua' }),
+    });
+
+    await renderSettings(project);
+
+    const branch = screen.getByLabelText('Rama de partida');
+    expect(branch).toHaveValue('antigua');
+    expect(
+      within(branch).getByRole('option', { name: 'antigua' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('La rama guardada ya no está en el repositorio.'),
+    ).toBeInTheDocument();
+  });
+
+  it('muestra el error al leer las ramas y conserva la guardada', async () => {
+    projectBranchesMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudieron leer las ramas.',
+    });
+    const project = makeProject({
+      config: makeConfig({ baseBranch: 'main' }),
+    });
+
+    render(ProjectSettings, { project });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudieron leer las ramas.',
+    );
+    const branch = screen.getByLabelText('Rama de partida');
+    expect(branch).toHaveValue('main');
+    expect(
+      within(branch).getByRole('option', { name: 'main' }),
+    ).toBeInTheDocument();
+  });
+
+  it('añade y quita comandos de preparación y comprobaciones', async () => {
+    const user = userEvent.setup();
+    await renderSettings();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Añadir comando de preparación' }),
+    );
+    const setup = screen.getByLabelText('Comando de preparación 1');
+    await user.type(setup, 'npm ci');
+    expect(setup).toHaveValue('npm ci');
+
+    await user.click(screen.getByRole('button', { name: 'Añadir comprobación' }));
+    const checkName = screen.getByLabelText('Nombre de la comprobación 1');
+    const checkCommand = screen.getByLabelText(
+      'Comando de la comprobación 1',
+    );
+    await user.type(checkName, 'tests');
+    await user.type(checkCommand, 'npm test');
+
+    await user.click(screen.getByRole('button', { name: 'Añadir comprobación' }));
+    await user.type(
+      screen.getByLabelText('Nombre de la comprobación 2'),
+      'lint',
+    );
+    await user.click(
+      screen.getByRole('button', { name: 'Quitar comprobación 1' }),
+    );
+
+    expect(
+      screen.queryByLabelText('Nombre de la comprobación 2'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Nombre de la comprobación 1')).toHaveValue(
+      'lint',
+    );
+    expect(
+      screen.queryByText(/los cambios no se verificarán/),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Quitar comando de preparación 1' }),
+    );
+    expect(
+      screen.queryByLabelText('Comando de preparación 1'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('guarda todos los campos, convierte minutos a segundos y avisa de cambios sin guardar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        repo: '/tmp/tienda',
+        baseBranch: 'main',
+        checkTimeoutSecs: 1800,
+      }),
+    });
+    const onSaved = vi.fn();
+    updateProjectMock.mockImplementation(async (value: Project) => value);
+
+    await renderSettings(project, { onSaved });
+
+    expect(
+      screen.queryByText('Tienes cambios sin guardar.'),
+    ).not.toBeInTheDocument();
+
+    const name = screen.getByLabelText('Nombre');
+    await user.clear(name);
+    await user.type(name, 'Tienda nueva');
+    await user.selectOptions(
+      screen.getByLabelText('Rama de partida'),
+      'dev',
+    );
+    await user.click(
+      screen.getByRole('button', { name: 'Añadir comando de preparación' }),
+    );
+    await user.type(screen.getByLabelText('Comando de preparación 1'), 'npm ci');
+    await user.click(screen.getByRole('button', { name: 'Añadir comprobación' }));
+    await user.type(
+      screen.getByLabelText('Nombre de la comprobación 1'),
+      'tests',
+    );
+    await user.type(
+      screen.getByLabelText('Comando de la comprobación 1'),
+      'npm test',
+    );
+    const timeout = screen.getByLabelText(
+      'Límite de cada comprobación (minutos)',
+    );
+    await user.clear(timeout);
+    await user.type(timeout, '15');
+    await user.selectOptions(screen.getByLabelText('CLI para redactar'), 'opencode');
+    const drafterModel = screen.getByLabelText('Modelo para redactar');
+    await user.clear(drafterModel);
+    await user.type(drafterModel, 'nuevo-modelo');
+
+    expect(
+      screen.getByText('Tienes cambios sin guardar.'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+
+    await waitFor(() => expect(updateProjectMock).toHaveBeenCalledTimes(1));
+    expect(updateProjectMock).toHaveBeenCalledWith({
+      id: project.id,
+      name: 'Tienda nueva',
+      config: {
+        repo: '/tmp/tienda',
+        baseBranch: 'dev',
+        setup: ['npm ci'],
+        checks: [{ name: 'tests', command: 'npm test' }],
+        checkTimeoutSecs: 900,
+      },
+      models: {
+        drafter: { cli: 'opencode', model: 'nuevo-modelo' },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
+        implementer: {
+          cli: 'opencode',
+          model: 'opencode-go/deepseek-v4.1-flash',
+        },
+      },
+    });
+    expect(onSaved).toHaveBeenCalledWith(updateProjectMock.mock.calls[0][0]);
+    expect(await screen.findByText('Cambios guardados.')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Tienes cambios sin guardar.'),
+    ).not.toBeInTheDocument();
+    expect(getProjectDraft(project.id, 'config')).toBe('');
+  });
+
+  it('conserva lo editado al recargar los datos en segundo plano y tras remontar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ name: 'Original' });
+    const view = await renderSettings(project);
+
+    const name = screen.getByLabelText('Nombre');
+    await user.clear(name);
+    await user.type(name, 'Borrador local');
+
+    expect(
+      screen.getByText('Tienes cambios sin guardar.'),
+    ).toBeInTheDocument();
+
+    const remote = makeProject({ name: 'Actualizado en segundo plano' });
+    await view.rerender({ project: remote });
+
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Borrador local');
+    expect(
+      screen.getByText('Tienes cambios sin guardar.'),
+    ).toBeInTheDocument();
+    expect(getProjectDraft(project.id, 'config')).toContain('Borrador local');
+
+    view.unmount();
+    render(ProjectSettings, { project: remote });
+    await waitFor(() =>
+      expect(screen.queryByText('Cargando ramas…')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Borrador local');
+    expect(
+      screen.getByText('Tienes cambios sin guardar.'),
+    ).toBeInTheDocument();
+  });
+
+  it('actualiza el formulario ajeno cuando no hay cambios locales', async () => {
+    const project = makeProject({ name: 'Original' });
+    const view = await renderSettings(project);
+
+    await view.rerender({ project: makeProject({ name: 'Remoto' }) });
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Remoto');
+  });
+
+  it('ignora un borrador de configuración dañado', async () => {
+    const project = makeProject({ name: 'Proyecto' });
+    setProjectDraft(project.id, 'config', '{roto');
+
+    await renderSettings(project);
+
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Proyecto');
+    expect(getProjectDraft(project.id, 'config')).toBe('');
+  });
+
+  it('muestra los errores de campos junto a su campo, asociados y con foco en el primero', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        setup: ['npm ci'],
+        checks: [{ name: 'tests', command: 'npm test' }],
+      }),
+      models: {
+        drafter: { cli: 'claude', model: '' },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
+        implementer: { cli: 'opencode', model: '' },
+      },
+    });
+    updateProjectMock.mockRejectedValueOnce({
+      code: 'invalid',
+      message: 'Revisa los campos marcados.',
+      fields: {
+        name: 'Escribe un nombre.',
+        'setup.0': 'El comando de preparación no puede estar vacío.',
+        'checks.0.command': 'Escribe el comando de la comprobación.',
+        'models.drafter': 'Escribe un modelo.',
+        checkTimeoutSecs: 'El límite debe estar entre 10 segundos y 4 horas.',
+      },
+    });
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+
+    expect(await screen.findByText('Revisa los campos marcados.')).toBeInTheDocument();
+
+    const name = screen.getByLabelText('Nombre');
+    const nameError = screen.getByText('Escribe un nombre.');
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(name).toHaveAttribute('aria-describedby', nameError.id);
+    expect(nameError.id).not.toBe('');
+
+    const setup = screen.getByLabelText('Comando de preparación 1');
+    const setupError = screen.getByText(
+      'El comando de preparación no puede estar vacío.',
+    );
+    expect(setup).toHaveAttribute('aria-describedby', setupError.id);
+
+    const command = screen.getByLabelText('Comando de la comprobación 1');
+    const commandError = screen.getByText(
+      'Escribe el comando de la comprobación.',
+    );
+    expect(command).toHaveAttribute('aria-describedby', commandError.id);
+
+    const model = screen.getByLabelText('Modelo para redactar');
+    const modelError = screen.getByText('Escribe un modelo.');
+    expect(model).toHaveAttribute('aria-describedby', modelError.id);
+
+    const timeout = screen.getByLabelText(
+      'Límite de cada comprobación (minutos)',
+    );
+    const timeoutError = screen.getByText(
+      'El límite debe estar entre 10 segundos y 4 horas.',
+    );
+    expect(timeout).toHaveAttribute('aria-describedby', timeoutError.id);
+
+    await waitFor(() => expect(name).toHaveFocus());
+  });
+
+  it('enfoca el primer error aunque no sea el nombre', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        checks: [{ name: '', command: '' }],
+      }),
+    });
+    updateProjectMock.mockRejectedValueOnce({
+      code: 'invalid',
+      message: 'Revisa los campos marcados.',
+      fields: {
+        'checks.0.command': 'Falta el comando.',
+        'models.implementer': 'Falta el modelo.',
+      },
+    });
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+
+    const command = screen.getByLabelText('Comando de la comprobación 1');
+    await waitFor(() => expect(command).toHaveFocus());
+  });
+
+  it('pide confirmación en un diálogo para quitar el proyecto sin borrar repositorio ni ejecuciones', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    const onRemoved = vi.fn();
+    removeProjectMock.mockResolvedValueOnce(undefined);
+
+    await renderSettings(project, { onRemoved });
+
+    await user.click(screen.getByRole('button', { name: 'Quitar proyecto' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(
+      'No se borra tu repositorio ni las ejecuciones guardadas.',
+    );
+    expect(dialog).toHaveAttribute('open');
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(removeProjectMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Quitar proyecto' }));
+    const secondDialog = await screen.findByRole('dialog');
+    await user.click(within(secondDialog).getByRole('button', { name: 'Quitar' }));
+
+    await waitFor(() => expect(removeProjectMock).toHaveBeenCalledWith(project.id));
+    expect(onRemoved).toHaveBeenCalledWith(project.id);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('explica el rechazo al quitar un proyecto con una ejecución en marcha', async () => {
+    const user = userEvent.setup();
+    const project = makeProject();
+    const onRemoved = vi.fn();
+    removeProjectMock.mockRejectedValueOnce({
+      code: 'busy',
+      message: 'Pausa la ejecución en marcha antes de quitar el proyecto.',
+    });
+
+    await renderSettings(project, { onRemoved });
+    await user.click(screen.getByRole('button', { name: 'Quitar proyecto' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Quitar' }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Pausa la ejecución en marcha antes de quitar el proyecto.',
+    );
+    expect(onRemoved).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+});

@@ -6,13 +6,21 @@ Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el
 
 ## Qué hace hoy
 
-Muestra un diagnóstico de los agentes instalados: **Claude**, **Codex**, **GitHub Copilot** y **OpenCode**, siempre en ese orden. Para cada CLI indica si se ha encontrado, la ruta, la versión y el estado de la sesión. Un botón permite repetir la comprobación.
+1. Añades una carpeta con un repositorio git y configuras su rama de partida, los comandos de preparación, las comprobaciones (por ejemplo, `npm test`) y el modelo de cada función.
+2. Escribes un cambio con tus palabras. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación.
+3. Apruebas la propuesta o pides cambios.
+4. Otro agente la implementa en una copia aparte, la app ejecuta tus comprobaciones y un revisor lee el diff.
+5. Ves el diff completo y decides. Al aprobar se crea la rama `harness/<id>` en tu repositorio, sin push ni merge y sin tocar la rama activa ni tus archivos.
 
-La ventana no ejecuta trabajos con los agentes, no inicia sesión, no elige modelos ni guarda datos.
+Puedes pausar o cerrar la app a mitad: al volver, «Continuar» repite solo el paso interrumpido. Los datos se guardan en `~/Library/Application Support/es.javiermartinez.harness-openspec`.
+
+Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con la sesión iniciada; hoy se pueden usar **Claude** y **OpenCode**. La pantalla «Agentes» muestra además el estado de **Codex** y **GitHub Copilot**. Cada cambio gasta cuota de tus cuentas.
+
+**Riesgo:** las comprobaciones ejecutan código escrito por agentes con tus permisos, sin sandbox, y el código del proyecto se envía a los proveedores de los modelos elegidos.
 
 ## Qué está planificado
 
-Con la misma base de Tauri 2, Rust y Svelte 5, la app añadirá proyectos y carpetas de documentos, ejecutará cambios completos con OpenSpec y EGM, verificará los cambios y pedirá aprobación en los puntos clave. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
+Un flujo específico para bugs, la detección de los comandos de cada proyecto, carpetas de documentos y lectura de Jira y Azure DevOps. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
 
 ## Limitaciones actuales
 
@@ -96,7 +104,7 @@ Los tests de Rust usan CLI falsas en una carpeta temporal y los de la interfaz s
 
 ## Probar el motor desde la terminal
 
-El ejemplo `crates/core/examples/run.rs` ejecuta el motor completo sin interfaz. La ventana de la app sigue sin ejecutar trabajos; esto es solo un programa de terminal para probar el motor y gasta cuota real de tus cuentas de Claude y OpenCode.
+El ejemplo `crates/core/examples/run.rs` ejecuta el motor completo sin interfaz. Es un programa de terminal para probar el motor y gasta cuota real de tus cuentas de Claude y OpenCode.
 
 Necesita `git`, `openspec` 2.4.x y las CLI de los agentes instaladas y con sesión iniciada. Para probar la mejora de la demo desde la raíz del repositorio:
 
@@ -143,7 +151,7 @@ crates/agents/     detección de agentes y adaptadores de ejecución
 crates/runner/     ejecución de procesos con límite, cancelación y limpieza
 crates/workspace/  copia privada, protección, commits, diff y entrega
 crates/core/       estado, almacén, OpenSpec, comprobaciones, motor y ejemplo run
-src-tauri/         ventana de la app y comando detect_agents
+src-tauri/         ventana de la app, proyectos y ejecuciones en marcha
 ui/                Svelte 5, TypeScript y Vite
 fixtures/demo/     proyecto de demostración sin .git
 fixtures/README.md tareas conocidas de la demo

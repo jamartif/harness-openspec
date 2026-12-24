@@ -842,7 +842,7 @@ async fn modelo_no_disponible_pide_ayuda_y_retry_usa_el_nuevo() {
     let before_retry_requests = fixture.runner.requests().len();
     let retried = fixture
         .engine
-        .retry(&id, Some(new_models.clone()))
+        .retry(&id, Some(new_models.clone()), None)
         .await
         .unwrap();
     assert_eq!(retried.phase, Phase::Drafting);
@@ -874,7 +874,7 @@ async fn retry_solo_desde_needs_help_y_respeta_modelos_si_no_se_dan() {
     let run = fixture.start("Petición", fixture.project());
     let id = run.id.clone();
     assert!(matches!(
-        fixture.engine.retry(&id, None).await,
+        fixture.engine.retry(&id, None, None).await,
         Err(CoreError::WrongPhase)
     ));
     fixture
@@ -883,7 +883,7 @@ async fn retry_solo_desde_needs_help_y_respeta_modelos_si_no_se_dan() {
     let failed = advance_ok(&fixture.engine, &id).await;
     assert_eq!(failed.phase, Phase::NeedsHelp);
     let models = failed.models.clone();
-    let retried = fixture.engine.retry(&id, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
     assert_eq!(retried.phase, Phase::Drafting);
     assert!(retried.help.is_none());
     assert_eq!(retried.models, models);
@@ -1096,7 +1096,7 @@ async fn revisores_que_fallan_esperan_al_otro_y_conservan_registros() {
     fixture
         .runner
         .reply_json("design", review_json("Se puede implementar.", vec![]));
-    let retried = fixture.engine.retry(&id, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
     assert_eq!(retried.phase, Phase::ReviewingSpec);
     let done = advance_ok(&fixture.engine, &id).await;
     assert_eq!(done.phase, Phase::AwaitingSpec);
@@ -1261,7 +1261,7 @@ async fn revision_lee_de_git_y_no_del_disco() {
     fixture
         .runner
         .reply_json("design", review_json("Se puede implementar.", vec![]));
-    let retried = fixture.engine.retry(&id, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
     assert_eq!(retried.phase, Phase::ReviewingSpec);
     let done = advance_ok(&fixture.engine, &id).await;
     assert_eq!(done.phase, Phase::AwaitingSpec);
@@ -1482,7 +1482,7 @@ async fn bloqueo_ocupado_para_advance_decide_retry_y_discard() {
         Err(CoreError::Busy)
     ));
     assert!(matches!(
-        fixture.engine.retry(&id, None).await,
+        fixture.engine.retry(&id, None, None).await,
         Err(CoreError::Busy)
     ));
     assert!(matches!(
@@ -2043,4 +2043,104 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
         .lines()
         .any(|line| line.starts_with("openspec/changes/limitar-descuento/")));
     assert!(git_ok(&repo, &["show", &format!("{branch}:src/app.js")]).contains("Math.max"));
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[tokio::test]
+async fn cancelar_durante_el_clon_mantiene_preparando_y_no_pide_ayuda() {
+    let tmp = tempdir().unwrap();
+    let real_git = git_bin();
+    let wrapper_dir = tmp.path().join("bin");
+    fs::create_dir_all(&wrapper_dir).unwrap();
+    let wrapper = wrapper_dir.join("git");
+    let marker = tmp.path().join("clone-started");
+    let script = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"clone\" ]; then\n    printf '%s\\n' \"$$\" > \"$HARNESS_CLONE_MARKER\"\n    exec sleep 60\n  fi\ndone\nexec {} \"$@\"\n",
+        shell_quote(&real_git.to_string_lossy())
+    );
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path_dirs = vec![wrapper_dir];
+    if let Some(existing) = std::env::var_os("PATH") {
+        path_dirs.extend(std::env::split_paths(&existing));
+    }
+    let path = std::env::join_paths(path_dirs).unwrap();
+
+    let exe = std::env::current_exe().unwrap();
+    let output = Command::new(exe)
+        .arg("cancelar_clon_child")
+        .arg("--exact")
+        .arg("--nocapture")
+        .env("HARNESS_CORE_CHILD", "clone-cancel")
+        .env("HARNESS_CLONE_MARKER", &marker)
+        .env("HOME", tmp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "el hijo falló:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn cancelar_clon_child() {
+    if std::env::var("HARNESS_CORE_CHILD").ok().as_deref() != Some("clone-cancel") {
+        return;
+    }
+    let marker =
+        PathBuf::from(std::env::var_os("HARNESS_CLONE_MARKER").expect("HARNESS_CLONE_MARKER"));
+    let fixture = Fixture::with_config();
+    let before = snapshot_repo(&fixture.repo);
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    let procs = fixture.store.procs_dir(&id).unwrap();
+    let cancel = CancellationToken::new();
+    let engine = fixture.engine.clone();
+    let handle = tokio::spawn({
+        let id = id.clone();
+        let cancel = cancel.clone();
+        async move { engine.advance(&id, &cancel, &|_| {}).await }
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "el clon no arrancó");
+        tokio::task::yield_now().await;
+    }
+    while fs::read_dir(&procs)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(true)
+    {
+        assert!(Instant::now() < deadline, "el clon no quedó registrado");
+        tokio::task::yield_now().await;
+    }
+
+    cancel.cancel();
+    let result = handle.await.unwrap();
+    assert!(matches!(result, Err(CoreError::Cancelled)), "{result:?}");
+    let saved = fixture.store.load(&id).unwrap();
+    assert_eq!(saved.phase, Phase::Preparing);
+    assert!(saved.help.is_none());
+    assert_eq!(snapshot_repo(&fixture.repo), before);
+    let remaining: Vec<_> = fs::read_dir(&procs)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(remaining.is_empty(), "proc_dir quedó con {remaining:?}");
+    let pid = fs::read_to_string(&marker).unwrap().trim().to_string();
+    let alive = Command::new("/bin/kill")
+        .arg("-0")
+        .arg(&pid)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "el proceso del clon {pid} sigue vivo");
 }

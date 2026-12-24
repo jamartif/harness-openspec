@@ -1,6 +1,6 @@
 # Plan: harness OpenSpec + EGM para macOS
 
-Estado: aprobado; fase 0 terminada, fase 1 en curso · 24-12-2026
+Estado: aprobado; fases 0 y 1 terminadas · 24-12-2026
 
 ## 1. Qué construimos
 
@@ -198,7 +198,15 @@ Cambios: `add-lite-change-run` (motor, sin interfaz) y `add-change-run-ui` (vent
 - Con cada agente trabajando, la copia no contenía el `.env`, un enlace hacia fuera, `.git` ni un `opencode.json` que abría permisos.
 - Interrumpido con Ctrl-C durante la redacción y con `kill -9` durante la implementación: al reanudar no quedó ningún agente vivo y solo se repitió la fase cortada.
 - Fallos que solo aparecieron aquí, ya corregidos: Claude rechaza un esquema JSON con `$schema`; el programa no salía con Ctrl-C mientras esperaba una orden; un archivo seguido por git e ignorado parecía borrado; la especificación archivada quedaba con el propósito de relleno de OpenSpec.
-- Pendiente para la ventana: añadir tests a un archivo existente se avisa igual que modificar los que ya había; conviene distinguirlo.
+
+**Recorrido en la ventana con agentes reales** (24-12-2026, demo, copia de prueba de la app con datos aparte):
+
+- Misma mejora de principio a fin: configurar la comprobación, pedir el cambio, responder a la duda de la propuesta pidiendo cambios, aprobar y entregar. La rama tiene 20 tests en verde. Claude informó de 0,91 USD.
+- El repositorio de origen quedó igual: rama activa, archivos con cambios sin guardar, índice y configuración.
+- Pausar y cerrar la ventana a mitad de la redacción no dejó agentes vivos. Tras `kill -9`, el agente huérfano terminó al reabrir la app y la ejecución apareció en pausa.
+- Un modelo inexistente llevó a «Necesita ayuda»; cambiarlo allí y reintentar funcionó.
+- Corregido al verlo: la barra lateral desaparecía al bajar por la página, los desplegables quedaban más bajos que los campos y los pasos pausados se mostraban como «Fallida».
+- Sin comprobar: elegir una carpeta en el selector de macOS. Se comprobó que se abre; el proyecto de la prueba se añadió llamando al mismo comando que usa la ventana.
 
 ### Fase 2 — Proyectos reales y bugs
 

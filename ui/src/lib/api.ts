@@ -16,6 +16,363 @@ export type AgentReport = {
   problem: AgentProblem | null;
 };
 
+export type ExecCli = 'claude' | 'opencode';
+
+export type Role = 'drafter' | 'reviewer' | 'implementer';
+
+export type ModelChoice = {
+  cli: ExecCli;
+  model: string;
+};
+
+export type Models = {
+  drafter: ModelChoice;
+  reviewer: ModelChoice;
+  implementer: ModelChoice;
+};
+
+export type Check = {
+  name: string;
+  command: string;
+};
+
+export type ProjectConfig = {
+  repo: string;
+  baseBranch: string;
+  setup: string[];
+  checks: Check[];
+  checkTimeoutSecs: number;
+};
+
+export type Project = {
+  id: string;
+  name: string;
+  config: ProjectConfig;
+  models: Models;
+};
+
+export type Phase =
+  | { name: 'preparing' }
+  | { name: 'drafting' }
+  | { name: 'reviewingSpec' }
+  | { name: 'awaitingSpec' }
+  | { name: 'implementing'; task: number; attempt: number }
+  | { name: 'reviewingDiff' }
+  | { name: 'awaitingResult' }
+  | { name: 'delivering' }
+  | { name: 'delivered' }
+  | { name: 'discarded' }
+  | { name: 'needsHelp' };
+
+export type ChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed';
+
+export type ChangedFile = {
+  path: string;
+  status: ChangeStatus;
+  oldPath: string | null;
+  onlyAdditions: boolean;
+  binary: boolean;
+};
+
+export type CheckResult = {
+  name: string;
+  passed: boolean;
+  failedBefore: boolean;
+  outputTail: string;
+  durationMs: number;
+};
+
+export type Finding = {
+  blocking: boolean;
+  quote: string;
+  problem: string;
+  suggestion: string;
+};
+
+export type ReviewKind = 'comprehension' | 'design' | 'diff';
+
+export type Review = {
+  kind: ReviewKind;
+  round: number;
+  summary: string;
+  findings: Finding[];
+};
+
+export type Task = {
+  title: string;
+  instructions: string;
+  files: string[];
+  commit: string | null;
+  lastFailure: string | null;
+};
+
+export type Change = {
+  id: string;
+  title: string;
+  skipSpecs: boolean;
+  openQuestions: string[];
+  tasks: Task[];
+};
+
+export type ResultSummary = {
+  files: ChangedFile[];
+  modifiedTests: string[];
+  extendedTests: string[];
+  checks: CheckResult[];
+};
+
+export type Usage = {
+  costUsd: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+};
+
+export type CallRecord = {
+  role: Role;
+  choice: ModelChoice;
+  usage: Usage;
+  durationMs: number;
+  ok: boolean;
+};
+
+export type Feedback = {
+  comment: string;
+  afterCode: boolean;
+};
+
+export type Help = {
+  reason: string;
+  detail: string;
+  resumePhase: Phase;
+};
+
+export type Run = {
+  id: string;
+  createdAt: string;
+  request: string;
+  project: ProjectConfig;
+  models: Models;
+  phase: Phase;
+  baseCommit: string | null;
+  head: string | null;
+  archived: boolean;
+  baseline: CheckResult[];
+  change: Change | null;
+  specReviews: Review[];
+  diffReviews: Review[];
+  specFeedback: Feedback | null;
+  redrafted: boolean;
+  diffFixed: boolean;
+  result: ResultSummary | null;
+  calls: CallRecord[];
+  help: Help | null;
+};
+
+export type EventKind = 'info' | 'warning' | 'error';
+
+export type RunEvent = {
+  at: string;
+  kind: EventKind;
+  message: string;
+};
+
+export type Document = {
+  path: string;
+  content: string;
+};
+
+export type ApprovalView = {
+  run: Run;
+  tree: string;
+  documents: Document[];
+  patch: string | null;
+};
+
+export type RunSummary = {
+  id: string;
+  createdAt: string;
+  request: string;
+  title: string | null;
+  phase: Phase;
+  working: boolean;
+};
+
+export type RunList = {
+  items: RunSummary[];
+  warnings: string[];
+};
+
+export type RunDetails = {
+  run: Run;
+  working: boolean;
+  workingSince: string | null;
+  lastError: string | null;
+};
+
+export type RunEvents = {
+  events: RunEvent[];
+  total: number;
+};
+
+export type AddProjectResult = {
+  project: Project;
+  existing: boolean;
+};
+
+export type ProjectBranches = {
+  branches: string[];
+  current: string | null;
+};
+
+export type Decision =
+  | { kind: 'approve'; tree: string }
+  | {
+      kind: 'requestChanges';
+      tree: string;
+      comment: string;
+      scope: 'code' | 'spec';
+    };
+
+export type ErrorCode =
+  | 'busy'
+  | 'stale'
+  | 'wrongPhase'
+  | 'notFound'
+  | 'invalid'
+  | 'other';
+
+export type AppError = {
+  code: ErrorCode;
+  message: string;
+  fields?: Record<string, string>;
+};
+
+const ERROR_CODES: readonly ErrorCode[] = [
+  'busy',
+  'stale',
+  'wrongPhase',
+  'notFound',
+  'invalid',
+  'other',
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+export function toAppError(error: unknown): AppError {
+  if (isRecord(error)) {
+    const code =
+      typeof error.code === 'string' &&
+      (ERROR_CODES as readonly string[]).includes(error.code)
+        ? (error.code as ErrorCode)
+        : 'other';
+    const message =
+      typeof error.message === 'string' && error.message.trim() !== ''
+        ? error.message
+        : 'Ha ocurrido un error inesperado.';
+    if (isRecord(error.fields)) {
+      const entries = Object.entries(error.fields).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string',
+      );
+      if (entries.length > 0) {
+        return { code, message, fields: Object.fromEntries(entries) };
+      }
+    }
+    return { code, message };
+  }
+  if (typeof error === 'string' && error.trim() !== '') {
+    return { code: 'other', message: error };
+  }
+  return { code: 'other', message: 'Ha ocurrido un error inesperado.' };
+}
+
+async function call<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  try {
+    return args === undefined
+      ? await invoke<T>(command)
+      : await invoke<T>(command, args);
+  } catch (error) {
+    throw toAppError(error);
+  }
+}
+
 export async function detectAgents(): Promise<AgentReport[]> {
   return invoke<AgentReport[]>('detect_agents');
+}
+
+export async function listProjects(): Promise<Project[]> {
+  return call<Project[]>('list_projects');
+}
+
+export async function pickFolder(): Promise<string | null> {
+  return call<string | null>('pick_folder');
+}
+
+export async function addProject(path: string): Promise<AddProjectResult> {
+  return call<AddProjectResult>('add_project', { path });
+}
+
+export async function projectBranches(id: string): Promise<ProjectBranches> {
+  return call<ProjectBranches>('project_branches', { id });
+}
+
+export async function updateProject(project: Project): Promise<Project> {
+  return call<Project>('update_project', { project });
+}
+
+export async function removeProject(id: string): Promise<void> {
+  return call<void>('remove_project', { id });
+}
+
+export async function listRuns(projectId: string): Promise<RunList> {
+  return call<RunList>('list_runs', { projectId });
+}
+
+export async function getRun(id: string): Promise<RunDetails> {
+  return call<RunDetails>('get_run', { id });
+}
+
+export async function runEvents(
+  id: string,
+  after: number,
+): Promise<RunEvents> {
+  return call<RunEvents>('run_events', { id, after });
+}
+
+export async function approvalView(id: string): Promise<ApprovalView> {
+  return call<ApprovalView>('approval_view', { id });
+}
+
+export async function startRun(
+  projectId: string,
+  request: string,
+): Promise<string> {
+  return call<string>('start_run', { projectId, request });
+}
+
+export async function resumeRun(id: string): Promise<void> {
+  return call<void>('resume_run', { id });
+}
+
+export async function pauseRun(id: string): Promise<void> {
+  return call<void>('pause_run', { id });
+}
+
+export async function decideRun(id: string, decision: Decision): Promise<void> {
+  return call<void>('decide_run', { id, decision });
+}
+
+export async function retryRun(
+  id: string,
+  models: Models | null,
+): Promise<void> {
+  return call<void>('retry_run', { id, models });
+}
+
+export async function discardRun(id: string): Promise<void> {
+  return call<void>('discard_run', { id });
 }
