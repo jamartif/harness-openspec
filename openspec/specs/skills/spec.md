@@ -26,7 +26,7 @@ The system SHALL mostrar en cada proyecto las skills instaladas para Claude, Cod
 - **THEN** sigue siendo la misma skill para el proyecto
 
 ### Requirement: Activar una skill
-The system SHALL activar una skill solo cuando el usuario lo pide, después de poder ver su contenido, su origen y lo que ocupa, y solo para las funciones que elija. SHALL NOT activar ninguna por su cuenta.
+The system SHALL activar una skill solo cuando el usuario lo pide, después de poder ver su contenido, su origen y lo que ocupa, y solo para las funciones que elija. SHALL NOT activar ninguna por su cuenta. Sin ninguna función, SHALL quedar disponible solo para los agentes propios que la elijan.
 
 #### Scenario: Skill del repositorio
 - **WHEN** el repositorio trae skills
@@ -43,6 +43,10 @@ The system SHALL activar una skill solo cuando el usuario lo pide, después de p
 #### Scenario: Demasiado grande
 - **WHEN** la skill supera el tamaño admitido
 - **THEN** se ve, con el motivo, pero no se puede activar
+
+#### Scenario: Sin función
+- **WHEN** el usuario desmarca todas las funciones de una skill activa
+- **THEN** sigue activa y se dice que solo la usan los agentes que la elijan
 
 ### Requirement: Versión fijada
 The system SHALL usar la copia de la skill que el usuario activó, y cada ejecución SHALL conservar la que usó.

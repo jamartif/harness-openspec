@@ -20,7 +20,9 @@ Si una tarea falla dos veces y has elegido un **modelo de refuerzo**, ese modelo
 
 El color rosa señala siempre lo que espera tu decisión, y el icono del Dock muestra cuántas ejecuciones te esperan.
 
-En la pantalla «Skills» de cada proyecto eliges qué **skills** acompañan a los agentes: las que ya tienes en Claude (también de sus plugins), Codex, Copilot u OpenCode, las del repositorio y las que crees o importes. Ninguna se activa sola: ves su contenido, su origen y lo que ocupa, y eliges si es para redactar, implementar o revisar. La app entrega el texto, así que la misma sirve con cualquier CLI y no da permisos nuevos; sus scripts no se ejecutan. Se usa la copia que activaste hasta que decidas actualizarla.
+En la pantalla «Skills» de cada proyecto eliges qué **skills** acompañan a los agentes: las que ya tienes en Claude (también de sus plugins), Codex, Copilot u OpenCode, las del repositorio y las que crees o importes. Ninguna se activa sola: ves su contenido, su origen y lo que ocupa, y eliges si es para redactar, implementar o revisar (o sin función, reservada para los agentes propios que la elijan). La app entrega el texto, así que la misma sirve con cualquier CLI y no da permisos nuevos; sus scripts no se ejecutan. Se usa la copia que activaste hasta que decidas actualizarla.
+
+En la pantalla «Agentes» de cada proyecto puedes definir **agentes propios** —o partir de uno instalado en tus CLI, del repositorio o de otro proyecto— con nombre, instrucciones, modelo y las skills que elijas. Pueden implementar las tareas que toquen ciertas rutas en lugar del implementador habitual, o sumar su revisión a la propuesta, al resultado o a ambos, sin sustituir a los revisores de serie ni recibir permisos adicionales. En cada petición puedes dejar fuera alguno y, si falla, cambiar su modelo o seguir sin él.
 
 Puedes poner un **límite de tokens** por ejecución: al alcanzarlo se detiene entre tareas y decides si sigue. La pantalla «Uso» de cada proyecto compara los modelos: tareas hechas, cuántas a la primera, tokens y coste.
 

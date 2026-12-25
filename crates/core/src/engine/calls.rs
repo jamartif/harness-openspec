@@ -132,6 +132,18 @@ impl Engine {
 
 /// Convierte un error de agente no cancelado en una pausa para pedir ayuda.
 pub(super) fn agent_help(label: &str, err: &AgentError) -> PhaseError {
+    match role_help(label, err) {
+        // Con agentes propios hay varios modelos en juego: el motivo dice cuál falló.
+        PhaseError::Help { reason, detail }
+            if label.starts_with("Agente «") && !reason.starts_with(label) =>
+        {
+            PhaseError::help(format!("{label}: {reason}"), detail)
+        }
+        other => other,
+    }
+}
+
+fn role_help(label: &str, err: &AgentError) -> PhaseError {
     match err {
         AgentError::NotInstalled => PhaseError::help(
             "La CLI del agente no está instalada",
@@ -150,5 +162,31 @@ pub(super) fn agent_help(label: &str, err: &AgentError) -> PhaseError {
             format!("{label} devolvió una respuesta no válida"),
             message.clone(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn el_motivo_nombra_al_agente_propio_y_no_cambia_para_los_de_serie() {
+        let reason = |label: &str, err: AgentError| match agent_help(label, &err) {
+            PhaseError::Help { reason, .. } => reason,
+            _ => String::new(),
+        };
+        let unavailable = || AgentError::ModelUnavailable("x".to_owned());
+        assert_eq!(
+            reason("Agente «Seguridad»", unavailable()),
+            "Agente «Seguridad»: El modelo no está disponible"
+        );
+        assert_eq!(
+            reason("Agente «Seguridad»", AgentError::Failed("x".to_owned())),
+            "Agente «Seguridad» falló"
+        );
+        assert_eq!(
+            reason("Revisor de diseño", unavailable()),
+            "El modelo no está disponible"
+        );
     }
 }

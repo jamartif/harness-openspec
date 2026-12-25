@@ -754,7 +754,7 @@ async fn fallo_de_un_revisor_propio_conserva_las_llamadas_de_los_demas() {
     assert_eq!(done.phase, Phase::NeedsHelp);
     assert_eq!(
         done.help.as_ref().unwrap().reason,
-        "El modelo no está disponible"
+        "Agente «Seguro»: El modelo no está disponible"
     );
 
     let reviewer_calls: Vec<_> = done
