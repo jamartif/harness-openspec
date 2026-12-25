@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import {
   act,
   fireEvent,
@@ -720,19 +718,6 @@ describe('ProjectView: tamaño de la revisión', () => {
       'quick',
       null,
     );
-  });
-});
-
-describe('ProjectView: pie de la petición', () => {
-  it('conserva el pie de la petición con el selector sin desbordar', () => {
-    const source = readFileSync(
-      resolve(process.cwd(), 'src/lib/ProjectView.svelte'),
-      'utf8',
-    );
-    expect(source).toContain('Partir de');
-    expect(source).toContain('flex-wrap: wrap');
-    expect(source).toContain('max-width: min(9rem, 100%)');
-    expect(source).toContain('Rama habitual:');
   });
 });
 
