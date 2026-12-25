@@ -43,7 +43,7 @@ La interfaz se construye antes de compilar Rust porque Tauri lee `ui/dist` al co
 Estas reglas describen lo que el harness debe cumplir al trabajar sobre proyectos de usuarios; no son funciones ya implementadas en la app.
 
 - Nunca se trabaja sobre la copia del usuario ni sobre la rama principal, siempre en un clon privado con una rama propia.
-- Los commits los hace el harness. No hay push, merge ni despliegue.
+- Los commits los hace el harness. Ningún push sin que el usuario lo pida para esa rama; nunca se fuerza. No hay merge ni despliegue.
 - Los agentes no reciben credenciales de producción, y los archivos `.env` quedan excluidos por defecto.
 - Los comandos fuera de la lista del proyecto piden permiso. Un clon separa archivos, pero **no es un sandbox**: los agentes trabajan sin terminal, y las comprobaciones se ejecutan sin secretos en el entorno.
 - Si un agente modifica o elimina tests existentes, se destaca en la revisión.

@@ -10,7 +10,7 @@ Una aplicación de Mac a la que añades un repositorio existente y su carpeta de
 - **EGM** (Elephant-Goldfish Model, de Google) aporta el método. Un "elefante" con todo el contexto redacta, "peces" sin memoria de la conversación revisan, y tú decides.
 - **El harness** ejecuta el proceso: elige el modelo de cada tarea, aísla los contextos, lanza los tests y exige tu aprobación en los puntos clave.
 
-**Fuera de la primera versión:** desplegar a producción, hacer push o merge automático, escribir en Jira o Azure DevOps, varios usuarios, Windows y Linux.
+**Fuera de la primera versión:** desplegar a producción, hacer push o merge automáticos, escribir en Jira o Azure DevOps, varios usuarios, Windows y Linux.
 
 ## 2. Decisiones principales
 
@@ -55,7 +55,7 @@ EGM 0.2.0 declara compatibilidad solo con OpenSpec `>=1.2.0, <2.0.0`. Probado el
 5. **Revisión de peces.** Visión general, comprensión, crítica de diseño y preparación para implementar. Los bloqueantes se corrigen; las decisiones de negocio te llegan a ti. **→ Apruebas la especificación.**
 6. **Implementación.** Cada tarea va a un modelo más ligero, en un *worktree* separado, con solo el contexto necesario.
 7. **Verificación.** El harness, no el agente, ejecuta tests, lint y build. Un pez revisa el diff contra la especificación.
-8. **Entrega.** Resumen, diff, evidencias y coste. **→ Apruebas el resultado.** Queda una rama local y el cambio se archiva en OpenSpec.
+8. **Entrega.** Resumen, diff, evidencias y coste. **→ Apruebas el resultado.** Queda una rama local, el cambio se archiva en OpenSpec y puedes subir la rama.
 
 En el tamaño **ligero**, los pasos 3 a 5 se condensan en una sola especificación breve, una revisión y una aprobación. Se sigue revisando el diff.
 
@@ -163,7 +163,7 @@ Cada paso se guarda antes de avanzar, para poder cerrar la app y reanudar. Una a
 ### Reglas para código en producción
 
 - Nunca se trabaja sobre tu copia ni sobre la rama principal, siempre en un clon privado con una rama propia. Tu repositorio solo recibe la rama cuando apruebas el resultado.
-- Los commits los hace el harness. No hay push, merge ni despliegue.
+- Los commits los hace el harness. Ningún push sin que el usuario lo pida para esa rama; nunca se fuerza. No hay merge ni despliegue.
 - Los agentes no reciben credenciales de producción, y los archivos `.env` quedan excluidos por defecto.
 - Los comandos fuera de la lista del proyecto piden permiso. Un clon separa archivos, pero **no es un sandbox**: los agentes trabajan sin terminal, y las comprobaciones se ejecutan con tus permisos y sin secretos en el entorno.
 - Si un agente modifica o elimina tests existentes, se destaca en la revisión.
@@ -358,7 +358,7 @@ Hoy los agentes trabajan sin tus skills ni tus agentes: se desactivan a propósi
 
 #### 6.2 Subir la rama al entregar
 
-Cambio previsto: `add-branch-push`
+Cambio: `add-branch-push`
 
 Al entregar, la app preguntará si quieres subir también la rama. Hoy solo la deja en tu repositorio y hay que hacer el push a mano.
 
@@ -368,7 +368,9 @@ Al entregar, la app preguntará si quieres subir también la rama. Hoy solo la d
 - Después ofrece el enlace a la rama y a la página para abrir la *pull request*.
 - Sin remoto no se pregunta. Con varios, eliges tú.
 
-Al hacerlo hay que cambiar la regla «No hay push» de la sección 6, de `AGENTS.md` y de `change-run`: pasa a ser «ningún push sin tu confirmación».
+La regla «No hay push» ha pasado a ser «ningún push sin que lo pidas».
+
+**Comprobado en la ventana** (25-12-2026, con remotos locales): sin conexión, rechazo por una regla del servidor, reintento y subida. Solo llegó esa rama, la configuración del repositorio no cambió y la clave de la dirección del remoto no apareció en la pantalla ni en lo guardado. Los enlaces a GitHub, GitLab y Azure DevOps se han probado con tests, no en el navegador.
 
 **Salida:** la siguiente rama de Ariadna se sube desde la app.
 
