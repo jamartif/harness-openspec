@@ -1,14 +1,15 @@
 //! Lectura de tareas y bugs externos para convertirlos en peticiones.
 //!
-//! El token vive solo en el almacén de secretos: ni `projects.json` ni los
-//! errores ni los encargos de los agentes lo contienen.
+//! Los tokens viven solo en el almacén de secretos: ni `projects.json` ni los
+//! errores ni los encargos de los agentes los contienen.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use harness_work_items::{
-    format_as_request, parse_azure_target, suggest_azure_from_remote, AzureClient, AzureTarget,
-    SecretStore, WorkItem, WorkItemError, WorkItemSummary,
+    format_as_request, parse_azure_target, parse_jira_url, suggest_azure_from_remote, AzureClient,
+    AzureTarget, JiraClient, JiraTarget, KeychainSecretStore, Provider, SecretStore, WorkItem,
+    WorkItemError, WorkItemSummary, DEFAULT_AZURE_SERVICE, DEFAULT_JIRA_SERVICE,
 };
 use harness_workspace::list_remotes;
 use serde::{Deserialize, Serialize};
@@ -18,29 +19,65 @@ use crate::error::AppError;
 use crate::projects::{Project, ProjectStore};
 
 const CHECK_FIELDS: &str = "Revisa los campos marcados.";
-const URL_REQUIRED: &str = "Escribe la dirección del proyecto en Azure DevOps.";
-const TOKEN_REQUIRED: &str = "Escribe un token de acceso personal de lectura.";
+const AZURE_URL_REQUIRED: &str = "Escribe la dirección del proyecto en Azure DevOps.";
+const AZURE_TOKEN_REQUIRED: &str = "Escribe un token de acceso personal de lectura.";
+const JIRA_URL_REQUIRED: &str = "Escribe la dirección del proyecto en Jira.";
+const JIRA_TOKEN_REQUIRED: &str = "Escribe un token de API de Atlassian.";
+const EMAIL_REQUIRED: &str = "Escribe el correo de tu cuenta de Atlassian.";
+const EMAIL_INVALID: &str = "Escribe un correo válido.";
 const TOKEN_INVALID: &str = "El token no puede tener espacios ni caracteres especiales.";
-const NOT_CONNECTED: &str = "Este proyecto no está conectado a Azure DevOps.";
-const TOKEN_MISSING: &str =
-    "No se encontró el token de Azure DevOps en el llavero. Vuelve a conectar el proyecto.";
+
+/// Almacén de credenciales de cada proveedor.
+#[derive(Clone)]
+pub struct SecretStores {
+    pub azure_devops: Arc<dyn SecretStore>,
+    pub jira: Arc<dyn SecretStore>,
+}
+
+impl SecretStores {
+    /// Llavero de macOS, con un servicio por proveedor.
+    pub fn keychain() -> Self {
+        Self {
+            azure_devops: Arc::new(KeychainSecretStore::new(DEFAULT_AZURE_SERVICE)),
+            jira: Arc::new(KeychainSecretStore::new(DEFAULT_JIRA_SERVICE)),
+        }
+    }
+
+    fn of(&self, provider: Provider) -> &Arc<dyn SecretStore> {
+        match provider {
+            Provider::AzureDevOps => &self.azure_devops,
+            Provider::Jira => &self.jira,
+        }
+    }
+}
 
 /// Conexión guardada, sin credenciales.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AzureConnectionInfo {
-    pub organization: String,
-    pub project: String,
+pub struct WorkItemsConnection {
+    pub label: String,
     pub web_url: String,
+    pub email: Option<String>,
 }
 
-/// Estado de la conexión de un proyecto con Azure DevOps.
+/// Estado de la conexión de un proyecto con un proveedor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AzureDevOpsStatus {
-    pub configured: Option<AzureConnectionInfo>,
+pub struct WorkItemsStatus {
+    pub configured: Option<WorkItemsConnection>,
     pub has_token: bool,
     pub suggested_url: Option<String>,
+}
+
+/// Lo que llega del formulario de conexión.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionInput {
+    pub url: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub token: Option<String>,
 }
 
 /// Tarea leída y el texto con el que se rellena la petición.
@@ -49,6 +86,50 @@ pub struct AzureDevOpsStatus {
 pub struct ImportedWorkItem {
     pub item: WorkItem,
     pub request_text: String,
+}
+
+/// Destino de lectura de un proyecto.
+enum Target {
+    Azure(AzureTarget),
+    Jira(JiraTarget),
+}
+
+impl Target {
+    fn of(project: &Project, provider: Provider) -> Option<Self> {
+        match provider {
+            Provider::AzureDevOps => project.azure_devops.clone().map(Self::Azure),
+            Provider::Jira => project.jira.clone().map(Self::Jira),
+        }
+    }
+
+    fn connection(&self) -> WorkItemsConnection {
+        match self {
+            Self::Azure(target) => WorkItemsConnection {
+                label: format!("{}/{}", target.organization, target.project),
+                web_url: target.web_url(),
+                email: None,
+            },
+            Self::Jira(target) => WorkItemsConnection {
+                label: format!("{}/{}", target.site, target.project_key),
+                web_url: target.web_url(),
+                email: Some(target.email.clone()),
+            },
+        }
+    }
+
+    /// Comprueba que se puede leer y devuelve el destino con el que ha funcionado.
+    async fn verified(self, token: &str) -> Result<Self, WorkItemError> {
+        let cancel = CancellationToken::new();
+        match self {
+            Self::Azure(target) => {
+                AzureClient::verify(&target, token, &cancel).await?;
+                Ok(Self::Azure(target))
+            }
+            Self::Jira(target) => JiraClient::connect(&target, token, &cancel)
+                .await
+                .map(Self::Jira),
+        }
+    }
 }
 
 fn app_error(error: WorkItemError) -> AppError {
@@ -82,10 +163,7 @@ async fn read_token(
     Ok(token.filter(|token| !token.is_empty()))
 }
 
-pub(crate) async fn forget_token(
-    secrets: &Arc<dyn SecretStore>,
-    project_id: &str,
-) -> Result<(), AppError> {
+async fn forget_token(secrets: &Arc<dyn SecretStore>, project_id: &str) -> Result<(), AppError> {
     let account = project_id.to_owned();
     with_secrets(secrets, move |store| store.delete(&account)).await
 }
@@ -110,155 +188,261 @@ async fn suggested_url(project: &Project) -> Option<String> {
 
 pub(crate) async fn status(
     projects: &ProjectStore,
-    secrets: &Arc<dyn SecretStore>,
+    secrets: &SecretStores,
     project_id: &str,
-) -> Result<AzureDevOpsStatus, AppError> {
+    provider: Provider,
+) -> Result<WorkItemsStatus, AppError> {
     let project = projects.get(project_id)?;
-    let Some(target) = &project.azure_devops else {
-        return Ok(AzureDevOpsStatus {
+    let Some(target) = Target::of(&project, provider) else {
+        return Ok(WorkItemsStatus {
             configured: None,
             has_token: false,
-            suggested_url: suggested_url(&project).await,
+            suggested_url: match provider {
+                Provider::AzureDevOps => suggested_url(&project).await,
+                Provider::Jira => None,
+            },
         });
     };
-    Ok(AzureDevOpsStatus {
-        configured: Some(AzureConnectionInfo {
-            organization: target.organization.clone(),
-            project: target.project.clone(),
-            web_url: target.web_url(),
-        }),
-        has_token: read_token(secrets, project_id).await?.is_some(),
+    Ok(WorkItemsStatus {
+        configured: Some(target.connection()),
+        has_token: read_token(secrets.of(provider), project_id)
+            .await?
+            .is_some(),
         suggested_url: None,
     })
 }
 
-pub(crate) async fn save(
-    projects: &ProjectStore,
-    secrets: &Arc<dyn SecretStore>,
-    project_id: &str,
-    url: &str,
-    token: Option<&str>,
-) -> Result<AzureDevOpsStatus, AppError> {
-    let project = projects.get(project_id)?;
-    let mut fields = BTreeMap::new();
+/// Valida la dirección de Azure DevOps. El segundo valor dice si sirve el token guardado.
+fn azure_form(
+    project: &Project,
+    input: &ConnectionInput,
+    fields: &mut BTreeMap<String, String>,
+) -> (Option<Target>, bool) {
+    if input.url.trim().is_empty() {
+        fields.insert("url".to_owned(), AZURE_URL_REQUIRED.to_owned());
+        return (None, true);
+    }
+    match parse_azure_target(&input.url) {
+        Ok(mut target) => {
+            if let Some(current) = &project.azure_devops {
+                if current.organization == target.organization && current.project == target.project
+                {
+                    target.base_url = current.base_url.clone();
+                }
+            }
+            (Some(Target::Azure(target)), true)
+        }
+        Err(err) => {
+            fields.insert("url".to_owned(), err.to_string());
+            (None, true)
+        }
+    }
+}
 
-    let mut target = None;
-    if url.trim().is_empty() {
-        fields.insert("url".to_owned(), URL_REQUIRED.to_owned());
+/// Valida la dirección y el correo de Jira. El token es de una cuenta y de un
+/// sitio: si cambia alguno, el guardado no se envía.
+fn jira_form(
+    project: &Project,
+    input: &ConnectionInput,
+    fields: &mut BTreeMap<String, String>,
+) -> (Option<Target>, bool) {
+    let mut address = None;
+    if input.url.trim().is_empty() {
+        fields.insert("url".to_owned(), JIRA_URL_REQUIRED.to_owned());
     } else {
-        match parse_azure_target(url) {
-            Ok(parsed) => target = Some(parsed),
+        match parse_jira_url(&input.url) {
+            Ok(parsed) => address = Some(parsed),
             Err(err) => {
                 fields.insert("url".to_owned(), err.to_string());
             }
         }
     }
+    let email = input.email.as_deref().unwrap_or("").trim();
+    if email.is_empty() {
+        fields.insert("email".to_owned(), EMAIL_REQUIRED.to_owned());
+    } else if !valid_email(email) {
+        fields.insert("email".to_owned(), EMAIL_INVALID.to_owned());
+    }
+    let current = project.jira.as_ref();
+    let Some((site, project_key)) = address else {
+        return (None, current.is_some_and(|current| current.email == email));
+    };
+    let same_account =
+        current.is_some_and(|current| current.site == site && current.email == email);
+    let base_url = current
+        .filter(|current| current.site == site)
+        .and_then(|current| current.base_url.clone());
+    let target = JiraTarget {
+        site,
+        project_key,
+        email: email.to_owned(),
+        cloud_id: None,
+        base_url,
+    };
+    (Some(Target::Jira(target)), same_account)
+}
 
-    let typed = token.map(str::trim).filter(|token| !token.is_empty());
+fn valid_email(email: &str) -> bool {
+    // En la cabecera Basic, los dos puntos separan el correo del token.
+    let clean = !email
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == ':');
+    clean
+        && email
+            .split_once('@')
+            .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty())
+}
+
+pub(crate) async fn connect(
+    projects: &ProjectStore,
+    secrets: &SecretStores,
+    project_id: &str,
+    provider: Provider,
+    input: &ConnectionInput,
+) -> Result<WorkItemsStatus, AppError> {
+    let project = projects.get(project_id)?;
+    let store = secrets.of(provider);
+    let mut fields = BTreeMap::new();
+    let (target, reusable) = match provider {
+        Provider::AzureDevOps => azure_form(&project, input, &mut fields),
+        Provider::Jira => jira_form(&project, input, &mut fields),
+    };
+
+    let typed = input
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
     if typed.is_some_and(|token| !token.chars().all(|c| c.is_ascii_graphic())) {
         fields.insert("token".to_owned(), TOKEN_INVALID.to_owned());
     }
-    let previous = read_token(secrets, project_id).await?;
-    let effective = typed.map(str::to_owned).or_else(|| previous.clone());
+    let previous = read_token(store, project_id).await?;
+    let effective = typed
+        .map(str::to_owned)
+        .or_else(|| previous.clone().filter(|_| reusable));
     if effective.is_none() {
-        fields.insert("token".to_owned(), TOKEN_REQUIRED.to_owned());
+        let message = match provider {
+            Provider::AzureDevOps => AZURE_TOKEN_REQUIRED,
+            Provider::Jira => JIRA_TOKEN_REQUIRED,
+        };
+        fields.insert("token".to_owned(), message.to_owned());
     }
-    let (Some(mut target), Some(effective), true) = (target, effective, fields.is_empty()) else {
+    let (Some(target), Some(effective), true) = (target, effective, fields.is_empty()) else {
         return Err(AppError::invalid(CHECK_FIELDS, fields));
     };
-    if let Some(current) = &project.azure_devops {
-        if same_project(current, &target) {
-            target.base_url = current.base_url.clone();
-        }
-    }
 
-    AzureClient::verify(&target, &effective, &CancellationToken::new())
-        .await
-        .map_err(app_error)?;
+    let target = target.verified(&effective).await.map_err(app_error)?;
 
     if typed.is_some() {
-        store_token(secrets, project_id, &effective).await?;
+        store_token(store, project_id, &effective).await?;
     }
     let saved = projects.modify(project_id, |project| {
-        project.azure_devops = Some(target);
+        match target {
+            Target::Azure(target) => project.azure_devops = Some(target),
+            Target::Jira(target) => project.jira = Some(target),
+        }
         Ok(())
     });
     if let Err(err) = saved {
         // Sin conexión guardada no debe quedar un token que nadie vaya a borrar.
         if typed.is_some() {
             let _ = match &previous {
-                Some(previous) => store_token(secrets, project_id, previous).await,
-                None => forget_token(secrets, project_id).await,
+                Some(previous) => store_token(store, project_id, previous).await,
+                None => forget_token(store, project_id).await,
             };
         }
         return Err(err);
     }
-    status(projects, secrets, project_id).await
-}
-
-fn same_project(left: &AzureTarget, right: &AzureTarget) -> bool {
-    left.organization == right.organization && left.project == right.project
+    status(projects, secrets, project_id, provider).await
 }
 
 pub(crate) async fn disconnect(
     projects: &ProjectStore,
-    secrets: &Arc<dyn SecretStore>,
+    secrets: &SecretStores,
     project_id: &str,
-) -> Result<AzureDevOpsStatus, AppError> {
+    provider: Provider,
+) -> Result<WorkItemsStatus, AppError> {
     projects.get(project_id)?;
     // Primero el token: si el llavero falla, la conexión sigue visible para reintentarlo.
-    forget_token(secrets, project_id).await?;
+    forget_token(secrets.of(provider), project_id).await?;
     projects.modify(project_id, |project| {
-        project.azure_devops = None;
+        match provider {
+            Provider::AzureDevOps => project.azure_devops = None,
+            Provider::Jira => project.jira = None,
+        }
         Ok(())
     })?;
-    status(projects, secrets, project_id).await
+    status(projects, secrets, project_id, provider).await
+}
+
+/// Borra los tokens de un proyecto que ya se ha quitado de la lista.
+pub(crate) async fn forget_project(secrets: &SecretStores, project: &Project) {
+    for provider in [Provider::AzureDevOps, Provider::Jira] {
+        if Target::of(project, provider).is_some() {
+            let _ = forget_token(secrets.of(provider), &project.id).await;
+        }
+    }
 }
 
 async fn connection(
     projects: &ProjectStore,
-    secrets: &Arc<dyn SecretStore>,
+    secrets: &SecretStores,
     project_id: &str,
-) -> Result<(AzureTarget, String), AppError> {
-    let target = projects
-        .get(project_id)?
-        .azure_devops
-        .ok_or_else(|| AppError::invalid_simple(NOT_CONNECTED))?;
-    let token = read_token(secrets, project_id)
+    provider: Provider,
+) -> Result<(Target, String), AppError> {
+    let name = provider.label();
+    let target = Target::of(&projects.get(project_id)?, provider).ok_or_else(|| {
+        AppError::invalid_simple(format!("Este proyecto no está conectado a {name}."))
+    })?;
+    let token = read_token(secrets.of(provider), project_id)
         .await?
-        .ok_or_else(|| AppError::invalid_simple(TOKEN_MISSING))?;
+        .ok_or_else(|| {
+            AppError::invalid_simple(format!(
+                "No se encontró el token de {name} en el llavero. Vuelve a conectar el proyecto."
+            ))
+        })?;
     Ok((target, token))
 }
 
 pub(crate) async fn search(
     projects: &ProjectStore,
-    secrets: &Arc<dyn SecretStore>,
+    secrets: &SecretStores,
     project_id: &str,
+    provider: Provider,
     query: &str,
     include_closed: bool,
 ) -> Result<Vec<WorkItemSummary>, AppError> {
-    let (target, token) = connection(projects, secrets, project_id).await?;
-    AzureClient::search(
-        &target,
-        &token,
-        query,
-        include_closed,
-        &CancellationToken::new(),
-    )
-    .await
+    let (target, token) = connection(projects, secrets, project_id, provider).await?;
+    let cancel = CancellationToken::new();
+    match target {
+        Target::Azure(target) => {
+            AzureClient::search(&target, &token, query, include_closed, &cancel).await
+        }
+        Target::Jira(target) => {
+            JiraClient::search(&target, &token, query, include_closed, &cancel).await
+        }
+    }
     .map_err(app_error)
 }
 
 pub(crate) async fn read(
     projects: &ProjectStore,
-    secrets: &Arc<dyn SecretStore>,
+    secrets: &SecretStores,
     project_id: &str,
+    provider: Provider,
     work_item_id: u64,
 ) -> Result<ImportedWorkItem, AppError> {
-    let (target, token) = connection(projects, secrets, project_id).await?;
-    let item = AzureClient::get_item(&target, &token, work_item_id, &CancellationToken::new())
-        .await
-        .map_err(app_error)?;
+    let (target, token) = connection(projects, secrets, project_id, provider).await?;
+    let cancel = CancellationToken::new();
+    let item = match target {
+        Target::Azure(target) => {
+            AzureClient::get_item(&target, &token, work_item_id, &cancel).await
+        }
+        Target::Jira(target) => {
+            JiraClient::get_item(&target, &token, &work_item_id.to_string(), &cancel).await
+        }
+    }
+    .map_err(app_error)?;
     let request_text = format_as_request(&item);
     Ok(ImportedWorkItem { item, request_text })
 }
@@ -278,6 +462,17 @@ mod tests {
     use crate::test_support::{git_ok, TestEnv};
 
     const TOKEN: &str = "token-de-prueba-123";
+    const AZURE: Provider = Provider::AzureDevOps;
+    const JIRA: Provider = Provider::Jira;
+    const EMAIL: &str = "ada@example.com";
+
+    fn form(url: &str, email: Option<&str>, token: Option<&str>) -> ConnectionInput {
+        ConnectionInput {
+            url: url.to_owned(),
+            email: email.map(str::to_owned),
+            token: token.map(str::to_owned),
+        }
+    }
 
     /// Servidor mínimo: acepta solo `TOKEN` y conoce la tarea 42.
     async fn server() -> String {
@@ -310,6 +505,16 @@ mod tests {
                         }
                     }
                     let text = String::from_utf8_lossy(&data).to_string();
+                    if let Some((status, body)) = jira_reply(&text) {
+                        let body = body.to_string();
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
                     // Basic de «:token-de-prueba-123».
                     let (status, body) = if !text.contains("Basic OnRva2VuLWRlLXBydWViYS0xMjM=") {
                         ("401 Unauthorized", json!({}))
@@ -343,6 +548,168 @@ mod tests {
         base
     }
 
+    /// Jira que solo acepta un token acotado, a través de `/ex/jira/nube-1`.
+    fn jira_reply(text: &str) -> Option<(&'static str, serde_json::Value)> {
+        if text.contains("/_edge/tenant_info") {
+            return Some(("200 OK", json!({"cloudId": "nube-1"})));
+        }
+        if !text.contains("/rest/api/3/") {
+            return None;
+        }
+        // Basic de «ada@example.com:token-de-prueba-123».
+        let known = text.contains("Basic YWRhQGV4YW1wbGUuY29tOnRva2VuLWRlLXBydWViYS0xMjM=");
+        if !known || !text.contains("/ex/jira/nube-1/") {
+            return Some(("401 Unauthorized", json!({})));
+        }
+        let issue = json!({"id": "1012", "key": "PROJ-12", "fields": {
+            "summary": "Falla al guardar",
+            "issuetype": {"name": "Error"},
+            "status": {"name": "Por hacer"},
+        }, "renderedFields": {"description": "<p>No guarda</p>"}, "names": {}});
+        Some(if text.contains("/project/PROJ") {
+            ("200 OK", json!({"key": "PROJ"}))
+        } else if text.contains("/search/jql") {
+            ("200 OK", json!({"issues": [issue]}))
+        } else if text.contains("/issue/1012") {
+            ("200 OK", issue)
+        } else {
+            ("404 Not Found", json!({}))
+        })
+    }
+
+    #[tokio::test]
+    async fn jira_conecta_con_token_acotado_e_importa() {
+        let env = TestEnv::new();
+        let id = project(&env, "http://127.0.0.1:9").await;
+        let base = server().await;
+        env.manager
+            .projects()
+            .modify(&id, |project| {
+                project.jira = Some(JiraTarget {
+                    site: "equipo".to_owned(),
+                    project_key: "OTRO".to_owned(),
+                    email: "otra@example.com".to_owned(),
+                    cloud_id: None,
+                    base_url: Some(base),
+                });
+                Ok(())
+            })
+            .unwrap();
+        env.secrets.set(&id, "azure-intacto").unwrap();
+        env.jira_secrets.set(&id, "token-de-otra-cuenta").unwrap();
+        let url = "https://equipo.atlassian.net/browse/PROJ-12";
+
+        // El token guardado es de otra cuenta: no se reutiliza.
+        let err =
+            commands::connect_work_items(&env.manager, &id, JIRA, form(url, Some(EMAIL), None))
+                .await
+                .unwrap_err();
+        assert_eq!(err.fields.unwrap()["token"], JIRA_TOKEN_REQUIRED);
+
+        let status = commands::connect_work_items(
+            &env.manager,
+            &id,
+            JIRA,
+            form(url, Some(" ada@example.com "), Some(TOKEN)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            json!({
+                "configured": {
+                    "label": "equipo/PROJ",
+                    "webUrl": "https://equipo.atlassian.net/browse/PROJ",
+                    "email": EMAIL,
+                },
+                "hasToken": true,
+                "suggestedUrl": null,
+            })
+        );
+        let saved = env.manager.projects().get(&id).unwrap();
+        assert_eq!(saved.jira.unwrap().cloud_id.as_deref(), Some("nube-1"));
+        assert!(!stored_json(&env).contains(TOKEN));
+
+        // Guardar la configuración del proyecto conserva la conexión.
+        let mut edited = env.manager.projects().get(&id).unwrap();
+        edited.jira = None;
+        let edited = commands::update_project(&env.manager, edited)
+            .await
+            .unwrap();
+        assert!(edited.jira.is_some());
+
+        let found = commands::search_work_items(&env.manager, &id, JIRA, "guardar", false)
+            .await
+            .unwrap();
+        assert_eq!(found[0].key, "PROJ-12");
+        let imported = commands::get_work_item(&env.manager, &id, JIRA, found[0].id)
+            .await
+            .unwrap();
+        assert_eq!(imported.item.suggested_kind, SuggestedKind::Bug);
+        assert_eq!(
+            imported.request_text,
+            "PROJ-12 (Error): Falla al guardar\n\nNo guarda\n\nReferencia en Jira: https://equipo.atlassian.net/browse/PROJ-12"
+        );
+
+        let status = commands::disconnect_work_items(&env.manager, &id, JIRA)
+            .await
+            .unwrap();
+        assert_eq!(status.configured, None);
+        assert_eq!(env.jira_secrets.get(&id).unwrap(), None);
+        assert_eq!(
+            env.secrets.get(&id).unwrap().as_deref(),
+            Some("azure-intacto")
+        );
+        assert!(env
+            .manager
+            .projects()
+            .get(&id)
+            .unwrap()
+            .azure_devops
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn jira_valida_los_campos() {
+        let env = TestEnv::new();
+        let id = commands::add_project(&env.manager, env.repo.to_str().unwrap())
+            .await
+            .unwrap()
+            .project
+            .id;
+        let err = commands::connect_work_items(&env.manager, &id, JIRA, form("", None, None))
+            .await
+            .unwrap_err();
+        let fields = err.fields.unwrap();
+        assert_eq!(fields["url"], JIRA_URL_REQUIRED);
+        assert_eq!(fields["email"], EMAIL_REQUIRED);
+        assert_eq!(fields["token"], JIRA_TOKEN_REQUIRED);
+        for email in [
+            "ada",
+            "@example.com",
+            "ada@",
+            "a:b@example.com",
+            "a b@example.com",
+        ] {
+            let err = commands::connect_work_items(
+                &env.manager,
+                &id,
+                JIRA,
+                form(
+                    "https://evil.example/browse/PROJ",
+                    Some(email),
+                    Some("con espacio"),
+                ),
+            )
+            .await
+            .unwrap_err();
+            let fields = err.fields.unwrap();
+            assert!(fields["url"].contains("atlassian.net"));
+            assert_eq!(fields["email"], EMAIL_INVALID, "{email}");
+            assert_eq!(fields["token"], TOKEN_INVALID);
+        }
+    }
+
     /// Proyecto que apunta al servidor local, todavía sin token.
     async fn project(env: &TestEnv, base: &str) -> String {
         let id = commands::add_project(&env.manager, env.repo.to_str().unwrap())
@@ -370,16 +737,20 @@ mod tests {
         let env = TestEnv::new();
         let id = project(&env, &server().await).await;
 
-        let status = commands::azure_devops_status(&env.manager, &id)
+        let status = commands::work_items_status(&env.manager, &id, AZURE)
             .await
             .unwrap();
         assert!(!status.has_token);
 
-        let status = commands::save_azure_devops(
+        let status = commands::connect_work_items(
             &env.manager,
             &id,
-            "https://dev.azure.com/org/proj/_workitems",
-            Some(&format!(" {TOKEN}\n")),
+            AZURE,
+            form(
+                "https://dev.azure.com/org/proj/_workitems",
+                None,
+                Some(&format!(" {TOKEN}\n")),
+            ),
         )
         .await
         .unwrap();
@@ -387,9 +758,9 @@ mod tests {
             serde_json::to_value(&status).unwrap(),
             json!({
                 "configured": {
-                    "organization": "org",
-                    "project": "proj",
+                    "label": "org/proj",
                     "webUrl": "https://dev.azure.com/org/proj",
+                    "email": null,
                 },
                 "hasToken": true,
                 "suggestedUrl": null,
@@ -409,17 +780,17 @@ mod tests {
         assert!(edited.azure_devops.is_some());
 
         // Sin escribir otro token se conserva el guardado.
-        commands::save_azure_devops(&env.manager, &id, "org/proj", None)
+        commands::connect_work_items(&env.manager, &id, AZURE, form("org/proj", None, None))
             .await
             .unwrap();
 
-        let found = commands::search_azure_work_items(&env.manager, &id, "", false)
+        let found = commands::search_work_items(&env.manager, &id, AZURE, "", false)
             .await
             .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, 42);
 
-        let imported = commands::get_azure_work_item(&env.manager, &id, 42)
+        let imported = commands::get_work_item(&env.manager, &id, AZURE, 42)
             .await
             .unwrap();
         assert_eq!(imported.item.suggested_kind, SuggestedKind::Bug);
@@ -427,21 +798,24 @@ mod tests {
             imported.request_text,
             "#42 (Bug): Falla al guardar\n\nNo guarda\n\nReferencia en Azure DevOps: https://dev.azure.com/org/proj/_workitems/edit/42"
         );
-        let err = commands::get_azure_work_item(&env.manager, &id, 7)
+        let err = commands::get_work_item(&env.manager, &id, AZURE, 7)
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
 
-        let status = commands::disconnect_azure_devops(&env.manager, &id)
+        let status = commands::disconnect_work_items(&env.manager, &id, AZURE)
             .await
             .unwrap();
         assert_eq!(status.configured, None);
         assert_eq!(env.secrets.get(&id).unwrap(), None);
         assert!(!stored_json(&env).contains("azureDevops"));
-        let err = commands::search_azure_work_items(&env.manager, &id, "", false)
+        let err = commands::search_work_items(&env.manager, &id, AZURE, "", false)
             .await
             .unwrap_err();
-        assert_eq!(err.message, NOT_CONNECTED);
+        assert_eq!(
+            err.message,
+            "Este proyecto no está conectado a Azure DevOps."
+        );
     }
 
     #[tokio::test]
@@ -451,9 +825,14 @@ mod tests {
         env.secrets.set(&id, TOKEN).unwrap();
         let before = stored_json(&env);
 
-        let err = commands::save_azure_devops(&env.manager, &id, "org/proj", Some("token-malo"))
-            .await
-            .unwrap_err();
+        let err = commands::connect_work_items(
+            &env.manager,
+            &id,
+            AZURE,
+            form("org/proj", None, Some("token-malo")),
+        )
+        .await
+        .unwrap_err();
         assert!(err.message.contains("rechazó el token"), "{}", err.message);
         assert!(!err.message.contains("token-malo"));
         assert_eq!(env.secrets.get(&id).unwrap().as_deref(), Some(TOKEN));
@@ -468,18 +847,18 @@ mod tests {
             .unwrap()
             .project
             .id;
-        let err = commands::save_azure_devops(&env.manager, &id, " ", None)
+        let err = commands::connect_work_items(&env.manager, &id, AZURE, form(" ", None, None))
             .await
             .unwrap_err();
         let fields = err.fields.unwrap();
-        assert_eq!(fields["url"], URL_REQUIRED);
-        assert_eq!(fields["token"], TOKEN_REQUIRED);
+        assert_eq!(fields["url"], AZURE_URL_REQUIRED);
+        assert_eq!(fields["token"], AZURE_TOKEN_REQUIRED);
 
-        let err = commands::save_azure_devops(
+        let err = commands::connect_work_items(
             &env.manager,
             &id,
-            "https://evil.example/org/proj",
-            Some("con espacio"),
+            AZURE,
+            form("https://evil.example/org/proj", None, Some("con espacio")),
         )
         .await
         .unwrap_err();
@@ -507,7 +886,7 @@ mod tests {
             .unwrap()
             .project
             .id;
-        let status = commands::azure_devops_status(&env.manager, &id)
+        let status = commands::work_items_status(&env.manager, &id, AZURE)
             .await
             .unwrap();
         assert_eq!(status.configured, None);
@@ -521,8 +900,23 @@ mod tests {
     async fn quitar_el_proyecto_borra_el_token() {
         let env = TestEnv::new();
         let id = project(&env, "http://127.0.0.1:9").await;
+        env.manager
+            .projects()
+            .modify(&id, |project| {
+                project.jira = Some(JiraTarget {
+                    site: "equipo".to_owned(),
+                    project_key: "PROJ".to_owned(),
+                    email: EMAIL.to_owned(),
+                    cloud_id: None,
+                    base_url: None,
+                });
+                Ok(())
+            })
+            .unwrap();
         env.secrets.set(&id, TOKEN).unwrap();
+        env.jira_secrets.set(&id, TOKEN).unwrap();
         commands::remove_project(&env.manager, &id).await.unwrap();
         assert_eq!(env.secrets.get(&id).unwrap(), None);
+        assert_eq!(env.jira_secrets.get(&id).unwrap(), None);
     }
 }

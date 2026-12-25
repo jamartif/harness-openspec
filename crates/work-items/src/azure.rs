@@ -1,28 +1,24 @@
 //! Direcciones, remotos y cliente REST 7.1 de Azure DevOps (solo lectura).
 
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
-use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use harness_runner::{filtered_env, run, Ending, ProcessSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::html::html_to_text;
+use crate::http::{
+    encode_segment, is_http_url, loopback_base, parse_json, percent_decode, send_request, Basic,
+    Request,
+};
 use crate::model::{
     suggested_kind_for_type, Provider, WorkItem, WorkItemAttachment, WorkItemError, WorkItemLink,
     WorkItemSummary,
 };
 
-const CURL: &str = "/usr/bin/curl";
-const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const INVALID_TARGET_MESSAGE: &str =
     "Usa una dirección de Azure DevOps, como https://dev.azure.com/organizacion/proyecto.";
 const UNAUTHORIZED_MESSAGE: &str =
@@ -70,19 +66,7 @@ impl AzureTarget {
         let Some(base) = self.base_url.as_deref() else {
             return Ok("https://dev.azure.com".to_owned());
         };
-        let url = Url::parse(base).map_err(|_| invalid_target())?;
-        let loopback = url.scheme() == "http"
-            && url.host_str() == Some("127.0.0.1")
-            && url.port().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == "/"
-            && url.query().is_none()
-            && url.fragment().is_none();
-        if !loopback {
-            return Err(invalid_target());
-        }
-        Ok(url.as_str().trim_end_matches('/').to_owned())
+        loopback_base(base).ok_or_else(invalid_target)
     }
 
     fn project_root(&self) -> Result<String, WorkItemError> {
@@ -99,53 +83,8 @@ fn invalid_target() -> WorkItemError {
     WorkItemError::InvalidTarget(INVALID_TARGET_MESSAGE.to_owned())
 }
 
-const HEX: &[u8; 16] = b"0123456789ABCDEF";
-
-fn encode_segment(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    for &byte in value.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            output.push(byte as char);
-        } else {
-            output.push('%');
-            output.push(HEX[(byte >> 4) as usize] as char);
-            output.push(HEX[(byte & 0x0f) as usize] as char);
-        }
-    }
-    output
-}
-
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn percent_decode(raw: &str) -> Result<String, WorkItemError> {
-    let bytes = raw.as_bytes();
-    let mut output = Vec::with_capacity(bytes.len());
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) =
-                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
-            {
-                output.push((high << 4) | low);
-                index += 3;
-                continue;
-            }
-        }
-        output.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8(output).map_err(|_| invalid_target())
-}
-
 fn decode_segment(raw: &str) -> Result<String, WorkItemError> {
-    let decoded = percent_decode(raw)?;
+    let decoded = percent_decode(raw).ok_or_else(invalid_target)?;
     if decoded.is_empty()
         || decoded == "."
         || decoded == ".."
@@ -409,128 +348,12 @@ fn redact_error(error: WorkItemError, token: &str) -> WorkItemError {
     error.redacted(&[token, encoded.as_str(), basic.as_str()])
 }
 
-fn config_value(value: &str) -> String {
-    let mut output = String::with_capacity(value.len() + 2);
-    output.push('"');
-    for character in value.chars() {
-        match character {
-            '\\' => output.push_str("\\\\"),
-            '"' => output.push_str("\\\""),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '\t' => output.push_str("\\t"),
-            control if control.is_control() => output.push(' '),
-            other => output.push(other),
-        }
-    }
-    output.push('"');
-    output
-}
-
-struct HttpResponse {
-    status: u16,
-    body: String,
-}
-
-async fn send_request(
-    token: &str,
-    url: &str,
-    body: Option<&str>,
-    cancel: &CancellationToken,
-) -> Result<HttpResponse, WorkItemError> {
-    let basic = base64_token(token);
-    let mut config = String::new();
-    config.push_str("url = ");
-    config.push_str(&config_value(url));
-    config.push('\n');
-    config.push_str("header = ");
-    config.push_str(&config_value("Accept: application/json"));
-    config.push('\n');
-    config.push_str("header = ");
-    config.push_str(&config_value(&format!("Authorization: Basic {basic}")));
-    config.push('\n');
-    if let Some(body) = body {
-        config.push_str("request = ");
-        config.push_str(&config_value("POST"));
-        config.push('\n');
-        config.push_str("header = ");
-        config.push_str(&config_value("Content-Type: application/json"));
-        config.push('\n');
-        config.push_str("data = ");
-        config.push_str(&config_value(body));
-        config.push('\n');
-    }
-
-    let spec = ProcessSpec {
-        program: PathBuf::from(CURL),
-        // `--disable` va primero: sin él, curl leería el `.curlrc` del usuario,
-        // que podría activar redirecciones o trazas con la cabecera.
-        args: [
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--config",
-            "-",
-            "-w",
-            "\n%{http_code}",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect(),
-        cwd: PathBuf::from("/"),
-        env: filtered_env(OsStr::new(SYSTEM_PATH)),
-        stdin: Some(config.into_bytes()),
-        timeout: HTTP_TIMEOUT,
-        max_output_bytes: MAX_OUTPUT_BYTES,
-        proc_dir: None,
-    };
-    let output = run(spec, cancel).await.map_err(|error| {
-        WorkItemError::Network(redact_secret(
-            &format!("No se pudo ejecutar curl para conectar con Azure DevOps: {error}"),
-            token,
-        ))
-    })?;
-
-    match output.ending {
-        Ending::Cancelled => Err(WorkItemError::Cancelled),
-        Ending::TimedOut => Err(WorkItemError::Network(
-            "Azure DevOps tardó demasiado en responder.".to_owned(),
-        )),
-        Ending::Stopped => Err(WorkItemError::Network(
-            "La consulta a Azure DevOps se detuvo de forma inesperada.".to_owned(),
-        )),
-        Ending::Exited(code) => {
-            if output.truncated {
-                return Err(WorkItemError::Other(
-                    "La respuesta de Azure DevOps era demasiado grande.".to_owned(),
-                ));
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let parsed = stdout
-                .rfind('\n')
-                .and_then(|boundary| {
-                    let status = stdout[boundary + 1..].trim().parse::<u16>().ok()?;
-                    Some((status, stdout[..boundary].to_owned()))
-                })
-                .filter(|(status, _)| *status != 0);
-            match parsed {
-                Some((status, body)) if code == Some(0) => Ok(HttpResponse { status, body }),
-                _ => {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let detail = redact_secret(stderr.trim(), token);
-                    let message =
-                        if detail.is_empty() {
-                            format!(
-                            "No se pudo conectar con Azure DevOps (curl terminó con código {}).",
-                            code.map_or_else(|| "desconocido".to_owned(), |value| value.to_string())
-                        )
-                        } else {
-                            format!("No se pudo conectar con Azure DevOps: {detail}")
-                        };
-                    Err(WorkItemError::Network(message))
-                }
-            }
-        }
+fn azure_request<'a>(url: &'a str, token: &'a str, body: Option<&'a str>) -> Request<'a> {
+    Request {
+        provider: Provider::AzureDevOps,
+        url,
+        basic: Some(Basic { user: "", token }),
+        body,
     }
 }
 
@@ -567,16 +390,8 @@ fn check_status(status: u16, body: &str, not_found: &NotFoundScope) -> Result<()
     Ok(())
 }
 
-fn parse_json(body: &str) -> Result<Value, WorkItemError> {
-    serde_json::from_str(body).map_err(|_| {
-        if body.trim_start().starts_with('<') {
-            WorkItemError::Unauthorized(UNAUTHORIZED_MESSAGE.to_owned())
-        } else {
-            WorkItemError::Other(
-                "Azure DevOps devolvió una respuesta que no es JSON válido.".to_owned(),
-            )
-        }
-    })
+fn parse_azure_json(body: &str) -> Result<Value, WorkItemError> {
+    parse_json(body, Provider::AzureDevOps, UNAUTHORIZED_MESSAGE)
 }
 
 fn field_string(fields: Option<&serde_json::Map<String, Value>>, key: &str) -> String {
@@ -629,11 +444,6 @@ fn item_web_url(value: &Value, target: &AzureTarget, id: u64) -> String {
         .unwrap_or_else(|| format!("{}/_workitems/edit/{id}", target.web_url()))
 }
 
-fn is_http_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
-}
-
 fn work_item_id_from_url(url: &str) -> Option<u64> {
     let lower = url.to_ascii_lowercase();
     for marker in ["/workitems/", "/workitem/"] {
@@ -653,7 +463,7 @@ fn attachment_name_from_url(url: &str) -> Option<String> {
         for pair in query.split('&') {
             if let Some((key, value)) = pair.split_once('=') {
                 if key.eq_ignore_ascii_case("filename") && !value.is_empty() {
-                    return Some(percent_decode(value).unwrap_or_else(|_| value.to_owned()));
+                    return Some(percent_decode(value).unwrap_or_else(|| value.to_owned()));
                 }
             }
         }
@@ -663,7 +473,7 @@ fn attachment_name_from_url(url: &str) -> Option<String> {
     if last.is_empty() {
         return None;
     }
-    Some(percent_decode(last).unwrap_or_else(|_| last.to_owned()))
+    Some(percent_decode(last).unwrap_or_else(|| last.to_owned()))
 }
 
 fn parse_relations(
@@ -727,6 +537,7 @@ fn parse_relations(
 fn summary_from_item(item: WorkItem) -> WorkItemSummary {
     WorkItemSummary {
         id: item.id,
+        key: item.key,
         title: item.title,
         item_type: item.item_type,
         state: item.state,
@@ -791,9 +602,9 @@ async fn verify_inner(
         "query": "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project"
     })
     .to_string();
-    let response = send_request(token, &url, Some(&body), cancel).await?;
+    let response = send_request(azure_request(&url, token, Some(&body)), cancel).await?;
     check_status(response.status, &response.body, &NotFoundScope::Project)?;
-    parse_json(&response.body)?;
+    parse_azure_json(&response.body)?;
     Ok(())
 }
 
@@ -807,9 +618,9 @@ async fn get_item_inner(
         "{}/_apis/wit/workitems/{id}?$expand=relations&api-version=7.1",
         target.project_root()?
     );
-    let response = send_request(token, &url, None, cancel).await?;
+    let response = send_request(azure_request(&url, token, None), cancel).await?;
     check_status(response.status, &response.body, &NotFoundScope::Item(id))?;
-    let value = parse_json(&response.body)?;
+    let value = parse_azure_json(&response.body)?;
 
     let core = core_fields(&value);
     let fields = value.get("fields").and_then(Value::as_object);
@@ -826,10 +637,12 @@ async fn get_item_inner(
         .map(str::to_owned)
         .collect();
     let (links, attachments) = parse_relations(&value, target);
+    let item_id = value.get("id").and_then(Value::as_u64).unwrap_or(id);
 
     Ok(WorkItem {
         provider: Provider::AzureDevOps,
-        id: value.get("id").and_then(Value::as_u64).unwrap_or(id),
+        id: item_id,
+        key: format!("#{item_id}"),
         title: core.title,
         suggested_kind: suggested_kind_for_type(&core.item_type),
         item_type: core.item_type,
@@ -890,9 +703,9 @@ async fn search_inner(
         target.project_root()?
     );
     let body = json!({ "query": wiql }).to_string();
-    let response = send_request(token, &url, Some(&body), cancel).await?;
+    let response = send_request(azure_request(&url, token, Some(&body)), cancel).await?;
     check_status(response.status, &response.body, &NotFoundScope::Project)?;
-    let value = parse_json(&response.body)?;
+    let value = parse_azure_json(&response.body)?;
 
     let ids: Vec<u64> = value
         .get("workItems")
@@ -913,13 +726,13 @@ async fn search_inner(
         "{}/_apis/wit/workitems?ids={ids_joined}&fields=System.Id,System.Title,System.WorkItemType,System.State,System.AssignedTo&api-version=7.1",
         target.project_root()?
     );
-    let batch_response = send_request(token, &batch_url, None, cancel).await?;
+    let batch_response = send_request(azure_request(&batch_url, token, None), cancel).await?;
     check_status(
         batch_response.status,
         &batch_response.body,
         &NotFoundScope::Project,
     )?;
-    let batch_value = parse_json(&batch_response.body)?;
+    let batch_value = parse_azure_json(&batch_response.body)?;
 
     let mut by_id: HashMap<u64, WorkItemSummary> = HashMap::new();
     if let Some(items) = batch_value.get("value").and_then(Value::as_array) {
@@ -930,6 +743,7 @@ async fn search_inner(
             let core = core_fields(item);
             let summary = WorkItemSummary {
                 id,
+                key: format!("#{id}"),
                 title: core.title,
                 item_type: core.item_type.clone(),
                 state: core.state,
@@ -947,180 +761,9 @@ async fn search_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
-
-    #[derive(Clone, Debug)]
-    struct RecordedRequest {
-        method: String,
-        target: String,
-        headers: Vec<(String, String)>,
-        body: String,
-    }
-
-    impl RecordedRequest {
-        fn header(&self, name: &str) -> Option<&str> {
-            self.headers
-                .iter()
-                .find(|(header, _)| header == name)
-                .map(|(_, value)| value.as_str())
-        }
-    }
-
-    type HandlerResponse = (u16, Vec<(String, String)>, String);
-
-    struct TestServer {
-        base_url: String,
-        requests: Arc<Mutex<Vec<RecordedRequest>>>,
-        cancel: CancellationToken,
-        task: tokio::task::JoinHandle<()>,
-    }
-
-    impl Drop for TestServer {
-        fn drop(&mut self) {
-            self.cancel.cancel();
-            self.task.abort();
-        }
-    }
-
-    impl TestServer {
-        async fn start<F>(handler: F) -> Self
-        where
-            F: Fn(&RecordedRequest) -> HandlerResponse + Send + Sync + 'static,
-        {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let requests = Arc::new(Mutex::new(Vec::new()));
-            let cancel = CancellationToken::new();
-            let handler = Arc::new(handler);
-            let requests_for_task = Arc::clone(&requests);
-            let cancel_for_task = cancel.clone();
-            let task = tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = cancel_for_task.cancelled() => break,
-                        accepted = listener.accept() => {
-                            let Ok((mut stream, _)) = accepted else { break };
-                            let handler = Arc::clone(&handler);
-                            let requests = Arc::clone(&requests_for_task);
-                            tokio::spawn(async move {
-                                let Some(request) = read_request(&mut stream).await else {
-                                    return;
-                                };
-                                requests.lock().unwrap().push(request.clone());
-                                let (status, headers, body) = handler(&request);
-                                let reason = match status {
-                                    200 => "OK",
-                                    203 => "Non-Authoritative Information",
-                                    302 => "Found",
-                                    401 => "Unauthorized",
-                                    403 => "Forbidden",
-                                    404 => "Not Found",
-                                    500 => "Internal Server Error",
-                                    _ => "Status",
-                                };
-                                let mut response = format!(
-                                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                                    body.len()
-                                );
-                                for (name, value) in headers {
-                                    response.push_str(&format!("{name}: {value}\r\n"));
-                                }
-                                response.push_str("\r\n");
-                                response.push_str(&body);
-                                let _ = stream.write_all(response.as_bytes()).await;
-                                let _ = stream.shutdown().await;
-                            });
-                        }
-                    }
-                }
-            });
-            Self {
-                base_url: format!("http://{address}"),
-                requests,
-                cancel,
-                task,
-            }
-        }
-
-        fn requests(&self) -> Vec<RecordedRequest> {
-            self.requests.lock().unwrap().clone()
-        }
-    }
-
-    async fn read_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
-        let mut buffer = Vec::new();
-        let mut chunk = [0u8; 2048];
-        let header_end = loop {
-            let read = stream.read(&mut chunk).await.ok()?;
-            if read == 0 {
-                return None;
-            }
-            buffer.extend_from_slice(&chunk[..read]);
-            if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-                break position + 4;
-            }
-        };
-        let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-        let mut lines = head.split("\r\n");
-        let request_line = lines.next()?;
-        let mut parts = request_line.split_whitespace();
-        let method = parts.next()?.to_owned();
-        let target = parts.next()?.to_owned();
-        let mut headers = Vec::new();
-        for line in lines {
-            if line.is_empty() {
-                continue;
-            }
-            if let Some((name, value)) = line.split_once(':') {
-                headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
-            }
-        }
-        let content_length = headers
-            .iter()
-            .find(|(name, _)| name == "content-length")
-            .and_then(|(_, value)| value.parse::<usize>().ok())
-            .unwrap_or(0);
-        let expects_continue = headers.iter().any(|(name, value)| {
-            name == "expect" && value.to_ascii_lowercase().contains("100-continue")
-        });
-        if expects_continue {
-            let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
-        }
-        while buffer.len() < header_end + content_length {
-            let read = stream.read(&mut chunk).await.ok()?;
-            if read == 0 {
-                break;
-            }
-            buffer.extend_from_slice(&chunk[..read]);
-        }
-        let end = (header_end + content_length).min(buffer.len());
-        let body = String::from_utf8_lossy(&buffer[header_end..end]).to_string();
-        Some(RecordedRequest {
-            method,
-            target,
-            headers,
-            body,
-        })
-    }
-
-    fn json_response(status: u16, body: Value) -> HandlerResponse {
-        (
-            status,
-            vec![("Content-Type".to_owned(), "application/json".to_owned())],
-            body.to_string(),
-        )
-    }
-
-    fn html_response(status: u16, body: &str) -> HandlerResponse {
-        (
-            status,
-            vec![("Content-Type".to_owned(), "text/html".to_owned())],
-            body.to_owned(),
-        )
-    }
+    use crate::test_support::{html_response, json_response, TestServer};
+    use tokio::net::TcpListener;
 
     fn expected_basic(token: &str) -> String {
         format!("Basic {}", STANDARD.encode(format!(":{token}")))

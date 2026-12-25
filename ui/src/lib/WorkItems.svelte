@@ -1,27 +1,31 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import {
-    azureDevopsStatus,
-    disconnectAzureDevops,
-    getAzureWorkItem,
-    saveAzureDevops,
-    searchAzureWorkItems,
+    connectWorkItems,
+    disconnectWorkItems,
+    getWorkItem,
+    searchWorkItems,
     toAppError,
-    type AzureDevOpsStatus,
+    workItemsStatus,
     type ImportedWorkItem,
     type Project,
+    type WorkItemProvider,
+    type WorkItemsStatus,
     type WorkItemSummary,
   } from './api';
+  import { WORK_ITEMS_TEXTS } from './workItems';
 
   type Props = {
+    provider: WorkItemProvider;
     project: Project;
     currentDraft: string;
     onImport: (imported: ImportedWorkItem) => void;
-    onStatusChange?: (status: AzureDevOpsStatus) => void;
+    onStatusChange?: (status: WorkItemsStatus) => void;
     onClose: () => void;
   };
 
   let {
+    provider,
     project,
     currentDraft,
     onImport,
@@ -29,7 +33,9 @@
     onClose,
   }: Props = $props();
 
-  let status = $state<AzureDevOpsStatus | null>(null);
+  const texts = $derived(WORK_ITEMS_TEXTS[provider]);
+
+  let status = $state<WorkItemsStatus | null>(null);
   let loadingStatus = $state(true);
   let loadError = $state<string | null>(null);
   let changingConnection = $state(false);
@@ -37,6 +43,7 @@
   let actionError = $state<string | null>(null);
   let fieldErrors = $state<Record<string, string>>({});
   let url = $state('');
+  let email = $state('');
   let token = $state('');
 
   let query = $state('');
@@ -53,6 +60,7 @@
 
   let destroyed = false;
   let currentProjectId = untrack(() => project.id);
+  let currentProvider = untrack(() => provider);
   let statusSeq = 0;
   let searchSeq = 0;
   let previewSeq = 0;
@@ -61,6 +69,13 @@
     status?.configured && status.hasToken && !changingConnection
       ? status.configured
       : null,
+  );
+
+  const canKeepToken = $derived(
+    !!status?.hasToken &&
+      (provider === 'azuredevops' ||
+        (url.trim() === (status?.configured?.webUrl ?? '') &&
+          email.trim() === (status?.configured?.email ?? ''))),
   );
 
   function resetState() {
@@ -75,6 +90,7 @@
     actionError = null;
     fieldErrors = {};
     url = '';
+    email = '';
     token = '';
     query = '';
     includeClosed = false;
@@ -88,9 +104,10 @@
     confirmingReplace = false;
   }
 
-  function applyStatus(next: AzureDevOpsStatus) {
+  function applyStatus(next: WorkItemsStatus) {
     status = next;
     url = next.configured?.webUrl ?? next.suggestedUrl ?? '';
+    email = next.configured?.email ?? '';
     token = '';
     fieldErrors = {};
     actionError = null;
@@ -113,11 +130,18 @@
   async function loadStatus() {
     const seq = ++statusSeq;
     const projectId = project.id;
+    const requestProvider = provider;
     loadingStatus = true;
     loadError = null;
     try {
-      const next = await azureDevopsStatus(projectId);
-      if (destroyed || seq !== statusSeq || projectId !== project.id) return;
+      const next = await workItemsStatus(projectId, requestProvider);
+      if (
+        destroyed ||
+        seq !== statusSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       applyStatus(next);
       if (next.configured && next.hasToken) {
         changingConnection = false;
@@ -126,10 +150,21 @@
         changingConnection = false;
       }
     } catch (error) {
-      if (destroyed || seq !== statusSeq || projectId !== project.id) return;
+      if (
+        destroyed ||
+        seq !== statusSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       loadError = toAppError(error).message;
     } finally {
-      if (!destroyed && seq === statusSeq && projectId === project.id) {
+      if (
+        !destroyed &&
+        seq === statusSeq &&
+        projectId === project.id &&
+        requestProvider === provider
+      ) {
         loadingStatus = false;
       }
     }
@@ -149,9 +184,13 @@
 
   $effect(() => {
     const incoming = project.id;
+    const incomingProvider = provider;
     untrack(() => {
-      if (incoming === currentProjectId) return;
+      if (incoming === currentProjectId && incomingProvider === currentProvider) {
+        return;
+      }
       currentProjectId = incoming;
+      currentProvider = incomingProvider;
       resetState();
       void loadStatus();
     });
@@ -159,8 +198,10 @@
 
   async function focusFirstError(errors: Record<string, string>) {
     await tick();
-    if ('url' in errors) document.getElementById('azure-url')?.focus();
-    else if ('token' in errors) document.getElementById('azure-token')?.focus();
+    if ('url' in errors) document.getElementById('work-items-url')?.focus();
+    else if (texts.showEmail && 'email' in errors)
+      document.getElementById('work-items-email')?.focus();
+    else if ('token' in errors) document.getElementById('work-items-token')?.focus();
   }
 
   async function connect() {
@@ -169,15 +210,23 @@
     actionError = null;
     fieldErrors = {};
     const projectId = project.id;
+    const requestProvider = provider;
     const seq = ++statusSeq;
     try {
       const trimmedToken = token.trim();
-      const next = await saveAzureDevops(
-        projectId,
-        url.trim(),
-        trimmedToken === '' ? null : trimmedToken,
-      );
-      if (destroyed || seq !== statusSeq || projectId !== project.id) return;
+      const next = await connectWorkItems(projectId, requestProvider, {
+        url: url.trim(),
+        email:
+          requestProvider === 'azuredevops' ? null : email.trim(),
+        token: trimmedToken === '' ? null : trimmedToken,
+      });
+      if (
+        destroyed ||
+        seq !== statusSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       applyStatus(next);
       changingConnection = false;
       onStatusChange?.(next);
@@ -185,13 +234,24 @@
         void runSearch('', false);
       }
     } catch (error) {
-      if (destroyed || seq !== statusSeq || projectId !== project.id) return;
+      if (
+        destroyed ||
+        seq !== statusSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       const appError = toAppError(error);
       actionError = appError.message;
       fieldErrors = appError.fields ?? {};
       await focusFirstError(fieldErrors);
     } finally {
-      if (!destroyed && seq === statusSeq && projectId === project.id) {
+      if (
+        !destroyed &&
+        seq === statusSeq &&
+        projectId === project.id &&
+        requestProvider === provider
+      ) {
         busy = false;
       }
     }
@@ -203,21 +263,39 @@
     actionError = null;
     fieldErrors = {};
     const projectId = project.id;
+    const requestProvider = provider;
     const seq = ++statusSeq;
     try {
-      const next = await disconnectAzureDevops(projectId);
-      if (destroyed || seq !== statusSeq || projectId !== project.id) return;
+      const next = await disconnectWorkItems(projectId, requestProvider);
+      if (
+        destroyed ||
+        seq !== statusSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       clearResults();
       changingConnection = false;
       applyStatus(next);
       onStatusChange?.(next);
       await tick();
-      document.getElementById('azure-url')?.focus();
+      document.getElementById('work-items-url')?.focus();
     } catch (error) {
-      if (destroyed || seq !== statusSeq || projectId !== project.id) return;
+      if (
+        destroyed ||
+        seq !== statusSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       actionError = toAppError(error).message;
     } finally {
-      if (!destroyed && seq === statusSeq && projectId === project.id) {
+      if (
+        !destroyed &&
+        seq === statusSeq &&
+        projectId === project.id &&
+        requestProvider === provider
+      ) {
         busy = false;
       }
     }
@@ -229,6 +307,7 @@
     if (status?.configured && status.hasToken) {
       changingConnection = false;
       url = status.configured.webUrl;
+      email = status.configured.email ?? '';
       token = '';
     } else {
       onClose();
@@ -239,16 +318,18 @@
     actionError = null;
     fieldErrors = {};
     url = status?.configured?.webUrl ?? status?.suggestedUrl ?? '';
+    email = status?.configured?.email ?? '';
     token = '';
     changingConnection = true;
     void tick().then(() => {
-      document.getElementById('azure-url')?.focus();
+      document.getElementById('work-items-url')?.focus();
     });
   }
 
   async function runSearch(nextQuery: string, nextClosed: boolean) {
     const seq = ++searchSeq;
     const projectId = project.id;
+    const requestProvider = provider;
     query = nextQuery;
     includeClosed = nextClosed;
     searching = true;
@@ -261,19 +342,37 @@
     confirmingReplace = false;
     previewSeq += 1;
     try {
-      const items = await searchAzureWorkItems(
+      const items = await searchWorkItems(
         projectId,
+        requestProvider,
         nextQuery,
         nextClosed,
       );
-      if (destroyed || seq !== searchSeq || projectId !== project.id) return;
+      if (
+        destroyed ||
+        seq !== searchSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       results = items;
     } catch (error) {
-      if (destroyed || seq !== searchSeq || projectId !== project.id) return;
+      if (
+        destroyed ||
+        seq !== searchSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       results = [];
       searchError = toAppError(error).message;
     } finally {
-      if (!destroyed && seq === searchSeq && projectId === project.id) {
+      if (
+        !destroyed &&
+        seq === searchSeq &&
+        projectId === project.id &&
+        requestProvider === provider
+      ) {
         searching = false;
       }
     }
@@ -288,20 +387,38 @@
   async function openItem(item: WorkItemSummary) {
     const seq = ++previewSeq;
     const projectId = project.id;
+    const requestProvider = provider;
     selectedId = item.id;
     preview = null;
     previewError = null;
     previewLoading = true;
     confirmingReplace = false;
     try {
-      const imported = await getAzureWorkItem(projectId, item.id);
-      if (destroyed || seq !== previewSeq || projectId !== project.id) return;
+      const imported = await getWorkItem(projectId, requestProvider, item.id);
+      if (
+        destroyed ||
+        seq !== previewSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       preview = imported;
     } catch (error) {
-      if (destroyed || seq !== previewSeq || projectId !== project.id) return;
+      if (
+        destroyed ||
+        seq !== previewSeq ||
+        projectId !== project.id ||
+        requestProvider !== provider
+      )
+        return;
       previewError = toAppError(error).message;
     } finally {
-      if (!destroyed && seq === previewSeq && projectId === project.id) {
+      if (
+        !destroyed &&
+        seq === previewSeq &&
+        projectId === project.id &&
+        requestProvider === provider
+      ) {
         previewLoading = false;
       }
     }
@@ -330,9 +447,9 @@
   }
 </script>
 
-<section class="azure-work-items" aria-label="Azure DevOps">
+<section class="work-items-panel" aria-label={texts.panelLabel}>
   {#if loadingStatus}
-    <p class="notice" role="status">Leyendo la conexión de Azure DevOps…</p>
+    <p class="notice" role="status">{texts.loading}</p>
   {:else if loadError}
     <div class="notice error" role="alert">
       <p>{loadError}</p>
@@ -340,12 +457,12 @@
     </div>
   {:else if status}
     {#if connection}
-      <div class="azure-browser">
-        <header class="azure-browse-head">
-          <p class="azure-target">
-            <strong>{connection.organization} / {connection.project}</strong>
+      <div class="work-items-browser">
+        <header class="work-items-browse-head">
+          <p class="work-items-target">
+            <strong>{connection.label}</strong>
           </p>
-          <div class="azure-actions">
+          <div class="work-items-actions">
             <button
               type="button"
               disabled={searching || busy}
@@ -366,18 +483,18 @@
           </div>
         </header>
 
-        <div class="azure-search" role="search">
-          <div class="field azure-query-field">
-            <label for="azure-query">Buscar tarea o bug</label>
+        <div class="work-items-search" role="search">
+          <div class="field work-items-query-field">
+            <label for="work-items-query">{texts.searchLabel}</label>
             <input
-              id="azure-query"
+              id="work-items-query"
               type="search"
               bind:value={query}
-              placeholder="Número (#123), texto del título o enlace"
+              placeholder={texts.searchPlaceholder}
               onkeydown={handleQueryKeydown}
             />
           </div>
-          <label class="azure-check">
+          <label class="work-items-check">
             <input type="checkbox" bind:checked={includeClosed} />
             <span>Incluir cerradas</span>
           </label>
@@ -403,18 +520,18 @@
               <p class="muted">No se encontraron tareas.</p>
             {/if}
           {:else}
-            <ul class="azure-results" aria-label="Tareas de Azure DevOps">
+            <ul class="work-items-results" aria-label={texts.resultsLabel}>
               {#each results as item (item.id)}
                 <li>
                   <button
                     type="button"
-                    class="azure-result"
+                    class="work-items-result"
                     class:selected={selectedId === item.id}
                     aria-pressed={selectedId === item.id}
                     onclick={() => void openItem(item)}
                   >
                     <span class="result-top">
-                      <span class="result-id">#{item.id}</span>
+                      <span class="result-id">{item.key}</span>
                       <span class="result-type">{item.itemType}</span>
                       <span class="result-state">{item.state}</span>
                     </span>
@@ -436,9 +553,9 @@
         {:else if previewError}
           <p class="notice error" role="alert">{previewError}</p>
         {:else if preview}
-          <article class="azure-preview" aria-label="Vista previa de la tarea">
+          <article class="work-items-preview" aria-label="Vista previa de la tarea">
             <p class="preview-meta">
-              #{preview.item.id} · {preview.item.itemType} · {preview.item.state}
+              {preview.item.key} · {preview.item.itemType} · {preview.item.state}
             </p>
             <h3>{preview.item.title}</h3>
             {#if preview.item.assignedTo}
@@ -479,7 +596,7 @@
                 {/each}
               </ul>
             {/if}
-            <div class="azure-actions">
+            <div class="work-items-actions">
               <button type="button" class="primary" onclick={useAsRequest}>
                 Usar como petición
               </button>
@@ -491,7 +608,7 @@
                 aria-label="Confirmar sustitución de la petición"
               >
                 <p>Ya tienes texto escrito en la petición.</p>
-                <div class="azure-actions">
+                <div class="work-items-actions">
                   <button type="button" class="primary" onclick={confirmReplace}>
                     Sustituir petición
                   </button>
@@ -510,14 +627,12 @@
         {/if}
       </div>
     {:else}
-      <div class="azure-connect">
-        <p class="hint">
-          Conecta este proyecto a Azure DevOps en modo de solo lectura.
-        </p>
+      <div class="work-items-connect">
+        <p class="hint">{texts.hint}</p>
         <div class="field">
-          <label for="azure-url">Dirección del proyecto</label>
+          <label for="work-items-url">{texts.urlLabel}</label>
           <input
-            id="azure-url"
+            id="work-items-url"
             type="text"
             bind:value={url}
             onkeydown={(event) => {
@@ -525,20 +640,42 @@
             }}
             aria-invalid={fieldErrors.url ? 'true' : undefined}
             aria-describedby={fieldErrors.url
-              ? 'azure-url-help azure-url-error'
-              : 'azure-url-help'}
+              ? 'work-items-url-help work-items-url-error'
+              : 'work-items-url-help'}
           />
-          <p id="azure-url-help" class="hint">
-            Por ejemplo, https://dev.azure.com/organizacion/proyecto
-          </p>
+          <p id="work-items-url-help" class="hint">{texts.urlHelp}</p>
           {#if fieldErrors.url}
-            <p id="azure-url-error" class="field-error">{fieldErrors.url}</p>
+            <p id="work-items-url-error" class="field-error">
+              {fieldErrors.url}
+            </p>
           {/if}
         </div>
+        {#if texts.showEmail}
+          <div class="field">
+            <label for="work-items-email">{texts.emailLabel}</label>
+            <input
+              id="work-items-email"
+              type="email"
+              bind:value={email}
+              onkeydown={(event) => {
+                if (event.key === 'Enter') event.preventDefault();
+              }}
+              aria-invalid={fieldErrors.email ? 'true' : undefined}
+              aria-describedby={fieldErrors.email
+                ? 'work-items-email-error'
+                : undefined}
+            />
+            {#if fieldErrors.email}
+              <p id="work-items-email-error" class="field-error">
+                {fieldErrors.email}
+              </p>
+            {/if}
+          </div>
+        {/if}
         <div class="field">
-          <label for="azure-token">Token de acceso personal</label>
+          <label for="work-items-token">{texts.tokenLabel}</label>
           <input
-            id="azure-token"
+            id="work-items-token"
             type="password"
             autocomplete="off"
             bind:value={token}
@@ -546,21 +683,18 @@
               if (event.key === 'Enter') event.preventDefault();
             }}
             aria-invalid={fieldErrors.token ? 'true' : undefined}
-            aria-describedby="azure-token-help{status.hasToken
-              ? ' azure-token-saved'
-              : ''}{fieldErrors.token ? ' azure-token-error' : ''}"
+            aria-describedby="work-items-token-help{canKeepToken
+              ? ' work-items-token-saved'
+              : ''}{fieldErrors.token ? ' work-items-token-error' : ''}"
           />
-          <p id="azure-token-help" class="hint">
-            Solo lectura («Work Items: Read»). Se guarda en el llavero de macOS
-            y nunca llega a los agentes.
-          </p>
-          {#if status.hasToken}
-            <p id="azure-token-saved" class="hint">
+          <p id="work-items-token-help" class="hint">{texts.tokenHelp}</p>
+          {#if canKeepToken}
+            <p id="work-items-token-saved" class="hint">
               Déjalo vacío para conservar el token actual.
             </p>
           {/if}
           {#if fieldErrors.token}
-            <p id="azure-token-error" class="field-error">
+            <p id="work-items-token-error" class="field-error">
               {fieldErrors.token}
             </p>
           {/if}
@@ -568,7 +702,7 @@
         {#if actionError}
           <p class="notice error" role="alert">{actionError}</p>
         {/if}
-        <div class="azure-actions">
+        <div class="work-items-actions">
           <button
             type="button"
             class="primary"
@@ -596,7 +730,7 @@
 </section>
 
 <style>
-  .azure-work-items {
+  .work-items-panel {
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -609,19 +743,19 @@
     overflow-wrap: anywhere;
   }
 
-  .azure-work-items p {
+  .work-items-panel p {
     margin: 0;
   }
 
-  .azure-browser,
-  .azure-connect {
+  .work-items-browser,
+  .work-items-connect {
     display: flex;
     flex-direction: column;
     gap: 10px;
     min-width: 0;
   }
 
-  .azure-browse-head {
+  .work-items-browse-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -630,12 +764,12 @@
     min-width: 0;
   }
 
-  .azure-target {
+  .work-items-target {
     min-width: 0;
     overflow-wrap: anywhere;
   }
 
-  .azure-actions {
+  .work-items-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -644,7 +778,7 @@
     max-width: 100%;
   }
 
-  .azure-search {
+  .work-items-search {
     display: flex;
     flex-wrap: wrap;
     align-items: flex-end;
@@ -652,13 +786,13 @@
     min-width: 0;
   }
 
-  .azure-query-field {
+  .work-items-query-field {
     flex: 1 1 14rem;
     min-width: 0;
     max-width: 100%;
   }
 
-  .azure-check {
+  .work-items-check {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -668,14 +802,14 @@
     cursor: pointer;
   }
 
-  .azure-check input {
+  .work-items-check input {
     flex: none;
     width: auto;
     min-height: 0;
     margin: 0;
   }
 
-  .azure-results {
+  .work-items-results {
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -685,11 +819,11 @@
     list-style: none;
   }
 
-  .azure-results li {
+  .work-items-results li {
     min-width: 0;
   }
 
-  .azure-result {
+  .work-items-result {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -703,7 +837,7 @@
     overflow-wrap: anywhere;
   }
 
-  .azure-result.selected {
+  .work-items-result.selected {
     border-color: var(--tinta);
   }
 
@@ -734,7 +868,7 @@
     font-size: 12.5px;
   }
 
-  .azure-preview {
+  .work-items-preview {
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -745,17 +879,17 @@
     background: var(--hoja);
   }
 
-  .azure-preview h3,
-  .azure-preview h4 {
+  .work-items-preview h3,
+  .work-items-preview h4 {
     margin: 0;
     overflow-wrap: anywhere;
   }
 
-  .azure-preview h3 {
+  .work-items-preview h3 {
     font-size: 15px;
   }
 
-  .azure-preview h4 {
+  .work-items-preview h4 {
     color: var(--tenue);
     font-size: 12.5px;
     font-weight: 600;
@@ -801,13 +935,13 @@
     border-top: 1px solid var(--linea);
   }
 
-  .azure-work-items :global(.notice) {
+  .work-items-panel :global(.notice) {
     margin: 0;
     font-size: 13px;
   }
 
   @media (max-width: 560px) {
-    .azure-work-items {
+    .work-items-panel {
       padding: 8px 10px;
     }
   }

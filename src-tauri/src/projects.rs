@@ -13,7 +13,7 @@ use harness_core::{
     new_id, suggest, suggest_wants, Check, Models, ProjectConfig, Store, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 use harness_knowledge::{load, Unreadable};
-use harness_work_items::AzureTarget;
+use harness_work_items::{AzureTarget, JiraTarget};
 use harness_workspace::{inspect_source, source_files, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -37,6 +37,9 @@ pub struct Project {
     /// Organización y proyecto de Azure DevOps; el token está en el llavero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub azure_devops: Option<AzureTarget>,
+    /// Sitio, proyecto y cuenta de Jira; el token está en el llavero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jira: Option<JiraTarget>,
 }
 
 /// Resultado de añadir una carpeta como proyecto.
@@ -254,6 +257,7 @@ impl ProjectStore {
             skills: Vec::new(),
             agents: Vec::new(),
             azure_devops: None,
+            jira: None,
         };
         projects.push(project.clone());
         self.save_locked(&projects)?;
@@ -450,6 +454,7 @@ impl ProjectStore {
             skills: stored.skills.clone(),
             agents: stored.agents.clone(),
             azure_devops: stored.azure_devops.clone(),
+            jira: stored.jira.clone(),
         };
 
         let _guard = self.acquire()?;
@@ -457,10 +462,11 @@ impl ProjectStore {
         let Some(slot) = projects.iter_mut().find(|project| project.id == stored.id) else {
             return Err(AppError::not_found("No se encontró el proyecto indicado."));
         };
-        // Las skills, los agentes y Azure DevOps pueden haber cambiado mientras se validaban los demás campos.
+        // Las skills, los agentes y las integraciones pueden haber cambiado mientras se validaban los demás campos.
         updated.skills = slot.skills.clone();
         updated.agents = slot.agents.clone();
         updated.azure_devops = slot.azure_devops.clone();
+        updated.jira = slot.jira.clone();
         *slot = updated.clone();
         self.save_locked(&projects)?;
         Ok(updated)

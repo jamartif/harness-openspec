@@ -63,9 +63,9 @@ pub struct JiraTarget {
   - `3xx` y los demás: como en Azure DevOps, con «Jira».
 - `JiraClient`:
   - `connect(target, token, cancel) -> Result<JiraTarget, WorkItemError>`: con `cloud_id = None`, `GET /rest/api/3/project/{key}`. Si da `Unauthorized` y no es CAPTCHA, pide `tenant_info` **sin credenciales** y repite contra `/ex/jira/{cloudId}`. Devuelve el destino con el que funcionó; si fallan ambos, el primer error. No busca `cloudId` ante otros errores.
-  - `get_item(target, token, reference: &str, cancel) -> Result<WorkItem, _>`: `GET /rest/api/3/issue/{reference}?fields=*all,-comment,-worklog&expand=renderedFields,names`. `reference` es un número o `CLAVE-N`.
+  - `get_item(target, token, reference: &str, cancel) -> Result<WorkItem, _>`: `GET /rest/api/3/issue/{reference}?fields=*all,-comment,-worklog&expand=renderedFields,names`. `reference` es el identificador interno de Jira (`id`, solo cifras) o `CLAVE-N`. Un número **no** se convierte en `{project_key}-N`: eso solo lo hace la búsqueda.
   - `search(target, token, query, include_closed, cancel) -> Result<Vec<WorkItemSummary>, _>`.
-- Referencia directa: `12`, `#12` (→ `{project_key}-12`), `PROJ-12` sin distinguir mayúsculas, `…/browse/PROJ-12` y `?selectedIssue=PROJ-12` en direcciones del propio sitio. Si la clave es de otro proyecto o la tarea no existe, resultado vacío.
+- Referencia directa: `12`, `#12` (→ `{project_key}-12`), `PROJ-12` sin distinguir mayúsculas, `…/browse/PROJ-12` y `?selectedIssue=PROJ-12` en direcciones del propio sitio. Si el enlace es de otro proyecto o la tarea no existe, resultado vacío. Una clave suelta de otro proyecto se busca como texto («UTF-8», «SHA-256»).
 - Texto: `project = "CLAVE" [AND statusCategory != Done] [AND summary ~ "texto*"] ORDER BY updated DESC`, `maxResults=30`, `fields=summary,issuetype,status,assignee`. Los caracteres con significado en la búsqueda (`+ - & | ! ( ) { } [ ] ^ ~ * ? \ / : "` y los de control) pasan a espacio. Si no queda nada, resultado vacío sin llamar a Jira.
 - Normalización:
   - `web_url` = `https://{site}.atlassian.net/browse/{key}`; nunca la `self` de la respuesta.
