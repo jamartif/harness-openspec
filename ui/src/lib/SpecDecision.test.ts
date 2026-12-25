@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import SpecDecision from './SpecDecision.svelte';
@@ -1081,5 +1083,81 @@ describe('SpecDecision: revisarla ahora', () => {
     pending.resolve(true);
     await flushMicrotasks();
     await waitFor(() => expect(review).not.toBeDisabled());
+  });
+});
+
+describe('SpecDecision: gasto al pedir cambios', () => {
+  const calls = [
+    {
+      role: 'drafter' as const,
+      choice: { cli: 'claude' as const, model: 'modelo' },
+      usage: { costUsd: 1.03, inputTokens: null, outputTokens: null },
+      durationMs: 1000,
+      ok: true,
+    },
+    {
+      role: 'reviewer' as const,
+      choice: { cli: 'claude' as const, model: 'modelo' },
+      usage: { costUsd: 2.17, inputTokens: null, outputTokens: null },
+      durationMs: 1000,
+      ok: true,
+    },
+    {
+      role: 'implementer' as const,
+      choice: { cli: 'claude' as const, model: 'modelo' },
+      usage: { costUsd: 3.22, inputTokens: null, outputTokens: null },
+      durationMs: 1000,
+      ok: true,
+    },
+  ];
+
+  it('muestra el gasto y la última ronda solo con el formulario abierto', async () => {
+    const user = userEvent.setup();
+    const view = makeView();
+    view.run.calls = calls;
+    render(SpecDecision, {
+      view,
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    expect(screen.queryByText(/Llevas gastados/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/La última vez/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    const spending = screen.getByText(
+      'Llevas gastados 6,42 USD en esta petición. La última vez, redactarla costó 1,03 USD y revisarla 2,17 USD.',
+    );
+    expect(spending).toHaveClass('hint');
+    expect(spending.tagName).toBe('P');
+  });
+
+  it('no muestra ningún importe si ninguna llamada informa del coste', async () => {
+    const user = userEvent.setup();
+    const view = makeView();
+    view.run.calls = calls.map((call) => ({
+      ...call,
+      usage: { ...call.usage, costUsd: null },
+    }));
+    render(SpecDecision, {
+      view,
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    expect(screen.queryByText(/Llevas gastados/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/La última vez/)).not.toBeInTheDocument();
+  });
+
+  it('envuelve el párrafo para no desbordar en estrecho', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/SpecDecision.svelte'),
+      'utf8',
+    );
+    expect(source).toContain('class="hint spending"');
+    expect(source).toMatch(
+      /\.spending\s*\{[^}]*overflow-wrap:\s*anywhere/,
+    );
   });
 });
