@@ -57,6 +57,7 @@ fn project_with_checks(fixture: &Fixture, checks: &[(&str, &str)]) -> ProjectCon
         .map(|(name, command)| Check {
             name: (*name).to_owned(),
             command: (*command).to_owned(),
+            fix: None,
         })
         .collect();
     project

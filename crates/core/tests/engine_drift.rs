@@ -378,6 +378,7 @@ async fn un_cambio_solo_de_especificaciones_llega_a_la_entrega() {
     project.checks = vec![Check {
         name: "rota".to_owned(),
         command: "false".to_owned(),
+        fix: None,
     }];
     fixture.runner.reply_json("drafter", spec_only_draft());
     fixture.push_happy_reviews();
