@@ -477,6 +477,7 @@ mod tests {
             redrafted: false,
             spec_unreviewed: false,
             diff_fixed: false,
+            retry_edits: false,
             reproduction: None,
             result: None,
             knowledge: None,
@@ -820,6 +821,8 @@ mod tests {
         let result = run.result.unwrap();
         assert!(!result.reproduction_changed);
         assert!(!result.checks[0].timed_out);
+        assert!(!run.retry_edits);
+        assert!(run.project.checks.is_empty());
     }
 
     #[test]

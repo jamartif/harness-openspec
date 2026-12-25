@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use harness_agents::{AgentError, AgentReply, Usage};
-use harness_core::{CoreError, Decision, Phase, ProjectConfig, Run};
+use harness_core::{Check, CoreError, Decision, Phase, ProjectConfig, Run};
 use harness_workspace::Workspace;
 use serde_json::json;
 
@@ -592,9 +592,14 @@ async fn retry_con_proyecto_corrige_preparacion_fallida() {
 }
 
 #[tokio::test]
-async fn retry_con_proyecto_rechaza_si_no_es_preparacion() {
+async fn retry_con_proyecto_en_otra_fase_solo_actualiza_arreglos() {
     let fixture = Fixture::with_config();
-    let project = fixture.project();
+    let mut project = fixture.project();
+    project.checks = vec![Check {
+        name: "formato".to_owned(),
+        command: "exit 0".to_owned(),
+        fix: None,
+    }];
     let run = fixture.start("Petición", project.clone());
     let id = run.id.clone();
     fixture.runner.reply_error(
@@ -605,18 +610,43 @@ async fn retry_con_proyecto_rechaza_si_no_es_preparacion() {
     assert_eq!(failed.phase, Phase::NeedsHelp);
     assert_eq!(failed.help.as_ref().unwrap().resume_phase, Phase::Drafting);
 
-    let run_json = fixture.store.run_dir(&id).unwrap().join("run.json");
-    let before_disk = fs::read(&run_json).unwrap();
-    let before_events = fixture.store.events(&id).unwrap().len();
-    let mut changed = project;
+    let mut changed = project.clone();
     changed.setup = vec!["echo distinto".to_owned()];
+    changed.check_timeout_secs = 999;
+    let mut renamed = changed.checks[0].clone();
+    renamed.name = "otra".to_owned();
+    renamed.fix = Some("no debe copiarse".to_owned());
+    changed.checks.push(renamed);
+    changed.checks[0].fix = Some("formato --arreglar".to_owned());
+
+    let retried = fixture
+        .engine
+        .retry(&id, None, Some(changed), None)
+        .await
+        .unwrap();
+    assert_eq!(retried.phase, Phase::Drafting);
+    assert!(!retried.retry_edits);
+    assert!(retried.help.is_none());
+    assert_eq!(retried.project.setup, project.setup);
+    assert_eq!(
+        retried.project.check_timeout_secs,
+        project.check_timeout_secs
+    );
+    assert_eq!(retried.project.checks.len(), 1);
+    assert_eq!(retried.project.checks[0].command, project.checks[0].command);
+    assert_eq!(
+        retried.project.checks[0].fix.as_deref(),
+        Some("formato --arreglar")
+    );
+    assert_eq!(fixture.store.load(&id).unwrap(), retried);
+
+    let mut other = project.clone();
+    other.repo = fixture.tmp_path().join("otro-repo");
     assert!(matches!(
-        fixture.engine.retry(&id, None, Some(changed), None).await,
+        fixture.engine.retry(&id, None, Some(other), None).await,
         Err(CoreError::WrongPhase)
     ));
-    assert_eq!(fixture.store.load(&id).unwrap(), failed);
-    assert_eq!(fs::read(&run_json).unwrap(), before_disk);
-    assert_eq!(fixture.store.events(&id).unwrap().len(), before_events);
+    assert_eq!(fixture.store.load(&id).unwrap(), retried);
 }
 
 fn shell_quote(text: &str) -> String {

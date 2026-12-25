@@ -30,6 +30,7 @@
     secondsFromMinutes,
     type ConfigFormState,
   } from './config';
+  import { knownFix } from './checkFix';
   import { normalizeEffort } from './effort';
   import { mergeSuggestions } from './suggestions';
   import { unreadableReasonText } from './knowledge';
@@ -365,6 +366,13 @@
     return errorFor(key) ? errorId(key) : undefined;
   }
 
+  function clearFieldError(key: string) {
+    if (!(key in fieldErrors)) return;
+    const next = { ...fieldErrors };
+    delete next[key];
+    fieldErrors = next;
+  }
+
   function fieldElementId(key: string): string | null {
     if (key === 'name') return 'settings-name';
     if (key === 'baseBranch') return 'settings-base-branch';
@@ -375,7 +383,11 @@
     if (key.startsWith('checks.')) {
       const rest = key.slice('checks.'.length);
       const [index, property] = rest.split('.');
-      if (property === 'name' || property === 'command') {
+      if (
+        property === 'name' ||
+        property === 'command' ||
+        property === 'fix'
+      ) {
         return `settings-check-${index}-${property}`;
       }
       return null;
@@ -408,6 +420,7 @@
     form.checks.forEach((_, index) => {
       keys.push(`checks.${index}.name`);
       keys.push(`checks.${index}.command`);
+      keys.push(`checks.${index}.fix`);
     });
     keys.push('checkTimeoutSecs');
     form.documents.forEach((_, index) => keys.push(`documents.${index}`));
@@ -442,12 +455,23 @@
 
   function addCheck() {
     fieldErrors = {};
-    form.checks = [...form.checks, { name: '', command: '' }];
+    form.checks = [...form.checks, { name: '', command: '', fix: '' }];
   }
 
   function removeCheck(index: number) {
     fieldErrors = {};
     form.checks = form.checks.filter((_, position) => position !== index);
+  }
+
+  function updateCheckFix(index: number, value: string) {
+    clearFieldError(`checks.${index}.fix`);
+    form.checks[index].fix = value;
+  }
+
+  async function useSuggestedFix(index: number, fix: string) {
+    updateCheckFix(index, fix);
+    await tick();
+    document.getElementById(`settings-check-${index}-fix`)?.focus();
   }
 
   function updateModel(
@@ -733,54 +757,91 @@
           {#each form.checks as _, index (index)}
             {@const nameKey = `checks.${index}.name`}
             {@const commandKey = `checks.${index}.command`}
-            <div class="check-row">
-              <div class="field">
-                <label
-                  class="visually-hidden"
-                  for={`settings-check-${index}-name`}
+            {@const fixKey = `checks.${index}.fix`}
+            {@const fixValue = form.checks[index].fix ?? ''}
+            {@const suggestedFix = knownFix(form.checks[index].command)}
+            <div class="check-item">
+              <div class="check-row">
+                <div class="field">
+                  <label
+                    class="visually-hidden"
+                    for={`settings-check-${index}-name`}
+                  >
+                    Nombre de la comprobación {index + 1}
+                  </label>
+                  <input
+                    id={`settings-check-${index}-name`}
+                    type="text"
+                    bind:value={form.checks[index].name}
+                    oninput={() => clearFieldError(nameKey)}
+                    aria-invalid={errorFor(nameKey) ? 'true' : undefined}
+                    aria-describedby={describedBy(nameKey)}
+                  />
+                  {#if errorFor(nameKey)}
+                    <p id={errorId(nameKey)} class="field-error">
+                      {errorFor(nameKey)}
+                    </p>
+                  {/if}
+                </div>
+                <div class="field">
+                  <label
+                    class="visually-hidden"
+                    for={`settings-check-${index}-command`}
+                  >
+                    Comando de la comprobación {index + 1}
+                  </label>
+                  <input
+                    id={`settings-check-${index}-command`}
+                    type="text"
+                    bind:value={form.checks[index].command}
+                    oninput={() => clearFieldError(commandKey)}
+                    aria-invalid={errorFor(commandKey) ? 'true' : undefined}
+                    aria-describedby={describedBy(commandKey)}
+                  />
+                  {#if errorFor(commandKey)}
+                    <p id={errorId(commandKey)} class="field-error">
+                      {errorFor(commandKey)}
+                    </p>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  onclick={() => removeCheck(index)}
+                  aria-label={`Quitar comprobación ${index + 1}`}
                 >
-                  Nombre de la comprobación {index + 1}
+                  Quitar
+                </button>
+              </div>
+              <div class="field check-fix">
+                <label for={`settings-check-${index}-fix`}>
+                  Orden para arreglarla (opcional)
                 </label>
-                <input
-                  id={`settings-check-${index}-name`}
-                  type="text"
-                  bind:value={form.checks[index].name}
-                  aria-invalid={errorFor(nameKey) ? 'true' : undefined}
-                  aria-describedby={describedBy(nameKey)}
-                />
-                {#if errorFor(nameKey)}
-                  <p id={errorId(nameKey)} class="field-error">
-                    {errorFor(nameKey)}
+                <div class="fix-line">
+                  <input
+                    id={`settings-check-${index}-fix`}
+                    type="text"
+                    value={fixValue}
+                    oninput={(event) =>
+                      updateCheckFix(index, event.currentTarget.value)}
+                    aria-invalid={errorFor(fixKey) ? 'true' : undefined}
+                    aria-describedby={describedBy(fixKey)}
+                  />
+                  {#if fixValue.trim() === '' && suggestedFix !== null}
+                    <button
+                      type="button"
+                      onclick={() =>
+                        void useSuggestedFix(index, suggestedFix)}
+                    >
+                      Usar «{suggestedFix}»
+                    </button>
+                  {/if}
+                </div>
+                {#if errorFor(fixKey)}
+                  <p id={errorId(fixKey)} class="field-error">
+                    {errorFor(fixKey)}
                   </p>
                 {/if}
               </div>
-              <div class="field">
-                <label
-                  class="visually-hidden"
-                  for={`settings-check-${index}-command`}
-                >
-                  Comando de la comprobación {index + 1}
-                </label>
-                <input
-                  id={`settings-check-${index}-command`}
-                  type="text"
-                  bind:value={form.checks[index].command}
-                  aria-invalid={errorFor(commandKey) ? 'true' : undefined}
-                  aria-describedby={describedBy(commandKey)}
-                />
-                {#if errorFor(commandKey)}
-                  <p id={errorId(commandKey)} class="field-error">
-                    {errorFor(commandKey)}
-                  </p>
-                {/if}
-              </div>
-              <button
-                type="button"
-                onclick={() => removeCheck(index)}
-                aria-label={`Quitar comprobación ${index + 1}`}
-              >
-                Quitar
-              </button>
             </div>
           {/each}
           <button type="button" onclick={addCheck}>Añadir comprobación</button>
@@ -1209,6 +1270,40 @@
   .row > button,
   .check-row > button {
     min-height: 38px;
+  }
+
+  .check-item {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .check-item + .check-item {
+    margin-top: 10px;
+    border-top: 1px solid var(--linea);
+    padding-top: 18px;
+  }
+
+  .fix-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .fix-line input {
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+
+  .fix-line button {
+    flex: none;
+    max-width: 100%;
+    min-height: 38px;
+    text-align: left;
+    overflow-wrap: anywhere;
   }
 
   .column-names {

@@ -186,6 +186,7 @@ impl Engine {
             redrafted: false,
             spec_unreviewed: false,
             diff_fixed: false,
+            retry_edits: false,
             reproduction: None,
             result: None,
             knowledge: None,
@@ -685,6 +686,19 @@ impl Engine {
         let Some(help) = run.help.take() else {
             return Err(CoreError::WrongPhase);
         };
+        let preserve_edits = !help.token_limit
+            && match &help.resume_phase {
+                Phase::Implementing { task, .. } => {
+                    run.change
+                        .as_ref()
+                        .and_then(|change| change.tasks.get(*task))
+                        .and_then(|task| task.last_failure.as_deref())
+                        == Some(help.detail.as_str())
+                }
+                _ => false,
+            };
+        let from_preparing = help.resume_phase == Phase::Preparing;
+        run.retry_edits = preserve_edits;
         run.phase = match help.resume_phase {
             Phase::Implementing { task, .. } => Phase::Implementing { task, attempt: 1 },
             other => other,
@@ -693,7 +707,17 @@ impl Engine {
             run.models = models;
         }
         if let Some(project) = project {
-            run.project = project;
+            if from_preparing {
+                run.project = project;
+            } else {
+                for check in &mut run.project.checks {
+                    if let Some(current) = project.checks.iter().find(|current| {
+                        current.name == check.name && current.command == check.command
+                    }) {
+                        check.fix = current.fix.clone();
+                    }
+                }
+            }
         }
         run.tokens_accepted = run.tokens_used();
         agents::assign_task_agents(&mut run);
@@ -974,10 +998,7 @@ fn same_repo(left: &Path, right: &Path) -> bool {
 }
 
 fn project_is_allowed(run: &Run, project: &ProjectConfig) -> bool {
-    run.phase == Phase::NeedsHelp
-        && run.help.as_ref().is_some_and(|help| {
-            help.resume_phase == Phase::Preparing && same_repo(&project.repo, &run.project.repo)
-        })
+    same_repo(&project.repo, &run.project.repo)
 }
 
 fn phase_label(phase: &Phase) -> &'static str {

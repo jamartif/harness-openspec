@@ -45,6 +45,7 @@ fn check(name: &str, command: &str) -> Check {
     Check {
         name: name.to_string(),
         command: command.to_string(),
+        fix: None,
     }
 }
 

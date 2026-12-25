@@ -1535,10 +1535,12 @@ impl RunManager {
                 .help
                 .as_ref()
                 .is_some_and(|help| help.resume_phase == Phase::Preparing);
-        let project = if resume_preparing {
-            match self.inner.projects.find_by_repo(&snapshot.project.repo)? {
-                Some(project) => {
-                    let mut config = project.config;
+        // Desde la preparación el motor usa toda la configuración; en las demás fases,
+        // solo las órdenes de arreglo.
+        let project = match self.inner.projects.find_by_repo(&snapshot.project.repo)? {
+            Some(project) => {
+                let mut config = project.config;
+                if resume_preparing {
                     let branches = self.inner.projects.branches(&project.id).await?;
                     if branches
                         .branches
@@ -1547,12 +1549,10 @@ impl RunManager {
                     {
                         config.base_branch = snapshot.project.base_branch.clone();
                     }
-                    Some(config)
                 }
-                None => None,
+                Some(config)
             }
-        } else {
-            None
+            None => None,
         };
         self.run_and_continue(&snapshot, id, RETRY_BUSY, || async {
             self.inner.engine.retry(id, models, project, agents).await?;
@@ -2586,6 +2586,101 @@ mod tests {
 
         commands::pause_run(&env.manager, &id).await.unwrap();
         commands::discard_run(&env.manager, &id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reintentar_con_la_orden_de_arreglo_recien_guardada_termina_sin_agente() {
+        let env = TestEnv::new();
+        let mut project = add_project(&env.manager, &env.repo).await;
+        project.config.checks = vec![harness_core::Check {
+            name: "formato".to_owned(),
+            command: "! grep -q MAL src/app.js".to_owned(),
+            fix: None,
+        }];
+        let project = commands::update_project(&env.manager, project)
+            .await
+            .unwrap();
+        env.runner.reply_json(
+            "drafter",
+            draft_json(
+                "mejora",
+                "Mejora",
+                vec![task_json("Aplicar", "Hazla.", &["src/app.js"])],
+            ),
+        );
+        env.push_happy_reviews();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+        for _ in 0..2 {
+            env.runner.push(
+                "implementer",
+                FakeStep::Act {
+                    action: Arc::new(|req| {
+                        write_file(&req.cwd, "src/app.js", "export const total = 11; // MAL\n");
+                    }),
+                    reply: Ok(agent_reply_json(json!({"ok": true}))),
+                },
+            );
+        }
+        commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::Approve { tree: view.tree },
+        )
+        .await
+        .unwrap();
+        wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
+        let implementers = || {
+            env.runner
+                .requests()
+                .iter()
+                .filter(|request| request.function == "implementer")
+                .count()
+        };
+        assert_eq!(implementers(), 2);
+
+        let mut updated = project.clone();
+        updated.config.checks[0].fix =
+            Some("sed 's| // MAL||' src/app.js > nuevo && mv nuevo src/app.js".to_owned());
+        updated.config.check_timeout_secs = 99;
+        commands::update_project(&env.manager, updated.clone())
+            .await
+            .unwrap();
+        env.runner
+            .reply_json("diff", review_json("Se puede entregar.", vec![]));
+        commands::retry_run(&env.manager, &id, None, None)
+            .await
+            .unwrap();
+        let run = wait_phase(&env.manager, &id, Phase::AwaitingResult).await;
+        assert_eq!(implementers(), 2, "el reintento no llama al agente");
+        assert_eq!(run.project.checks, updated.config.checks);
+        assert_eq!(
+            run.project.check_timeout_secs,
+            project.config.check_timeout_secs
+        );
+        assert!(!run.retry_edits);
+        assert_eq!(
+            fs::read_to_string(
+                env.store
+                    .workspace_dir(&id)
+                    .unwrap()
+                    .join("work/src/app.js")
+            )
+            .unwrap(),
+            "export const total = 11;\n"
+        );
     }
 
     #[tokio::test]

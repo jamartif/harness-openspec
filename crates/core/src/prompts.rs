@@ -831,6 +831,7 @@ mod tests {
         let checks = vec![Check {
             name: "tests".to_owned(),
             command: "node --test".to_owned(),
+            fix: None,
         }];
         let first = implement(&change, 1, 2, &task, &checks, None, "").unwrap();
         assert!(first.contains("CAMBIO: Envío gratis"));
@@ -921,10 +922,12 @@ mod tests {
                 Check {
                     name: "lint".to_owned(),
                     command: "npm run lint".to_owned(),
+                    fix: None,
                 },
                 Check {
                     name: "test".to_owned(),
                     command: "npm test".to_owned(),
+                    fix: None,
                 },
             ]),
             "- lint: npm run lint\n- test: npm test"
@@ -950,6 +953,7 @@ mod tests {
         let checks = vec![Check {
             name: "tests".to_owned(),
             command: "node --test".to_owned(),
+            fix: None,
         }];
         let old_bug = DRAFT_BUG.replace("{{documents}}", "");
         let expected_bug = render(
@@ -987,6 +991,7 @@ mod tests {
         let checks = vec![Check {
             name: "tests".to_owned(),
             command: "node --test".to_owned(),
+            fix: None,
         }];
         let bug_prompt =
             draft_bug_with_documents("Petición", &checks, DraftStage::Fresh, "", "", &base)
@@ -1013,6 +1018,7 @@ mod tests {
         let checks = vec![Check {
             name: "tests".to_owned(),
             command: "node --test".to_owned(),
+            fix: None,
         }];
         for prompt in [
             draft_with_scope("Petición", "", "", "", &base).unwrap(),
@@ -1251,6 +1257,7 @@ mod tests {
         let checks = vec![Check {
             name: "tests".to_owned(),
             command: "node --test".to_owned(),
+            fix: None,
         }];
         let fresh = draft_bug("Arregla el total", &checks, DraftStage::Fresh, "").unwrap();
         assert!(fresh.contains("Arregla el total"));

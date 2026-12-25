@@ -471,6 +471,7 @@ async fn implementar_recibe_bloque_en_reintentos_y_refuerzo() {
     project.checks = vec![Check {
         name: "sin-roto".to_owned(),
         command: "! grep -q roto src/app.js".to_owned(),
+        fix: None,
     }];
     fixture.runner.reply_json(
         "drafter",
@@ -568,6 +569,7 @@ async fn reproduccion_recibe_bloque_sin_documentos_y_su_revisor_no() {
     project.checks = vec![Check {
         name: "tests".to_owned(),
         command: HAPPY_CHECK.to_owned(),
+        fix: None,
     }];
     fixture
         .runner

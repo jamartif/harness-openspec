@@ -182,4 +182,48 @@ describe('mergeSuggestions', () => {
 
     expect(current).toEqual(snapshot);
   });
+
+  it('conserva el arreglo de lo existente y completa el de los formateadores propuestos', () => {
+    const current = {
+      setup: [],
+      checks: [
+        {
+          name: 'formato',
+          command: 'cargo fmt --all --check',
+          fix: 'cargo fmt --all',
+        },
+      ],
+    };
+
+    const result = mergeSuggestions(current, {
+      setup: [],
+      checks: [
+        {
+          name: 'ui',
+          command: 'cd ui && npx prettier --check .',
+        },
+        {
+          name: 'estilo',
+          command: 'black --check .',
+          fix: 'black --quiet .',
+        },
+        { name: 'tests', command: 'npm test' },
+      ],
+    });
+
+    expect(result.checks).toEqual([
+      {
+        name: 'formato',
+        command: 'cargo fmt --all --check',
+        fix: 'cargo fmt --all',
+      },
+      {
+        name: 'ui',
+        command: 'cd ui && npx prettier --check .',
+        fix: 'cd ui && npx prettier --write .',
+      },
+      { name: 'estilo', command: 'black --check .', fix: 'black --quiet .' },
+      { name: 'tests', command: 'npm test' },
+    ]);
+  });
 });

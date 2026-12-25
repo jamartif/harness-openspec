@@ -378,9 +378,22 @@ impl ProjectStore {
                     "El comando de la comprobación es obligatorio.".to_owned(),
                 );
             }
+            let fix = check
+                .fix
+                .as_deref()
+                .map(str::trim)
+                .filter(|fix| !fix.is_empty())
+                .map(str::to_owned);
+            if fix.as_deref().is_some_and(|fix| fix.contains(['\n', '\r'])) {
+                fields.insert(
+                    format!("checks.{index}.fix"),
+                    "La orden de arreglo debe ir en una sola línea.".to_owned(),
+                );
+            }
             checks.push(Check {
                 name: check_name,
                 command,
+                fix,
             });
         }
 
@@ -885,14 +898,17 @@ mod tests {
             Check {
                 name: " ".to_owned(),
                 command: " ".to_owned(),
+                fix: None,
             },
             Check {
                 name: "tests".to_owned(),
                 command: "node --test".to_owned(),
+                fix: None,
             },
             Check {
                 name: " tests ".to_owned(),
                 command: " ".to_owned(),
+                fix: None,
             },
         ];
         invalid.config.check_timeout_secs = 9;
@@ -937,6 +953,7 @@ mod tests {
         valid.config.checks = vec![Check {
             name: " tests ".to_owned(),
             command: " node --test ".to_owned(),
+            fix: None,
         }];
         valid.config.check_timeout_secs = 14400;
         valid.models.drafter.model = "  modelo-d  ".to_owned();
@@ -953,6 +970,7 @@ mod tests {
             vec![Check {
                 name: "tests".to_owned(),
                 command: "node --test".to_owned(),
+                fix: None,
             }]
         );
         assert_eq!(updated.config.check_timeout_secs, 14400);
@@ -973,6 +991,35 @@ mod tests {
         let saved = store.update(no_checks).await.unwrap();
         assert!(saved.config.checks.is_empty());
         assert_eq!(saved.config.check_timeout_secs, 10);
+    }
+
+    #[tokio::test]
+    async fn la_orden_de_arreglo_se_recorta_se_omite_vacia_y_va_en_una_linea() {
+        let env = TestEnv::new();
+        let store = ProjectStore::new(&env.root);
+        let mut project = store.add(env.repo.to_str().unwrap()).await.unwrap().project;
+        let check = |name: &str, fix: &str| Check {
+            name: name.to_owned(),
+            command: "true".to_owned(),
+            fix: Some(fix.to_owned()),
+        };
+
+        project.config.checks = vec![check("formato", "  cargo fmt --all  "), check("tests", " ")];
+        let saved = store.update(project.clone()).await.unwrap();
+        assert_eq!(
+            saved.config.checks[0].fix.as_deref(),
+            Some("cargo fmt --all")
+        );
+        assert_eq!(saved.config.checks[1].fix, None);
+        assert_eq!(store.get(&project.id).unwrap(), saved);
+
+        project.config.checks = vec![check("formato", "una\notra")];
+        let err = store.update(project).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(
+            err.fields.unwrap().keys().collect::<Vec<_>>(),
+            vec!["checks.0.fix"]
+        );
     }
 
     #[tokio::test]
@@ -1081,14 +1128,17 @@ mod tests {
                     Check {
                         name: "lint".to_owned(),
                         command: "npm run lint".to_owned(),
+                        fix: None,
                     },
                     Check {
                         name: "test".to_owned(),
                         command: "npm run test".to_owned(),
+                        fix: None,
                     },
                     Check {
                         name: "tests".to_owned(),
                         command: "cargo test".to_owned(),
+                        fix: None,
                     },
                 ],
             }
@@ -1158,6 +1208,7 @@ mod tests {
                 checks: vec![Check {
                     name: "test".to_owned(),
                     command: "npm run test".to_owned(),
+                    fix: None,
                 }],
             }
         );

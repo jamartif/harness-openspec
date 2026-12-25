@@ -221,10 +221,12 @@ async fn preparacion_avisa_suciedad_resetea_y_guarda_baseline() {
         Check {
             name: "fallo".to_owned(),
             command: "printf 'fallo viejo'; exit 1".to_owned(),
+            fix: None,
         },
         Check {
             name: "bien".to_owned(),
             command: "test ! -e generado-setup.txt && echo 'ok' > generado-check.txt".to_owned(),
+            fix: None,
         },
     ];
     let run = fixture.start("Petición", project);

@@ -156,6 +156,7 @@ async fn test_roto_reintento_conserva_ediciones_y_recibe_salida() {
     project.checks = vec![Check {
         name: "tests".to_owned(),
         command: "grep -q export src/app.js || { echo FALLO-DEL-TEST; exit 1; }".to_owned(),
+        fix: None,
     }];
     let draft = draft_json(
         "cambio",
@@ -212,7 +213,7 @@ async fn test_roto_reintento_conserva_ediciones_y_recibe_salida() {
 }
 
 #[tokio::test]
-async fn dos_fallos_piden_ayuda_sin_commit_y_retry_parte_de_limpio() {
+async fn dos_fallos_piden_ayuda_y_retry_conserva_lo_hecho() {
     let fixture = Fixture::with_config();
     let allow = fixture.tmp_path().join("permitir");
     let allow_text = allow.display().to_string();
@@ -222,6 +223,7 @@ async fn dos_fallos_piden_ayuda_sin_commit_y_retry_parte_de_limpio() {
         command: format!(
             "if [ -f '{allow_text}' ]; then exit 0; fi; grep -q export src/app.js || {{ echo ROTO-SIEMPRE; exit 1; }}"
         ),
+        fix: None,
     }];
     let draft = draft_json(
         "cambio",
@@ -275,23 +277,7 @@ async fn dos_fallos_piden_ayuda_sin_commit_y_retry_parte_de_limpio() {
     );
 
     write_file(fixture.tmp_path(), "permitir", "ok\n");
-    fixture.runner.push(
-        "implementer",
-        action_step(|req| {
-            assert_eq!(
-                fs::read_to_string(req.cwd.join("src/app.js")).unwrap(),
-                "export const total = 10;\n"
-            );
-            assert!(
-                !req.prompt.contains("EL INTENTO ANTERIOR FALLÓ"),
-                "{}",
-                req.prompt
-            );
-            write_file(&req.cwd, "src/app.js", "bueno\n");
-        }),
-    );
     fixture.push_happy_diff();
-
     let retried = fixture.engine.retry(&id, None, None, None).await.unwrap();
     assert_eq!(
         retried.phase,
@@ -300,15 +286,21 @@ async fn dos_fallos_piden_ayuda_sin_commit_y_retry_parte_de_limpio() {
             attempt: 1
         }
     );
+    assert!(retried.retry_edits);
     assert!(retried.help.is_none());
     let done = advance_ok(&fixture.engine, &id).await;
     assert_eq!(done.phase, Phase::AwaitingResult, "help: {:?}", done.help);
+    assert_eq!(fixture.runner.requests_for("implementer").len(), 2);
     assert_eq!(
         fs::read_to_string(work.join("src/app.js")).unwrap(),
-        "bueno\n"
+        "malo2\n"
     );
-    assert_eq!(fixture.runner.requests_for("implementer").len(), 3);
     assert!(done.change.unwrap().tasks[0].commit.is_some());
+    assert!(events_text(&fixture.store, &id)
+        .contains("Tarea 1: lo que había ya pasa las comprobaciones"));
+    let last = done.attempts.last().unwrap();
+    assert!(last.passed);
+    assert_eq!(last.attempt, 1);
 }
 
 #[tokio::test]
@@ -318,6 +310,7 @@ async fn comprobacion_ya_fallaba_no_bloquea_y_queda_senalada() {
     project.checks = vec![Check {
         name: "vieja".to_owned(),
         command: "echo fallo-viejo; exit 1".to_owned(),
+        fix: None,
     }];
     let run = to_awaiting_result(&fixture, project, "Cambio", "src/app.js", "nuevo\n").await;
     let result = run.result.as_ref().unwrap();
@@ -449,6 +442,7 @@ async fn archivos_generados_por_comprobaciones_fuera_del_commit() {
     project.checks = vec![Check {
         name: "genera".to_owned(),
         command: "echo temporal > generado-check.txt; echo ok".to_owned(),
+        fix: None,
     }];
     let run = to_awaiting_result(&fixture, project, "Cambio", "src/app.js", "implementado\n").await;
     let id = run.id.clone();
@@ -683,6 +677,7 @@ async fn cierre_en_intento_2_resetea_y_lleva_ultimo_fallo_en_el_prompt() {
         command: format!(
             "if [ -f '{allow_text}' ]; then exit 0; fi; grep -q export src/app.js || {{ echo FALLO-INTENTO-UNO; exit 1; }}"
         ),
+        fix: None,
     }];
     let draft = draft_json(
         "cambio",
@@ -938,6 +933,7 @@ async fn cancelacion_durante_comprobaciones_conserva_fase() {
         command: format!(
             "if grep -q listo src/app.js; then if [ -f '{allow_text}' ]; then echo ok; else touch empezado-check; sleep 30; fi; else exit 0; fi"
         ),
+        fix: None,
     }];
     let draft = draft_json(
         "cambio",
@@ -1000,6 +996,7 @@ async fn revision_del_diff_carpeta_env_y_cita_valida_en_cambios_diff() {
     project.checks = vec![Check {
         name: "ok".to_owned(),
         command: "echo ok".to_owned(),
+        fix: None,
     }];
     let draft = draft_json(
         "cambio",
@@ -1248,6 +1245,7 @@ async fn ajuste_de_codigo_anade_tarea_y_la_implementa() {
     project.checks = vec![Check {
         name: "ok".to_owned(),
         command: "echo ok".to_owned(),
+        fix: None,
     }];
     let run = to_awaiting_result(&fixture, project, "Inicial", "src/app.js", "primera\n").await;
     let id = run.id.clone();
@@ -1314,6 +1312,7 @@ async fn cambio_de_lo_especificado_conserva_codigo_y_termina_entregado() {
     project.checks = vec![Check {
         name: "ok".to_owned(),
         command: "echo ok".to_owned(),
+        fix: None,
     }];
     let before = snapshot_repo(&fixture.repo);
     let draft1 = draft_json_with_proposal(
