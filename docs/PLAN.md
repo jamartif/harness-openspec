@@ -141,7 +141,7 @@ crates/runner         ejecución de procesos con límite y limpieza
 crates/agents         interfaz común + adaptadores de Claude, Codex, Copilot y OpenCode
 crates/knowledge      extracción, índice y búsqueda de documentos
 crates/workspace      copia privada, commits, diff y entrega
-crates/work-items     tareas y bugs externos en modo lectura (Azure DevOps; después, Jira)
+crates/work-items     tareas y bugs externos en modo lectura (Azure DevOps y Jira Cloud)
 ```
 
 **Qué se reutiliza de Ariadna**
@@ -156,7 +156,7 @@ Se enlazarían fijados a un commit, sin copiar el código.
 
 - En el repositorio del proyecto: `openspec/`, versionado y visible para el equipo.
 - En `~/Library/Application Support`: una carpeta por ejecución con su estado, eventos, revisiones y uso, y la caché de documentos.
-- En el llavero de macOS: solo el token de Azure DevOps (y los de futuras integraciones). Las de los modelos las gestiona cada CLI.
+- En el llavero de macOS: solo los tokens de Azure DevOps y Jira. Las de los modelos las gestiona cada CLI.
 
 Cada paso se guarda antes de avanzar, para poder cerrar la app y reanudar. Una aprobación queda ligada a la huella de los artefactos: si cambian, caduca.
 
@@ -425,9 +425,19 @@ Terminado: `add-azure-devops-read`
 
 **Comprobado en la ventana** (25-12-2026) contra un servidor local que imita la API: token rechazado, dirección ajena, búsqueda, importación, reinicio y desconexión, que borra el token del llavero. **Sin comprobar** todavía con una organización real de Azure DevOps.
 
+#### 7.2 Leer tareas de Jira Cloud
+
+Terminado: `add-jira-read`
+
+- Mismo buscador, vista previa e importación que Azure DevOps. Un proyecto puede tener los dos conectados.
+- Admite tokens de API con permisos (van por `api.atlassian.com`) y sin ellos (van al sitio); la app averigua cuál es al conectar.
+- En los proyectos públicos, Jira contesta como anónimo aunque la credencial no valga: se detecta y no se guarda la conexión.
+- El token guardado solo se reutiliza con el mismo sitio y el mismo correo.
+
+**Comprobado en la ventana** (25-12-2026): rechazo de una credencial inventada en un Jira Cloud real, y conexión, búsqueda, importación, reinicio y desconexión contra un servidor local que sirve tareas reales de un proyecto público. **Sin comprobar** con una cuenta real. Jira Data Center no está cubierto.
+
 #### Después
 
-- Jira, sobre el mismo `crates/work-items`.
 - Publicar comentarios y estados, siempre con confirmación.
 - También: creación de *pull requests*.
 

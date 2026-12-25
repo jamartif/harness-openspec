@@ -62,8 +62,8 @@ The system SHALL permitir quitar un proyecto de la lista sin borrar su repositor
 - **THEN** no se quita y se pide cancelar antes la comprobación
 
 #### Scenario: Limpiar credencial al desconectar o quitar
-- **WHEN** el usuario desconecta Azure DevOps o quita el proyecto
-- **THEN** se borra del llavero el token guardado para ese proyecto
+- **WHEN** el usuario desconecta Azure DevOps o Jira, o quita el proyecto
+- **THEN** se borra del llavero el token de esa integración, o los de todas al quitar el proyecto
 
 ### Requirement: Riesgos a la vista
 The system SHALL avisar, donde se configuran las comprobaciones, de que ejecutan código escrito por agentes con los permisos del usuario, y de que el código del proyecto se envía a los proveedores de los modelos elegidos.
