@@ -421,6 +421,8 @@ Al rehacer una propuesta, el revisor de diseño volvía a leerlo todo: en una pe
 
 **Medido** (25-12-2026, rondas guardadas de Ariadna): la ronda repetida baja de unos 1,92 $ a 1,19 $. Un primer texto ahorraba un 65 %, pero dejó pasar un bloqueante una de dos veces y se descartó. La muestra es pequeña: hay que vigilarlo en uso real.
 
+**Comprobado en la ventana** (25-12-2026, con Claude Sonnet y Codex): un hallazgo pendiente conserva su ronda y se puede marcar; al corregirlo aparece como resuelto con su motivo. La prueba descubrió que un cambio pequeño en una propuesta corta acababa en revisión entera; ahora se decide por la parte de texto nuevo.
+
 **Mapa de código, probado y aparcado:** un índice local de archivos y símbolos para el redactor ahorraba un 28 % en la primera redacción, pero cerca de un 7 % por petición.
 
 #### 6.7 Siguientes mejoras
@@ -431,6 +433,7 @@ Salen de las tres primeras peticiones reales, en este orden:
 2. Descartar un hallazgo («No es un problema») para que no vuelva en la siguiente ronda.
 3. Rehacer la propuesta sin revisarla otra vez cuando el cambio es pequeño.
 4. Ver lo gastado y lo que suele costar otra ronda al pedir cambios.
+5. Decir al redactor que un requisito no puede pasar de 500 caracteres: un modelo ligero falló dos veces por eso y la ejecución se detuvo.
 
 ### Fase 7 — Integraciones
 
