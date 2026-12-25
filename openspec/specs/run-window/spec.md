@@ -345,3 +345,10 @@ The system SHALL indicar en cada hallazgo que viene de una ronda anterior desde 
 #### Scenario: Hallazgos resueltos
 - **WHEN** la última ronda da por resueltos dos hallazgos
 - **THEN** un desplegable «Resueltos en esta ronda (2)» muestra cada problema y por qué se considera resuelto
+
+### Requirement: Comprobaciones de partida en marcha
+The system SHALL indicar que las comprobaciones de partida siguen ejecutándose mientras no haya resultado.
+
+#### Scenario: Abrir las comprobaciones mientras se redacta
+- **WHEN** el usuario abre las comprobaciones y todavía no han terminado
+- **THEN** ve que se están comprobando mientras se prepara la propuesta
