@@ -385,6 +385,7 @@ En el segundo cambio de Ariadna se pidió en el texto partir de otra rama. La ap
 ### Futuro — Integraciones
 
 - Jira y Azure DevOps se conectan a `crates/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.
+- Se empieza por Azure DevOps; Jira, después.
 - Primero, importar en modo lectura. Después, publicar comentarios y estados, siempre con confirmación.
 - También: creación de *pull requests*.
 
