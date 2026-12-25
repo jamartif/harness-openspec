@@ -4,13 +4,13 @@ La guía de prueba de las correcciones, `prueba-correcciones.md`, tiene erratas:
 
 ## What Changes
 
-En `prueba-correcciones.md`:
+En `prueba-correcciones.md`, que hoy es texto plano sin encabezado Markdown ni negritas, con el título en la primera línea y los pasos en las líneas 5 y 6:
 
 - Se cambia el título «Guia de prueba» por «Guía de prueba».
 - Se cambia «Esta pagina explica como probar las correcciones.» por «Esta página explica cómo probar las correcciones.».
 - Se añade, entre «Paso 1: abrir la app.» y «Paso 3: crear una petición.», la línea «Paso 2: elegir el proyecto.» en texto normal, sin negrita ni formato adicional.
 
-El resto del archivo («Paso 1: abrir la app.» y «Paso 3: crear una petición.») se mantiene tal cual. No se toca ningún otro archivo ni código de la aplicación.
+El resto del archivo («Paso 1: abrir la app.», «Paso 3: crear una petición.», líneas en blanco y cualquier formato existente, como encabezado o negrita, si lo hubiera) se conserva tal cual. No se exige eliminar formato en negrita. No se toca ningún otro archivo ni código de la aplicación.
 
 ## Capabilities
 

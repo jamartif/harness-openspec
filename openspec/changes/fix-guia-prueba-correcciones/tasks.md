@@ -1,7 +1,7 @@
 ## 1. Implementación
 
 - [ ] 1.1 Corregir tildes y añadir el paso 2 en la guía de prueba
-  Edita solo `prueba-correcciones.md` y deja exactamente este contenido (respetando las líneas en blanco):
+  Edita solo `prueba-correcciones.md`. Cambia únicamente las tildes de la línea 1 («Guia» a «Guía») y de la línea 3 («pagina» a «página» y «como» a «cómo»), de modo que queden «Guía de prueba» y «Esta página explica cómo probar las correcciones.». Inserta entre la línea «Paso 1: abrir la app.» y la línea «Paso 3: crear una petición.» la línea «Paso 2: elegir el proyecto.» en texto normal, sin negrita, sin asteriscos ni etiquetas HTML, con «elegir» en minúscula. Conserva intacto el resto del archivo: el texto de Paso 1 y Paso 3, las líneas en blanco, los saltos de línea y cualquier encabezado o negrita existente; no reformatees ni elimines formato. En la copia actual, que es texto plano sin encabezado Markdown ni negritas, el resultado debe ser exactamente:
   
   ```
   Guía de prueba
@@ -13,10 +13,4 @@
   Paso 3: crear una petición.
   ```
   
-  Detalles:
-  - El título pasa de «Guia de prueba» a «Guía de prueba».
-  - La línea de explicación pasa a ser «Esta página explica cómo probar las correcciones.» (tildes en «página» y «cómo»).
-  - Se añade la línea «Paso 2: elegir el proyecto.» entre el paso 1 y el paso 3, en texto normal: sin negrita, sin asteriscos, sin etiquetas HTML y con «elegir» en minúscula como el resto de pasos.
-  - No cambies la redacción de «Paso 1: abrir la app.» ni de «Paso 3: crear una petición.».
-  - No toques ningún otro archivo.
-  - Verifica releyendo el archivo que el contenido coincide con el bloque anterior y que no queda ningún formato en negrita.
+  No toques ningún otro archivo. No hay tests que añadir; verifica releyendo el archivo que solo han cambiado esas tres líneas y que el formato existente se ha conservado.
