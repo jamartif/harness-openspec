@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use harness_runner::{run, Ending, ProcessSpec};
+use harness_runner::{run, Ending, ProcessOutput, ProcessSpec};
 use tokio_util::sync::CancellationToken;
 
 use crate::workspace::{ChangeStatus, WorkspaceError};
@@ -176,18 +176,45 @@ impl GitContext {
     }
 }
 
-pub(crate) async fn run_source(
-    source: &Path,
-    args: &[OsString],
-) -> Result<Vec<u8>, WorkspaceError> {
+pub(crate) fn source_args(source: &Path, args: &[OsString]) -> Vec<OsString> {
     let mut full = vec![
         OsString::from("-C"),
         source.as_os_str().to_os_string(),
         OsString::from("--no-optional-locks"),
     ];
     full.extend(args.iter().cloned());
+    full
+}
+
+pub(crate) async fn run_source(
+    source: &Path,
+    args: &[OsString],
+) -> Result<Vec<u8>, WorkspaceError> {
+    let full = source_args(source, args);
     let cancel = CancellationToken::new();
     execute(source, source_env(), &full, &cancel, None).await
+}
+
+/// Ejecuta git sobre el repositorio del usuario y devuelve el resultado en bruto,
+/// con su código, salida y error, sin meter la orden en el error.
+pub(crate) async fn run_source_output(
+    source: &Path,
+    args: &[OsString],
+    cancel: &CancellationToken,
+    timeout: Duration,
+    proc_dir: Option<&Path>,
+) -> Result<ProcessOutput, WorkspaceError> {
+    let full = source_args(source, args);
+    execute_raw(
+        source,
+        source_env(),
+        &full,
+        cancel,
+        timeout,
+        MAX_GIT_OUTPUT,
+        proc_dir,
+    )
+    .await
 }
 
 pub(crate) async fn run_plain_copy(
@@ -205,6 +232,28 @@ pub(crate) fn opt_path(prefix: &str, path: &Path) -> OsString {
     OsString::from_vec(bytes)
 }
 
+async fn execute_raw(
+    cwd: &Path,
+    env: Vec<(OsString, OsString)>,
+    args: &[OsString],
+    cancel: &CancellationToken,
+    timeout: Duration,
+    max_output_bytes: usize,
+    proc_dir: Option<&Path>,
+) -> Result<ProcessOutput, WorkspaceError> {
+    let spec = ProcessSpec {
+        program: locate_git(),
+        args: args.to_vec(),
+        cwd: cwd.to_path_buf(),
+        env,
+        stdin: None,
+        timeout,
+        max_output_bytes,
+        proc_dir: proc_dir.map(Path::to_path_buf),
+    };
+    run(spec, cancel).await.map_err(WorkspaceError::Io)
+}
+
 async fn execute(
     cwd: &Path,
     env: Vec<(OsString, OsString)>,
@@ -212,17 +261,16 @@ async fn execute(
     cancel: &CancellationToken,
     proc_dir: Option<&Path>,
 ) -> Result<Vec<u8>, WorkspaceError> {
-    let spec = ProcessSpec {
-        program: locate_git(),
-        args: args.to_vec(),
-        cwd: cwd.to_path_buf(),
+    let output = execute_raw(
+        cwd,
         env,
-        stdin: None,
-        timeout: GIT_TIMEOUT,
-        max_output_bytes: MAX_GIT_OUTPUT,
-        proc_dir: proc_dir.map(Path::to_path_buf),
-    };
-    let output = run(spec, cancel).await.map_err(WorkspaceError::Io)?;
+        args,
+        cancel,
+        GIT_TIMEOUT,
+        MAX_GIT_OUTPUT,
+        proc_dir,
+    )
+    .await?;
     match output.ending {
         Ending::Exited(Some(0)) => Ok(output.stdout),
         Ending::Exited(code) => {

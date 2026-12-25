@@ -68,8 +68,12 @@
     Rama entregada: <code>harness/{run.id}</code>
   </p>
   <p class="branch-note">
-    La rama activa y los archivos del repositorio no han cambiado. No se hace
-    push ni merge.
+    La rama activa y los archivos del repositorio no han cambiado.
+    {#if run.pushed}
+      La rama está también en {run.pushed.remote}.
+    {:else}
+      Nada se sube ni se fusiona sin que lo pidas.
+    {/if}
   </p>
 
   <section class="delivery-section" aria-labelledby="delivery-commands-title">

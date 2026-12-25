@@ -8,10 +8,13 @@ import {
   getRun,
   listProjects,
   listRuns,
+  openPushed,
   pauseRun,
   pickFolder,
   projectBranches,
   projectUsage,
+  pushRun,
+  pushTargets,
   removeProject,
   resumeRun,
   retryRun,
@@ -234,8 +237,7 @@ describe('comandos de la API', () => {
     expect(invokeMock).toHaveBeenNthCalledWith(3, 'discard_run', { id: 'r1' });
   });
 
-  it('envía la decisión de aprobación o cambios', async () => {
-    invokeMock.mockResolvedValue(undefined);
+  it('envía la decisión de aprobación o cambios', async () => {    invokeMock.mockResolvedValue(undefined);
     const approve: Decision = { kind: 'approve', tree: 'abc' };
     const requestChanges: Decision = {
       kind: 'requestChanges',
@@ -254,6 +256,46 @@ describe('comandos de la API', () => {
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'decide_run', {
       id: 'r2',
       decision: requestChanges,
+    });
+  });
+
+  it('pide los remotos, sube la rama y abre los enlaces con el identificador', async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const remotes = [
+      { name: 'origin', url: 'https://github.com/o/r.git' },
+      { name: 'upstream', url: 'git@github.com:o/r.git' },
+    ];
+    invokeMock.mockResolvedValueOnce(remotes);
+
+    await expect(pushTargets('r1')).resolves.toEqual(remotes);
+    await pushRun('r1', 'origin');
+    await openPushed('r1', 'branch');
+    await openPushed('r1', 'pullRequest');
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'push_targets', { id: 'r1' });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'push_run', {
+      id: 'r1',
+      remote: 'origin',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'open_pushed', {
+      id: 'r1',
+      target: 'branch',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, 'open_pushed', {
+      id: 'r1',
+      target: 'pullRequest',
+    });
+  });
+
+  it('propaga el error estructurado de subir la rama', async () => {
+    invokeMock.mockRejectedValueOnce({
+      code: 'busy',
+      message: 'Ya se está subiendo la rama.',
+    });
+
+    await expect(pushRun('r1', 'origin')).rejects.toEqual({
+      code: 'busy',
+      message: 'Ya se está subiendo la rama.',
     });
   });
 

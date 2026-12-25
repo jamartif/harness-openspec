@@ -26,9 +26,9 @@ pub use harness_knowledge::{Fragment, Unreadable, UnreadableReason};
 pub use model::{
     is_valid_id, new_id, now_rfc3339, Alternative, ApprovalView, AttemptRecord, CallRecord, Change,
     Check, CheckResult, CoreError, Depth, Diagnosis, Document, Event, EventKind, Feedback, Finding,
-    Help, Knowledge, KnowledgeFragment, Models, Overview, Phase, ProjectConfig, Reproduction,
-    ResultSummary, Review, ReviewKind, Role, Run, RunKind, ScopeDecision, ScopeProposal,
-    ScopeQuestion, Scoping, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
+    Help, Knowledge, KnowledgeFragment, Models, Overview, Phase, ProjectConfig, Pushed,
+    Reproduction, ResultSummary, Review, ReviewKind, Role, Run, RunKind, ScopeDecision,
+    ScopeProposal, ScopeQuestion, Scoping, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,

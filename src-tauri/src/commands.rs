@@ -1,6 +1,7 @@
 //! Comandos de Tauri: capa fina sobre `RunManager` y el selector de carpetas nativo.
 
 use harness_core::{ApprovalView, Depth, Models, RunKind};
+use harness_workspace::Remote;
 use tauri::State;
 
 use crate::error::AppError;
@@ -8,8 +9,8 @@ use crate::projects::{
     AddProjectResult, CommandSuggestion, DocumentsReport, Project, ProjectBranches,
 };
 use crate::runs::{
-    DecisionInput, DriftState, ProjectUsage, RunDetails, RunEvents, RunList, RunManager,
-    ScopeDecisionInput,
+    DecisionInput, DriftState, OpenTarget, ProjectUsage, RunDetails, RunEvents, RunList,
+    RunManager, ScopeDecisionInput,
 };
 
 // ---------------------------------------------------------------------------
@@ -138,6 +139,22 @@ pub async fn revise_run(manager: &RunManager, id: &str, comment: &str) -> Result
 
 pub async fn discard_run(manager: &RunManager, id: &str) -> Result<(), AppError> {
     manager.discard_run(id).await
+}
+
+pub async fn push_targets(manager: &RunManager, id: &str) -> Result<Vec<Remote>, AppError> {
+    manager.push_targets(id).await
+}
+
+pub async fn push_run(manager: &RunManager, id: &str, remote: &str) -> Result<(), AppError> {
+    manager.push_run(id, remote).await
+}
+
+pub async fn open_pushed(
+    manager: &RunManager,
+    id: &str,
+    target: OpenTarget,
+) -> Result<(), AppError> {
+    manager.open_pushed(id, target).await
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +362,32 @@ pub async fn tauri_revise_run(
 #[tauri::command(rename = "discard_run")]
 pub async fn tauri_discard_run(manager: State<'_, RunManager>, id: String) -> Result<(), AppError> {
     discard_run(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "push_targets")]
+pub async fn tauri_push_targets(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<Vec<Remote>, AppError> {
+    push_targets(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "push_run")]
+pub async fn tauri_push_run(
+    manager: State<'_, RunManager>,
+    id: String,
+    remote: String,
+) -> Result<(), AppError> {
+    push_run(manager.inner(), &id, &remote).await
+}
+
+#[tauri::command(rename = "open_pushed")]
+pub async fn tauri_open_pushed(
+    manager: State<'_, RunManager>,
+    id: String,
+    target: OpenTarget,
+) -> Result<(), AppError> {
+    open_pushed(manager.inner(), &id, target).await
 }
 
 #[cfg(test)]
@@ -686,9 +729,10 @@ mod tests {
         let details_json = serde_json::to_value(&details).unwrap();
         assert_keys(
             &details_json,
-            &["lastError", "run", "working", "workingSince"],
+            &["lastError", "pushing", "run", "working", "workingSince"],
         );
         assert_eq!(details_json["working"], true);
+        assert_eq!(details_json["pushing"], false);
         assert!(details_json["workingSince"].is_string());
         assert_eq!(details_json["lastError"], Value::Null);
         assert_keys(
@@ -713,6 +757,7 @@ mod tests {
                 "models",
                 "phase",
                 "project",
+                "pushed",
                 "redrafted",
                 "reproduction",
                 "request",
@@ -978,6 +1023,7 @@ mod tests {
                 "models",
                 "phase",
                 "project",
+                "pushed",
                 "redrafted",
                 "reproduction",
                 "request",

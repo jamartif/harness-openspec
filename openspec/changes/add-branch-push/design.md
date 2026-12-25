@@ -6,7 +6,7 @@
   - Orden: `git -C <repo> push --porcelain --no-follow-tags --recurse-submodules=no -- <remote> refs/heads/<branch>:refs/heads/<branch>`, con el entorno de `run_source` (configuración, credenciales y *hooks* del usuario; `GIT_TERMINAL_PROMPT=0`). Nunca `+`, `--force` ni `--set-upstream`: no se toca la configuración del repositorio.
   - Sube la rama tal como está en el repositorio del usuario, aunque le haya añadido commits.
   - Límite: 10 minutos, porque un *hook* puede ejecutar tests.
-- Error propio `PushError { reason, detail }`, con `reason`: `Auth`, `Rejected`, `Network`, `Hook`, `BranchMissing`, `TimedOut`, `Cancelled`, `Other`. Se deduce del texto de git y, en la duda, `Other`. `detail` son las últimas 20 líneas de la salida, como mucho 2000 caracteres, con toda aparición de `scheme://usuario:clave@` limpiada, también dentro de los mensajes de git. La orden completa no aparece en el error.
+- Error propio `PushError { reason, detail }`, con `reason`: `Auth`, `Rejected`, `Refused`, `Network`, `Hook`, `BranchMissing`, `TimedOut`, `Cancelled`, `Other`. Se deduce del texto de git y, en la duda, `Other`. `detail` son las últimas 20 líneas de la salida, como mucho 2000 caracteres, con toda aparición de `scheme://usuario:clave@` limpiada, también dentro de los mensajes de git. La orden completa no aparece en el error.
 
 ## Enlaces: `crates/workspace/src/hosting.rs`
 
@@ -32,10 +32,12 @@ Cada componente se codifica: en la ruta se conserva `/`; en la consulta se codif
 - Al fallar, suceso de aviso con el motivo y `AppError` con un mensaje propio por `reason`, más el detalle de git en otra línea. Textos:
   - `Auth`: «Git no ha podido iniciar sesión en «X». Comprueba tu sesión y vuelve a intentarlo.»
   - `Rejected`: ««X» ya tiene esa rama con otro contenido. No se ha sobrescrito.»
+  - `Refused` (reglas, permisos o un *hook* del servidor): ««X» no ha aceptado la rama.»
   - `Network`: «No se ha podido conectar con «X».»
   - `Hook`: «Un hook de tu repositorio ha impedido subir la rama.»
   - `BranchMissing`: «La rama ya no está en tu repositorio.»
   - `TimedOut`: «La subida ha tardado demasiado y se ha detenido.»
+  - `Cancelled`: «La subida se ha cancelado.»
   - `Other`: «No se ha podido subir la rama.»
 - `RunDetails.pushing: bool`, para que la pantalla lo refleje al salir y volver.
 - `open_pushed(id, target: "branch" | "pullRequest")`: abre con `/usr/bin/open` el enlace guardado en la ejecución. La interfaz nunca envía una dirección, y antes de abrir se comprueba que empieza por `https://`.

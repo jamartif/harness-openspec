@@ -72,7 +72,10 @@ describe('DeliveredSummary', () => {
     expect(
       screen.getByText(/La rama activa y los archivos del repositorio no han cambiado/),
     ).toBeInTheDocument();
-    expect(screen.getByText(/No se hace push ni merge/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Nada se sube ni se fusiona sin que lo pidas\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No se hace push ni merge/)).not.toBeInTheDocument();
     expect(document.querySelector('pre.commands')?.textContent).toBe(commandsText);
 
     expect(screen.getByText('src/envio.ts')).toBeInTheDocument();
@@ -158,6 +161,27 @@ describe('DeliveredSummary', () => {
     expect(within(rows[4]).getAllByRole('cell')[1]).toHaveTextContent(
       'auto (gpt-6-luna)',
     );
+  });
+
+  it('indica el remoto cuando la rama ya se subió', () => {
+    render(DeliveredSummary, {
+      run: deliveredRun({
+        pushed: {
+          remote: 'origin',
+          commit: 'abc123',
+          at: '2026-12-24T10:00:00Z',
+          links: null,
+        },
+      }),
+      commandsText,
+    });
+
+    expect(
+      screen.getByText(/La rama está también en origin\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Nada se sube ni se fusiona sin que lo pidas/),
+    ).not.toBeInTheDocument();
   });
 
   it('muestra el fallo al copiar y la evidencia de reproducción', () => {

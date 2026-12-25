@@ -7,7 +7,10 @@
     decideScope,
     discardRun,
     getRun,
+    openPushed,
     pauseRun,
+    pushRun,
+    pushTargets,
     resumeRun,
     retryRun,
     reviseRun,
@@ -16,6 +19,8 @@
     type ApprovalView,
     type Models,
     type Phase,
+    type PushedLinkTarget,
+    type Remote,
     type Run,
     type RunDetails,
     type RunEvent,
@@ -24,6 +29,7 @@
   import ChecksList from './ChecksList.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import DecisionBar from './DecisionBar.svelte';
+  import DeliveredDecision from './DeliveredDecision.svelte';
   import DeliveredSummary from './DeliveredSummary.svelte';
   import DiffView from './DiffView.svelte';
   import Documents from './Documents.svelte';
@@ -116,6 +122,10 @@
   let discarding = $state(false);
   let confirmDiscard = $state(false);
   let discardError = $state<string | null>(null);
+  let pushingFromDetails = $state(false);
+  let pushInFlight = $state(false);
+  let pushError = $state<string | null>(null);
+  let pushRemotes = $state<Remote[]>([]);
   let nowMs = $state(Date.now());
   let copyMessage = $state<string | null>(null);
   let copyError = $state<string | null>(null);
@@ -148,6 +158,10 @@
   let pendingBarFocus = false;
   let pendingFromPhaseKey: string | null = null;
   let pendingFromWorking: boolean | null = null;
+  // Subida terminada: se sigue mostrando hasta leer la ejecución ya marcada.
+  let pushSettled = false;
+  let pushTargetsRequestedFor: string | null = null;
+  let pushTargetsRequestId = 0;
 
   function clearPollTimer() {
     if (pollTimer !== null) {
@@ -673,6 +687,37 @@
     void loadApproval(gen, next.id);
   }
 
+  function maybeLoadPushTargets(next: Run, gen: number) {
+    if (next.phase.name !== 'delivered' || next.pushed) return;
+    if (pushTargetsRequestedFor === next.id) return;
+    const id = next.id;
+    pushTargetsRequestedFor = id;
+    const requestId = ++pushTargetsRequestId;
+    void pushTargets(id)
+      .then((list) => {
+        if (
+          destroyed ||
+          gen !== generation ||
+          requestId !== pushTargetsRequestId ||
+          id !== currentRunId
+        ) {
+          return;
+        }
+        pushRemotes = list;
+      })
+      .catch(() => {
+        if (
+          destroyed ||
+          gen !== generation ||
+          requestId !== pushTargetsRequestId ||
+          id !== currentRunId
+        ) {
+          return;
+        }
+        pushRemotes = [];
+      });
+  }
+
   function retryApproval() {
     if (destroyed || !run) return;
     void loadApproval(generation, currentRunId);
@@ -789,11 +834,17 @@
         working = details.working;
         workingSince = details.workingSince;
         lastError = details.lastError;
+        pushingFromDetails = details.pushing ?? false;
+        if (pushSettled) {
+          pushSettled = false;
+          pushInFlight = false;
+        }
         initialLoading = false;
         initialLoadError = null;
         nowMs = Date.now();
         syncClock();
         detailsOk = true;
+        maybeLoadPushTargets(details.run, gen);
         const nextPhaseKey = JSON.stringify(details.run.phase);
         if (
           previousPhaseKey !== null &&
@@ -873,7 +924,7 @@
       }
 
       if (detailsOk) {
-        if (working) {
+        if (working || pushingFromDetails) {
           shouldPoll = true;
         } else if (actionFollowUpPending) {
           actionFollowUpPending = false;
@@ -951,6 +1002,13 @@
     discarding = false;
     confirmDiscard = false;
     discardError = null;
+    pushingFromDetails = false;
+    pushInFlight = false;
+    pushSettled = false;
+    pushError = null;
+    pushRemotes = [];
+    pushTargetsRequestedFor = null;
+    pushTargetsRequestId += 1;
     nowMs = Date.now();
     copyMessage = null;
     copyError = null;
@@ -1279,6 +1337,42 @@
     } finally {
       if (!destroyed && gen === generation && id === currentRunId) {
         discarding = false;
+      }
+    }
+  }
+
+  async function handlePush(remote: string): Promise<boolean> {
+    if (pushInFlight || pushingFromDetails || !run) return false;
+    const gen = generation;
+    const id = currentRunId;
+    pushInFlight = true;
+    pushError = null;
+    try {
+      await pushRun(id, remote);
+      if (!destroyed && gen === generation && id === currentRunId) {
+        pushSettled = true;
+        requestCycle(gen, { invalidateCycle: true });
+      }
+      return true;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        pushError = toAppError(error).message;
+        pushInFlight = false;
+      }
+      return false;
+    }
+  }
+
+  async function handleOpenPushed(target: PushedLinkTarget): Promise<void> {
+    if (!run) return;
+    const gen = generation;
+    const id = currentRunId;
+    pushError = null;
+    try {
+      await openPushed(id, target);
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        pushError = toAppError(error).message;
       }
     }
   }
@@ -1625,13 +1719,16 @@
         onRevise={handleRevise}
       />
     {:else if delivered}
-      <DecisionBar
-        title="Entregada"
-        note={`harness/${run.id}`}
-        tone="done"
+      <DeliveredDecision
+        {run}
+        targets={pushRemotes}
+        pushing={pushInFlight || pushingFromDetails}
+        error={pushError}
         noticeCount={barNotices.length}
         notices={barNoticesSnippet}
-        actions={deliveredActions}
+        copyActions={deliveredActions}
+        onPush={handlePush}
+        onOpen={handleOpenPushed}
       />
     {:else if discarded}
       <!-- Sin barra tras descartar. -->

@@ -56,6 +56,9 @@ fn main() {
             commands::tauri_retry_run,
             commands::tauri_revise_run,
             commands::tauri_discard_run,
+            commands::tauri_push_targets,
+            commands::tauri_push_run,
+            commands::tauri_open_pushed,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
