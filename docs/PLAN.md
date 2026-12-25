@@ -323,6 +323,37 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 
 **Empaquetado** (`package-macos-app`, 25-12-2026): `scripts/package-macos.sh` construye, comprueba la firma y sustituye la app conservando solo la versión anterior. La firma es ad hoc y cubre el paquete entero. Sin comprobar: los avisos de permisos de macOS en pantalla. Developer ID y notarización quedan para cuando se decida distribuirla.
 
+### Fase 6 — Mejoras pedidas al probar la app
+
+Se añaden según las vas diciendo. El orden se decide al empezar cada una.
+
+#### 6.1 Skills y agentes, existentes y propios
+
+Cambios previstos: `add-skills`, `add-custom-agents`
+
+Hoy los agentes trabajan sin tus skills ni tus agentes: se desactivan a propósito para que nada ajeno cambie sus permisos ni contamine a los revisores. Se podrán usar, pero solo los que elijas.
+
+**Skills:** instrucciones especializadas, como diseño de interfaz o accesibilidad.
+
+- **De dónde salen:** las instaladas para Claude, Codex, Copilot y OpenCode, incluidas las de plugins; las del repositorio; y las que crees o importes en la app.
+- **Dónde se activan:** por proyecto y función (redactar, implementar, revisar), y se pueden cambiar en cada petición. La app puede sugerir cuáles encajan; decides tú.
+- **Cómo llegan al agente:** las entrega la app, no la CLI. Así una misma skill sirve con las cuatro CLI y el resto de tu configuración sigue desactivado.
+
+**Agentes:** un papel con nombre, instrucciones, CLI y modelo, y las skills que use.
+
+- Se pueden importar los que ya tengas o crearlos en la app.
+- Dos usos: sustituir a quien implementa, por ejemplo un especialista en interfaz para ciertas tareas, o añadir un revisor propio, por ejemplo de seguridad.
+- Los revisores de serie no se sustituyen; los tuyos se suman.
+
+**Reglas**
+
+- Una skill o un agente nunca da más permisos que su función: sin terminal, sin red y sin escribir fuera de la copia. Si una skill necesita ejecutar scripts u otras herramientas, la app avisa de qué parte no funcionará.
+- Antes de activar una se ve su contenido y su origen. Las del repositorio no se activan solas.
+- Cada ejecución guarda la versión exacta que usó. Si la skill cambia después, se avisa y no altera una ejecución en marcha.
+- Se muestra cuánto ocupa, porque cada skill gasta tokens en cada llamada.
+
+**Salida:** un cambio de interfaz en Ariadna hecho con una skill de diseño existente y revisado por un agente propio, con la misma skill funcionando en dos CLI distintas.
+
 ### Futuro — Integraciones
 
 - Jira y Azure DevOps se conectan a `crates/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.
