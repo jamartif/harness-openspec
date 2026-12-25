@@ -10,6 +10,8 @@ Se repitieron con el encargo de seguimiento las rondas 2 a 5 guardadas de una pe
 
 El primer texto ahorraba más, pero dejó pasar un bloqueante una vez. El texto final pide recorrer enteros los flujos que cambian. Se espera un ahorro de cerca del 38 % por ronda repetida. La muestra es pequeña.
 
+El bloqueante de la ronda 4 ya constaba como menor desde la 3. Lo marcaron como bloqueante 1 de 2 revisiones enteras; las 2 de seguimiento no lo subieron, pero sigue pendiente y a la vista.
+
 ## Decisiones
 
 1. **Solo el revisor de diseño** (rápido y completo). Es el único medido. El de comprensión debe leer como alguien que llega de nuevas.
