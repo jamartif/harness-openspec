@@ -524,7 +524,6 @@ Terminado: `correct-failed-checks`
 #### Después
 
 - Publicar comentarios y estados, siempre con confirmación.
-- Crear *pull requests* en Azure DevOps. Necesita un token con permiso de escritura.
 
 ## 8. Riesgos
 
@@ -545,6 +544,8 @@ Terminado: `correct-failed-checks`
 - La app usa las CLI instaladas: Claude, Codex, GitHub Copilot y OpenCode.
 - `openspec/` se versiona dentro de cada proyecto.
 - Ariadna es el primer proyecto real.
+- El `README.md` está entero en inglés y se mantiene así; cita los textos de la interfaz en español, con su traducción. El plan, las especificaciones y la app siguen en español.
+- La app no crea *pull requests* en Azure DevOps: abre la página para crearla. Descartado por el usuario el 25-12-2026.
 - La app se hace con Tauri 2 + Rust + Svelte 5.
 - Hasta el MVP, las especificaciones y las PR las aprueba Claude tras la revisión EGM y la integración continua. El MVP es: elegir Ariadna, pedir una mejora o un bug, aprobar y recibir una rama verificada.
 - Las tareas de desarrollo las implementan modelos más ligeros: `opencode-go/deepseek-v4.1-flash`, salvo la fase 4 y `add-drift-report`, que hizo `claude-sonnet-5-6`; Claude Opus orquesta, verifica y hace los commits.
