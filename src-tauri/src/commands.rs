@@ -1,5 +1,6 @@
 //! Comandos de Tauri: capa fina sobre `RunManager` y el selector de carpetas nativo.
 
+use harness_agents::SearchDirs;
 use harness_core::{
     AgentOverride, AgentTemplate, ApprovalView, Depth, FindingRef, Models, ReviewStage, Role,
     RunKind, Snapshot,
@@ -14,8 +15,8 @@ use crate::projects::{
     AddProjectResult, CommandSuggestion, DocumentsReport, Project, ProjectBranches,
 };
 use crate::runs::{
-    DecisionInput, DriftState, OpenTarget, ProjectUsage, RunDetails, RunEvents, RunList,
-    RunManager, ScopeDecisionInput,
+    DecisionInput, DriftState, OpenTarget, ProjectUsage, PullRequestDraft, RunDetails, RunEvents,
+    RunList, RunManager, ScopeDecisionInput,
 };
 use crate::skills::{ProjectSkill, ProjectSkills, SkillReadVersion};
 use crate::work_items::{ConnectionInput, ImportedWorkItem, WorkItemsStatus};
@@ -224,6 +225,35 @@ pub async fn discard_run(manager: &RunManager, id: &str) -> Result<(), AppError>
 
 pub async fn push_targets(manager: &RunManager, id: &str) -> Result<Vec<Remote>, AppError> {
     manager.push_targets(id).await
+}
+
+pub async fn pull_request_draft(
+    manager: &RunManager,
+    id: &str,
+    dirs: &SearchDirs,
+) -> Result<PullRequestDraft, AppError> {
+    manager.pull_request_draft(id, dirs).await
+}
+
+pub async fn create_pull_request(
+    manager: &RunManager,
+    id: &str,
+    title: &str,
+    body: &str,
+    draft: bool,
+    dirs: &SearchDirs,
+) -> Result<(), AppError> {
+    manager
+        .create_pull_request(id, title, body, draft, dirs)
+        .await
+}
+
+pub async fn refresh_pull_request(
+    manager: &RunManager,
+    id: &str,
+    dirs: &SearchDirs,
+) -> Result<(), AppError> {
+    manager.refresh_pull_request(id, dirs).await
 }
 
 pub async fn push_run(manager: &RunManager, id: &str, remote: &str) -> Result<(), AppError> {
@@ -548,6 +578,34 @@ pub async fn tauri_push_targets(
     id: String,
 ) -> Result<Vec<Remote>, AppError> {
     push_targets(manager.inner(), &id).await
+}
+
+#[tauri::command(rename = "pull_request_draft")]
+pub async fn tauri_pull_request_draft(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<PullRequestDraft, AppError> {
+    pull_request_draft(manager.inner(), &id, &SearchDirs::from_system()).await
+}
+
+#[tauri::command(rename = "create_pull_request")]
+pub async fn tauri_create_pull_request(
+    manager: State<'_, RunManager>,
+    id: String,
+    title: String,
+    body: String,
+    draft: bool,
+) -> Result<(), AppError> {
+    let dirs = SearchDirs::from_system();
+    create_pull_request(manager.inner(), &id, &title, &body, draft, &dirs).await
+}
+
+#[tauri::command(rename = "refresh_pull_request")]
+pub async fn tauri_refresh_pull_request(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<(), AppError> {
+    refresh_pull_request(manager.inner(), &id, &SearchDirs::from_system()).await
 }
 
 #[tauri::command(rename = "push_run")]

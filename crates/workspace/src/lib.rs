@@ -1,6 +1,7 @@
 //! Copia privada de un repositorio: creación, protección, commits y entrega.
 
 mod git;
+mod github;
 mod hosting;
 mod push;
 mod sanitize;
@@ -8,6 +9,10 @@ mod shield;
 mod source;
 mod workspace;
 
+pub use github::{
+    create_pull, find_pull, github_repo, GhCli, GhError, GhReason, GitHubRepo, NewPull, PullChecks,
+    PullRequest, PullReview, PullState,
+};
 pub use hosting::{web_links, WebLinks};
 pub use push::{list_remotes, push_branch, strip_credentials, PushError, PushReason, Remote};
 pub use source::{source_files, SourceTree};

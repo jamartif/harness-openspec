@@ -204,6 +204,7 @@ impl Engine {
             },
             scoping: None,
             pushed: None,
+            pull_request: None,
         };
         self.store.create_with_skills(&run, &snapshots)?;
         Ok(run)
