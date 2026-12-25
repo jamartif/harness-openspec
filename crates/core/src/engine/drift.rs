@@ -122,7 +122,7 @@ impl Check<'_> {
             };
             let (result, record) = self
                 .engine
-                .measured_call(Role::Reviewer, request, self.cancel)
+                .measured_call(Role::Reviewer, None, request, self.cancel)
                 .await;
             self.engine
                 .store

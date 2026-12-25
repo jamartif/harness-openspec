@@ -112,7 +112,7 @@ describe('HelpDecision: esfuerzo', () => {
     render(HelpDecision, { run: helpRun({ models }), onRetry });
 
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
-    expect(onRetry).toHaveBeenLastCalledWith(null);
+    expect(onRetry).toHaveBeenLastCalledWith(null, null);
 
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     await waitLoaded();
@@ -158,7 +158,7 @@ describe('HelpDecision: esfuerzo', () => {
     render(HelpDecision, { run: helpRun({ models }), onRetry });
 
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
-    expect(onRetry).toHaveBeenLastCalledWith(null);
+    expect(onRetry).toHaveBeenLastCalledWith(null, null);
 
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     await waitLoaded();

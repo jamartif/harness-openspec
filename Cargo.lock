@@ -1274,6 +1274,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.24",
+ "toml",
 ]
 
 [[package]]

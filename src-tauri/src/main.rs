@@ -66,6 +66,9 @@ fn main() {
             commands::tauri_save_own_skill,
             commands::tauri_import_skill,
             commands::tauri_delete_own_skill,
+            commands::tauri_agent_templates,
+            commands::tauri_save_agent,
+            commands::tauri_delete_agent,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {

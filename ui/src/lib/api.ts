@@ -111,6 +111,59 @@ export type SkillWarning = 'commands' | 'tools' | 'files';
 
 export type SkillProblem = 'unreadable' | 'tooLarge' | 'empty';
 
+export type AgentKind = 'implementer' | 'reviewer';
+
+export type ReviewStage = 'spec' | 'diff';
+
+export type AgentTemplate = {
+  id: string;
+  name: string;
+  description: string;
+  origin: SkillOrigin;
+  location: string;
+  instructions: string;
+  warnings: SkillWarning[];
+  problem: SkillProblem | null;
+};
+
+export type ProjectAgent = {
+  id: string;
+  name: string;
+  instructions: string;
+  kind: AgentKind;
+  paths: string[];
+  stages: ReviewStage[];
+  choice: ModelChoice | null;
+  skills: string[];
+};
+
+export type AgentInput = {
+  id: string | null;
+  name: string;
+  instructions: string;
+  kind: AgentKind;
+  paths: string[];
+  stages: ReviewStage[];
+  choice: ModelChoice | null;
+  skills: string[];
+};
+
+export type RunAgent = {
+  id: string;
+  name: string;
+  kind: AgentKind;
+  paths: string[];
+  stages: ReviewStage[];
+  choice: ModelChoice | null;
+  skills: string[];
+  hash: string;
+};
+
+export type AgentOverride = {
+  id: string;
+  choice: ModelChoice | null;
+};
+
 export type SkillInfo = {
   id: string;
   name: string;
@@ -180,6 +233,7 @@ export type Project = {
   config: ProjectConfig;
   models: Models;
   skills?: ActiveSkill[];
+  agents?: ProjectAgent[];
 };
 
 export type Phase =
@@ -280,13 +334,15 @@ export type ReviewKind =
   | 'simplicity'
   | 'design'
   | 'readiness'
-  | 'diff';
+  | 'diff'
+  | 'custom';
 
 export type Review = {
   kind: ReviewKind;
   round: number;
   summary: string;
   findings: Finding[];
+  agent?: string | null;
 };
 
 export type Task = {
@@ -297,6 +353,7 @@ export type Task = {
   lastFailure: string | null;
   reproduces?: string[];
   mayEditReproduction?: boolean;
+  agent?: string | null;
 };
 
 export type Overview = {
@@ -338,6 +395,7 @@ export type CallRecord = {
   usage: Usage;
   durationMs: number;
   ok: boolean;
+  agent?: string | null;
 };
 
 export type Feedback = {
@@ -425,6 +483,7 @@ export type Run = {
   help: Help | null;
   pushed?: Pushed | null;
   skills?: RunSkill[];
+  agents?: RunAgent[];
 };
 
 export type ImplementerUsage = {
@@ -748,6 +807,7 @@ export async function startRun(
   depth: Depth = 'quick',
   baseBranch: string | null = null,
   skills: string[] | null = null,
+  agents: string[] | null = null,
 ): Promise<string> {
   return call<string>('start_run', {
     projectId,
@@ -756,6 +816,7 @@ export async function startRun(
     depth,
     baseBranch,
     skills,
+    agents,
   });
 }
 
@@ -781,8 +842,9 @@ export async function decideRun(id: string, decision: Decision): Promise<void> {
 export async function retryRun(
   id: string,
   models: Models | null,
+  agents: AgentOverride[] | null = null,
 ): Promise<void> {
-  return call<void>('retry_run', { id, models });
+  return call<void>('retry_run', { id, models, agents });
 }
 
 export async function reviseRun(id: string, comment: string): Promise<void> {
@@ -863,4 +925,24 @@ export async function importSkill(path: string): Promise<string> {
 
 export async function deleteOwnSkill(id: string): Promise<void> {
   return call<void>('delete_own_skill', { id });
+}
+
+export async function agentTemplates(
+  projectId: string,
+): Promise<AgentTemplate[]> {
+  return call<AgentTemplate[]>('agent_templates', { projectId });
+}
+
+export async function saveAgent(
+  projectId: string,
+  agent: AgentInput,
+): Promise<ProjectAgent[]> {
+  return call<ProjectAgent[]>('save_agent', { projectId, agent });
+}
+
+export async function deleteAgent(
+  projectId: string,
+  id: string,
+): Promise<ProjectAgent[]> {
+  return call<ProjectAgent[]>('delete_agent', { projectId, id });
 }

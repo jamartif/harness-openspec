@@ -125,6 +125,8 @@ pub struct Run {
     #[serde(default)]
     pub skills: Vec<RunSkill>,
     #[serde(default)]
+    pub agents: Vec<RunAgent>,
+    #[serde(default)]
     pub calls: Vec<CallRecord>,
     #[serde(default)]
     pub help: Option<Help>,
@@ -155,6 +157,44 @@ pub struct RunSkill {
     pub hash: String,
     pub roles: Vec<Role>,
     pub include_documents: bool,
+}
+
+/// Agente propio de una ejecución, congelado al empezar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAgent {
+    pub id: String,
+    pub name: String,
+    pub kind: AgentKind,
+    pub paths: Vec<String>,
+    pub stages: Vec<ReviewStage>,
+    pub choice: Option<ModelChoice>,
+    pub skills: Vec<String>,
+    pub hash: String,
+}
+
+/// Uso de un agente propio en la ejecución.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    Implementer,
+    Reviewer,
+}
+
+/// Revisión en la que participa un agente propio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewStage {
+    Spec,
+    Diff,
+}
+
+/// Cambio de modelo o retiro de un agente al reintentar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentOverride {
+    pub id: String,
+    pub choice: Option<ModelChoice>,
 }
 
 /// Rama subida a un remoto, con el commit que tenía al subirla y sus enlaces.
@@ -276,11 +316,11 @@ pub struct Models {
 }
 
 impl Models {
-    /// El refuerzo, si hay uno distinto del que implementa.
-    pub fn effective_escalation(&self) -> Option<&ModelChoice> {
+    /// El refuerzo, si hay uno distinto del modelo que hace la tarea.
+    pub fn effective_escalation(&self, implementer: &ModelChoice) -> Option<&ModelChoice> {
         self.escalation
             .as_ref()
-            .filter(|choice| **choice != self.implementer)
+            .filter(|choice| *choice != implementer)
     }
 }
 
@@ -424,6 +464,8 @@ pub struct Task {
     pub instructions: String,
     #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     #[serde(default)]
     pub commit: Option<String>,
     #[serde(default)]
@@ -452,6 +494,8 @@ pub struct CheckResult {
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     pub kind: ReviewKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub round: u8,
     pub summary: String,
     #[serde(default)]
@@ -467,6 +511,7 @@ pub enum ReviewKind {
     Diff,
     Simplicity,
     Readiness,
+    Custom,
 }
 
 /// Hallazgo de una revisión.
@@ -518,6 +563,8 @@ pub struct Document {
 #[serde(rename_all = "camelCase")]
 pub struct CallRecord {
     pub role: Role,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub choice: ModelChoice,
     pub usage: Usage,
     pub duration_ms: u64,
@@ -704,6 +751,7 @@ mod tests {
                     title: "Implementar".to_owned(),
                     instructions: "Hazlo.".to_owned(),
                     files: vec!["src/carrito.js".to_owned()],
+                    agent: None,
                     commit: Some("aaa111".to_owned()),
                     last_failure: Some("falló".to_owned()),
                     reproduces: vec!["tests".to_owned()],
@@ -714,6 +762,7 @@ mod tests {
             }),
             spec_reviews: vec![Review {
                 kind: ReviewKind::Comprehension,
+                agent: None,
                 round: 1,
                 summary: "Se entiende".to_owned(),
                 findings: vec![Finding {
@@ -725,6 +774,7 @@ mod tests {
             }],
             diff_reviews: vec![Review {
                 kind: ReviewKind::Diff,
+                agent: None,
                 round: 2,
                 summary: "Bien".to_owned(),
                 findings: vec![],
@@ -773,8 +823,10 @@ mod tests {
             }),
             knowledge: None,
             skills: Vec::new(),
+            agents: Vec::new(),
             calls: vec![CallRecord {
                 role: Role::Implementer,
+                agent: None,
                 choice: ModelChoice {
                     cli: ExecCli::OpenCode,
                     model: "opencode-go/deepseek-v4.1-flash".to_owned(),
@@ -884,7 +936,7 @@ mod tests {
             r#""reproductionChanged":true,"#,
             r#""checks":[{"name":"tests","passed":true,"failedBefore":false,"#,
             r#""timedOut":false,"outputTail":"ok","durationMs":100}]},"#,
-            r#""knowledge":null,"skills":[],"#,
+            r#""knowledge":null,"skills":[],"agents":[],"#,
             r#""calls":[{"role":"implementer","choice":{"cli":"opencode","#,
             r#""model":"opencode-go/deepseek-v4.1-flash"},"#,
             r#""usage":{"costUsd":0.01,"inputTokens":100,"outputTokens":20,"model":null},"#,
@@ -992,6 +1044,26 @@ mod tests {
             json!("diff")
         );
         assert_eq!(
+            serde_json::to_value(ReviewKind::Custom).unwrap(),
+            json!("custom")
+        );
+        assert_eq!(
+            serde_json::to_value(AgentKind::Implementer).unwrap(),
+            json!("implementer")
+        );
+        assert_eq!(
+            serde_json::to_value(AgentKind::Reviewer).unwrap(),
+            json!("reviewer")
+        );
+        assert_eq!(
+            serde_json::to_value(ReviewStage::Spec).unwrap(),
+            json!("spec")
+        );
+        assert_eq!(
+            serde_json::to_value(ReviewStage::Diff).unwrap(),
+            json!("diff")
+        );
+        assert_eq!(
             serde_json::to_value(EventKind::Info).unwrap(),
             json!("info")
         );
@@ -1041,6 +1113,7 @@ mod tests {
         assert_eq!(run.result, None);
         assert_eq!(run.knowledge, None);
         assert!(run.skills.is_empty());
+        assert!(run.agents.is_empty());
         assert!(run.calls.is_empty());
         assert_eq!(run.depth, Depth::Quick);
         assert_eq!(run.scoping, None);
@@ -1075,6 +1148,7 @@ mod tests {
         }))
         .unwrap();
         assert!(task.files.is_empty());
+        assert_eq!(task.agent, None);
         assert_eq!(task.commit, None);
         assert_eq!(task.last_failure, None);
         assert!(task.reproduces.is_empty());
@@ -1086,6 +1160,7 @@ mod tests {
             "summary": "S"
         }))
         .unwrap();
+        assert_eq!(review.agent, None);
         assert!(review.findings.is_empty());
 
         let feedback: Feedback = serde_json::from_value(json!({
@@ -1196,6 +1271,47 @@ mod tests {
         assert!(run.skills.is_empty());
         let value = serde_json::to_value(&run).unwrap();
         assert_eq!(value["skills"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn ejecucion_antigua_sin_agentes_se_lee() {
+        let literal = r#"{
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición antigua",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "awaitingSpec"},
+            "change": {
+                "id": "cambio",
+                "title": "Cambio",
+                "tasks": [{"title": "Uno", "instructions": "Hazlo.", "files": ["src/app.js"]}]
+            },
+            "specReviews": [{"kind": "design", "round": 1, "summary": "Bien"}],
+            "calls": [{
+                "role": "implementer",
+                "choice": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"},
+                "usage": {"costUsd": null, "inputTokens": null, "outputTokens": null, "model": null},
+                "durationMs": 1,
+                "ok": true
+            }]
+        }"#;
+        let run: Run = serde_json::from_str(literal).unwrap();
+        assert!(run.agents.is_empty());
+        let task = &run.change.as_ref().unwrap().tasks[0];
+        assert_eq!(task.agent, None);
+        assert_eq!(run.spec_reviews[0].agent, None);
+        assert_eq!(run.calls[0].agent, None);
+
+        let value = serde_json::to_value(&run).unwrap();
+        assert_eq!(value["agents"], serde_json::json!([]));
+        assert!(value["change"]["tasks"][0].get("agent").is_none());
+        assert!(value["specReviews"][0].get("agent").is_none());
+        assert!(value["calls"][0].get("agent").is_none());
     }
 
     #[test]
@@ -1341,13 +1457,13 @@ mod tests {
             escalation: Some(low.clone()),
             ..Models::default()
         };
-        assert_eq!(same.effective_escalation(), None);
+        assert_eq!(same.effective_escalation(&same.implementer), None);
         let other = Models {
             implementer: low,
             escalation: Some(high.clone()),
             ..Models::default()
         };
-        assert_eq!(other.effective_escalation(), Some(&high));
+        assert_eq!(other.effective_escalation(&other.implementer), Some(&high));
     }
 
     #[test]

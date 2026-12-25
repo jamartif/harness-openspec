@@ -79,4 +79,50 @@ describe('TaskList', () => {
     render(TaskList, { tasks: [] });
     expect(screen.getByText('Sin tareas.')).toBeInTheDocument();
   });
+
+  it('dice qué agente hace cada tarea y cuándo ya está hecha', () => {
+    const agents = [
+      {
+        id: 'g1',
+        name: 'Seguridad',
+        kind: 'reviewer' as const,
+        paths: [],
+        stages: ['diff' as const],
+        choice: null,
+        skills: [],
+        hash: 'h1',
+      },
+      {
+        id: 'g2',
+        name: 'UI',
+        kind: 'implementer' as const,
+        paths: ['ui/'],
+        stages: [],
+        choice: null,
+        skills: [],
+        hash: 'h2',
+      },
+    ];
+    render(TaskList, {
+      agents,
+      tasks: [
+        task({ title: 'Revisar', agent: 'g1' }),
+        task({ title: 'Interfaz', agent: 'g2', commit: 'abc' }),
+        task({ title: 'Normal' }),
+        task({ title: 'Retirada', agent: 'g3' }),
+      ],
+    });
+
+    expect(screen.getByText('La hace Seguridad')).toBeInTheDocument();
+    expect(screen.getByText('Hecha por UI')).toBeInTheDocument();
+    expect(screen.getByText('La hace Agente retirado')).toBeInTheDocument();
+    expect(screen.getAllByText(/^La hace /)).toHaveLength(2);
+  });
+
+  it('con datos antiguos sin agentes no muestra nada sobre agentes', () => {
+    render(TaskList, {
+      tasks: [task({ title: 'Antigua' })],
+    });
+    expect(screen.queryByText(/La hace|Hecha por/)).not.toBeInTheDocument();
+  });
 });

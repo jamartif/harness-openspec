@@ -83,8 +83,9 @@ impl Store {
         self.create_with_skills(run, &BTreeMap::new())
     }
 
-    /// Crea la estructura de una ejecución y guarda `skills.json` antes que
-    /// `run.json`. El archivo de skills no vuelve a cambiar.
+    /// Crea la estructura de una ejecución y guarda `skills.json` (con las
+    /// copias de skills y agentes) antes que `run.json`. El archivo no vuelve a
+    /// cambiar.
     pub fn create_with_skills(
         &self,
         run: &Run,
@@ -473,6 +474,7 @@ mod tests {
             result: None,
             knowledge: None,
             skills: Vec::new(),
+            agents: Vec::new(),
             calls: Vec::new(),
             help: None,
             attempts: Vec::new(),
@@ -788,6 +790,7 @@ mod tests {
         assert!(run.reproduction.is_none());
         assert!(run.knowledge.is_none());
         assert!(run.skills.is_empty());
+        assert!(run.agents.is_empty());
         assert!(run.pushed.is_none());
         assert!(run.project.documents.is_empty());
         assert!(run.project.document_exclusions.is_empty());
@@ -799,6 +802,7 @@ mod tests {
         assert!(change.no_reproduction_reason.is_none());
         assert!(change.tasks[0].reproduces.is_empty());
         assert!(!change.tasks[0].may_edit_reproduction);
+        assert_eq!(change.tasks[0].agent, None);
         let result = run.result.unwrap();
         assert!(!result.reproduction_changed);
         assert!(!result.checks[0].timed_out);

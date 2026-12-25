@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Phase, Task } from './api';
+  import type { Phase, RunAgent, Task } from './api';
+  import { agentName } from './agents';
   import Markdown from './Markdown.svelte';
 
   type Props = {
@@ -10,6 +11,7 @@
     working?: boolean;
     /** Solo título y estado. */
     compact?: boolean;
+    agents?: RunAgent[];
   };
 
   let {
@@ -18,6 +20,7 @@
     resumePhase = null,
     working = true,
     compact = false,
+    agents = [],
   }: Props = $props();
 
   const activeIndex = $derived.by(() => {
@@ -48,6 +51,13 @@
             {status}
           </span>
         </div>
+        {#if !compact && task.agent}
+          <p class="task-agent">
+            {task.commit !== null && task.commit !== undefined
+              ? `Hecha por ${agentName(agents, task.agent)}`
+              : `La hace ${agentName(agents, task.agent)}`}
+          </p>
+        {/if}
         {#if !compact && (task.files ?? []).length > 0}
           <p class="task-files">
             <span class="label">Archivos:</span>
@@ -116,6 +126,17 @@
 
   .task-status.status-en-curso {
     color: var(--maq);
+  }
+
+  .task-agent {
+    margin: 4px 0 0;
+    color: var(--tenue);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+
+  .task-agent::first-letter {
+    text-transform: uppercase;
   }
 
   .task-files {

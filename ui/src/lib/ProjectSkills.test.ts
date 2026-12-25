@@ -510,13 +510,14 @@ describe('ProjectSkills: guardar al momento', () => {
     expect(documentos).toBeEnabled();
   });
 
-  it('no permite quitar la última función y lo explica', async () => {
+  it('permite quitar la última función y explica que solo la usan los agentes', async () => {
     const user = userEvent.setup();
     const act = active({ roles: ['implementer'] });
     projectSkillsMock.mockResolvedValue({
       available: [info({ id: act.id })],
       active: [act],
     });
+    activateSkillMock.mockResolvedValueOnce([{ ...act, roles: [] }]);
     renderSkills();
 
     const card = await screen.findByRole('article', { name: 'Diseño' });
@@ -525,11 +526,23 @@ describe('ProjectSkills: guardar al momento', () => {
     });
     await user.click(implementar);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Elige al menos una función.',
+    await waitFor(() =>
+      expect(activateSkillMock).toHaveBeenCalledWith(
+        'p1',
+        'claude:diseno',
+        'h1',
+        [],
+        false,
+      ),
     );
-    expect(implementar).toBeChecked();
-    expect(activateSkillMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(implementar).toBeEnabled());
+    expect(implementar).not.toBeChecked();
+    expect(
+      within(card).getByText(
+        'Sin función: solo la usan los agentes que la elijan.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('ignora respuestas tardías de otra skill y de otro proyecto', async () => {
@@ -921,13 +934,13 @@ describe('ProjectSkills: detalle', () => {
     ).toBeInTheDocument();
   });
 
-  it('pide una función al activar y respeta las marcadas', async () => {
+  it('permite activar sin ninguna función y lo explica', async () => {
     const user = userEvent.setup();
     const skill = info({ id: 'claude:uno', name: 'Uno' });
     projectSkillsMock.mockResolvedValue({ available: [skill], active: [] });
     readSkillMock.mockResolvedValue(snapshot({ name: 'Uno' }));
     activateSkillMock.mockResolvedValue([
-      active({ id: 'claude:uno', name: 'Uno', roles: ['drafter'] }),
+      active({ id: 'claude:uno', name: 'Uno', roles: [] }),
     ]);
     renderSkills();
     await user.click(
@@ -936,20 +949,18 @@ describe('ProjectSkills: detalle', () => {
     await screen.findByRole('heading', { level: 2, name: 'Uno' });
 
     await user.click(screen.getByRole('checkbox', { name: 'Implementar' }));
-    await user.click(screen.getByRole('button', { name: 'Activar' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Elige al menos una función.',
-    );
-    expect(activateSkillMock).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole('checkbox', { name: 'Redactar' }));
+    expect(
+      await screen.findByText(
+        'Sin función: solo la usan los agentes que la elijan.',
+      ),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Activar' }));
     await waitFor(() =>
       expect(activateSkillMock).toHaveBeenCalledWith(
         'p1',
         'claude:uno',
         'h1',
-        ['drafter'],
+        [],
         false,
       ),
     );

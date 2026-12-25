@@ -89,6 +89,7 @@ async fn approved(
             kind: RunKind::Change,
             depth: harness_core::Depth::Quick,
             skills: Vec::new(),
+            agents: Vec::new(),
         })
         .unwrap()
         .id;
@@ -325,7 +326,7 @@ async fn el_limite_para_entre_tareas_y_seguir_vuelve_a_contar() {
         Err(CoreError::WrongPhase)
     ));
 
-    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None, None).await.unwrap();
     assert_eq!(retried.tokens_accepted, 1_360);
     fixture.runner.push(
         "implementer",
@@ -352,7 +353,7 @@ async fn reintentar_un_fallo_con_el_limite_superado_llama_al_agente() {
     assert!(!failed.help.as_ref().unwrap().token_limit);
     assert!(failed.tokens_used() > 400);
 
-    fixture.engine.retry(&id, None, None).await.unwrap();
+    fixture.engine.retry(&id, None, None, None).await.unwrap();
     fixture.runner.push("implementer", edit(BIEN));
     fixture.push_happy_diff();
     let run = advance_ok(&fixture.engine, &id).await;
@@ -380,7 +381,11 @@ async fn informe_compara_implementadores_y_aparta_las_mezclas_y_las_antiguas() {
         implementer: strong(),
         ..Models::default()
     };
-    fixture.engine.retry(&id, Some(other), None).await.unwrap();
+    fixture
+        .engine
+        .retry(&id, Some(other), None, None)
+        .await
+        .unwrap();
     fixture.runner.push("implementer", edit(BIEN));
     fixture.push_happy_diff();
     let mixed = advance_ok(&fixture.engine, &id).await;

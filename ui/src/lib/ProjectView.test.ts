@@ -19,7 +19,7 @@ import {
 } from './drafts';
 import { formFromProject } from './config';
 import { makeConfig, makeProject, makeRunSummary } from '../test/fixtures';
-import type { ActiveSkill, Project, RunSummary } from './api';
+import type { ActiveSkill, Project, ProjectAgent, RunSummary } from './api';
 
 const { startRunMock, projectBranchesMock } = vi.hoisted(() => ({
   startRunMock: vi.fn(),
@@ -75,12 +75,14 @@ function renderView(
     onOpenRun?: (id: string) => void;
     onRunStarted?: (id: string) => void;
     onOpenSettings?: () => void;
+    onOpenAgents?: () => void;
   } = {},
 ) {
   const project = options.project ?? makeProject();
   const onOpenRun = options.onOpenRun ?? vi.fn();
   const onRunStarted = options.onRunStarted;
   const onOpenSettings = options.onOpenSettings ?? vi.fn();
+  const onOpenAgents = options.onOpenAgents ?? vi.fn();
   const props = {
     project,
     runs: options.runs ?? [],
@@ -90,6 +92,7 @@ function renderView(
     onOpenRun,
     onRunStarted,
     onOpenSettings,
+    onOpenAgents,
   };
   const view = render(ProjectView, props);
   return {
@@ -97,6 +100,7 @@ function renderView(
     project,
     onOpenRun,
     onOpenSettings,
+    onOpenAgents,
     props,
   };
 }
@@ -354,6 +358,7 @@ describe('ProjectView', () => {
         'quick',
         null,
         null,
+        null,
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -456,6 +461,7 @@ describe('ProjectView', () => {
         'El envío falla',
         'bug',
         'quick',
+        null,
         null,
         null,
       ),
@@ -618,6 +624,7 @@ describe('ProjectView', () => {
         'quick',
         null,
         null,
+        null,
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -701,6 +708,7 @@ describe('ProjectView: tamaño de la revisión', () => {
       'full',
       null,
       null,
+      null,
     );
   });
 
@@ -720,6 +728,7 @@ describe('ProjectView: tamaño de la revisión', () => {
       'Falla',
       'bug',
       'quick',
+      null,
       null,
       null,
     );
@@ -760,6 +769,7 @@ describe('ProjectView: rama de partida', () => {
         'quick',
         'feature/x',
         null,
+        null,
       ),
     );
     expect(getRequestBranchDraft(project.id)).toBe('');
@@ -795,6 +805,7 @@ describe('ProjectView: rama de partida', () => {
         'Algo',
         'change',
         'quick',
+        null,
         null,
         null,
       ),
@@ -861,6 +872,7 @@ describe('ProjectView: rama de partida', () => {
         'quick',
         null,
         null,
+        null,
       ),
     );
   });
@@ -889,6 +901,7 @@ describe('ProjectView: rama de partida', () => {
         'Mientras carga',
         'change',
         'quick',
+        null,
         null,
         null,
       ),
@@ -922,6 +935,7 @@ describe('ProjectView: rama de partida', () => {
         'Sin ramas',
         'change',
         'quick',
+        null,
         null,
         null,
       ),
@@ -1046,6 +1060,7 @@ describe('ProjectView: skills de la petición', () => {
         'quick',
         null,
         ['own:mia'],
+        null,
       ),
     );
     await waitFor(() => expect(diseno).toBeChecked());
@@ -1080,6 +1095,7 @@ describe('ProjectView: skills de la petición', () => {
         'quick',
         null,
         null,
+        null,
       ),
     );
   });
@@ -1107,6 +1123,132 @@ describe('ProjectView: skills de la petición', () => {
         'Sin skills',
         'change',
         'quick',
+        null,
+        [],
+        null,
+      ),
+    );
+  });
+});
+
+function projectAgent(
+  id: string,
+  name: string,
+  kind: 'implementer' | 'reviewer' = 'reviewer',
+): ProjectAgent {
+  return {
+    id,
+    name,
+    instructions: 'Instrucciones',
+    kind,
+    paths: kind === 'implementer' ? ['ui/'] : [],
+    stages: kind === 'reviewer' ? ['diff'] : [],
+    choice: null,
+    skills: [],
+  };
+}
+
+describe('ProjectView: agentes de la petición', () => {
+  it('sin agentes no muestra el bloque y el botón Agentes abre el callback', async () => {
+    const user = userEvent.setup();
+    const onOpenAgents = vi.fn();
+    renderView({ project: makeProject(), onOpenAgents });
+    expect(
+      screen.queryByRole('group', { name: 'Agentes' }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Agentes' }));
+    expect(onOpenAgents).toHaveBeenCalledTimes(1);
+  });
+
+  it('deja fuera un agente solo en esa petición y al empezar vuelve a estar marcado', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      agents: [
+        projectAgent('g1', 'Seguridad'),
+        projectAgent('g2', 'UI', 'implementer'),
+      ],
+    });
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+
+    const block = screen.getByRole('group', { name: 'Agentes' });
+    const seguridad = within(block).getByRole('checkbox', {
+      name: 'Seguridad',
+    });
+    const ui = within(block).getByRole('checkbox', { name: 'UI' });
+    expect(seguridad).toBeChecked();
+    expect(ui).toBeChecked();
+
+    await user.click(ui);
+    expect(ui).not.toBeChecked();
+    expect(seguridad).toBeChecked();
+
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Añade envío gratis',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        'p1',
+        'Añade envío gratis',
+        'change',
+        'quick',
+        null,
+        null,
+        ['g1'],
+      ),
+    );
+    await waitFor(() => expect(ui).toBeChecked());
+    expect(project.agents?.map((agent) => agent.id)).toEqual(['g1', 'g2']);
+  });
+
+  it('si todas siguen marcadas envía null y si se quitan todas envía una lista vacía', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      agents: [projectAgent('g1', 'Seguridad')],
+    });
+    startRunMock.mockResolvedValueOnce('r1').mockResolvedValueOnce('r2');
+    renderView({ project });
+
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Primera',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenNthCalledWith(
+        1,
+        'p1',
+        'Primera',
+        'change',
+        'quick',
+        null,
+        null,
+        null,
+      ),
+    );
+
+    const block = screen.getByRole('group', { name: 'Agentes' });
+    await user.click(
+      within(block).getByRole('checkbox', { name: 'Seguridad' }),
+    );
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Segunda',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenNthCalledWith(
+        2,
+        'p1',
+        'Segunda',
+        'change',
+        'quick',
+        null,
         null,
         [],
       ),

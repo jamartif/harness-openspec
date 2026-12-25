@@ -5,8 +5,14 @@ export type FindingsTarget = 'spec' | 'code';
 
 const field = (target: FindingsTarget) => `findings:${target}`;
 
+export const FINDING_SOURCE_KEY = '__reviewFindingSource';
+
+type SourcedFinding = Finding & { [FINDING_SOURCE_KEY]?: string };
+
 export function findingKey(finding: Finding): string {
-  return JSON.stringify([finding.quote, finding.problem, finding.suggestion]);
+  const source = (finding as SourcedFinding)[FINDING_SOURCE_KEY];
+  const content = [finding.quote, finding.problem, finding.suggestion];
+  return JSON.stringify(source ? [source, ...content] : content);
 }
 
 const lastRound = (reviews: Review[]) =>

@@ -41,6 +41,7 @@
     onOpenUsage?: () => void;
     onOpenDrift?: () => void;
     onOpenSkills?: () => void;
+    onOpenAgents?: () => void;
   };
 
   let {
@@ -55,6 +56,7 @@
     onOpenUsage,
     onOpenDrift,
     onOpenSkills,
+    onOpenAgents,
   }: Props = $props();
 
   const initialProject = untrack(() => project);
@@ -68,6 +70,7 @@
   let submitting = $state(false);
   let visibleFinished = $state(10);
   let unselectedSkillIds = $state<string[]>([]);
+  let unselectedAgentIds = $state<string[]>([]);
   let currentProjectId = initialProject.id;
   let branchesGeneration = 0;
   let destroyed = false;
@@ -91,6 +94,7 @@
   );
   const configDirty = $derived(hasDirtyConfigDraft(project));
   const activeSkills = $derived(project.skills ?? []);
+  const activeAgents = $derived(project.agents ?? []);
 
   const GROUPS: RunGroup[] = [
     'Te esperan',
@@ -137,6 +141,7 @@
         requestError = null;
         visibleFinished = 10;
         unselectedSkillIds = [];
+        unselectedAgentIds = [];
         void loadBranches(incoming.id);
       }
     });
@@ -199,6 +204,26 @@
     return selected.length === activeSkills.length ? null : selected;
   }
 
+  function isAgentSelected(id: string): boolean {
+    return !unselectedAgentIds.includes(id);
+  }
+
+  function toggleAgent(id: string, checked: boolean) {
+    if (checked) {
+      unselectedAgentIds = unselectedAgentIds.filter((item) => item !== id);
+    } else if (!unselectedAgentIds.includes(id)) {
+      unselectedAgentIds = [...unselectedAgentIds, id];
+    }
+  }
+
+  function selectedAgentsPayload(): string[] | null {
+    if (activeAgents.length === 0) return null;
+    const selected = activeAgents
+      .filter((agent) => isAgentSelected(agent.id))
+      .map((agent) => agent.id);
+    return selected.length === activeAgents.length ? null : selected;
+  }
+
   async function submitRequest() {
     if (submitting) return;
     if (requestText.trim() === '') return;
@@ -211,6 +236,7 @@
     const baseBranch =
       requestBranch === project.config.baseBranch ? null : requestBranch;
     const skills = selectedSkillsPayload();
+    const agents = selectedAgentsPayload();
     try {
       const runId = await startRun(
         projectId,
@@ -219,6 +245,7 @@
         depth,
         baseBranch,
         skills,
+        agents,
       );
       clearRequestDraft(projectId);
       clearRequestKindDraft(projectId);
@@ -230,6 +257,7 @@
       requestDepth = 'quick';
       chosenBranch = '';
       unselectedSkillIds = [];
+      unselectedAgentIds = [];
       if (onRunStarted) onRunStarted(runId);
       else onOpenRun(runId);
     } catch (error) {
@@ -279,6 +307,7 @@
         Especificaciones
       </button>
       <button type="button" onclick={() => onOpenSkills?.()}>Skills</button>
+      <button type="button" onclick={() => onOpenAgents?.()}>Agentes</button>
       <button type="button" onclick={() => onOpenUsage?.()}>Uso</button>
       <button type="button" onclick={onOpenSettings}>Configuración</button>
     </div>
@@ -323,6 +352,25 @@
                   toggleSkill(skill.id, event.currentTarget.checked)}
               />
               <span>{skill.name}</span>
+            </label>
+          {/each}
+        </div>
+      </fieldset>
+    {/if}
+    {#if activeAgents.length > 0}
+      <fieldset class="request-skills">
+        <legend>Agentes</legend>
+        <div class="request-skills-list">
+          {#each activeAgents as agent (agent.id)}
+            <label class="skill-choice">
+              <input
+                type="checkbox"
+                checked={isAgentSelected(agent.id)}
+                disabled={submitting}
+                onchange={(event) =>
+                  toggleAgent(agent.id, event.currentTarget.checked)}
+              />
+              <span>{agent.name}</span>
             </label>
           {/each}
         </div>

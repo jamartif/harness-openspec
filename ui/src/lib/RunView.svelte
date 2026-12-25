@@ -16,6 +16,7 @@
     reviseRun,
     runEvents,
     toAppError,
+    type AgentOverride,
     type ApprovalView,
     type Models,
     type Phase,
@@ -49,6 +50,7 @@
   import TaskList from './TaskList.svelte';
   import Track from './Track.svelte';
   import WorkSummary from './WorkSummary.svelte';
+  import { agentTaskText } from './agents';
   import { parseDiff } from './diff';
   import { duration, relativeTime } from './format';
   import { clearAnswers, loadAnswers, saveAnswers } from './answers';
@@ -343,7 +345,7 @@
       tabs.push({ id: 'documentos', label: 'Documentos' });
     }
     if (reviewInfo.reviews.length > 0) {
-      const count = latestFindings(reviewInfo.reviews).length;
+      const count = latestFindings(reviewInfo.reviews, run.agents ?? []).length;
       tabs.push({ id: 'revision', label: `Revisión (${count})` });
     }
     tabs.push({ id: 'registro', label: 'Registro' });
@@ -462,8 +464,8 @@
       if (approval !== null) {
         const blocking =
           run.phase.name === 'awaitingSpec'
-            ? latestBlockingFindings(run.specReviews ?? [])
-            : latestBlockingFindings(run.diffReviews ?? []);
+            ? latestBlockingFindings(run.specReviews ?? [], run.agents ?? [])
+            : latestBlockingFindings(run.diffReviews ?? [], run.agents ?? []);
         if (blocking.length > 0) {
           list.push({
             key: 'blocking',
@@ -1252,7 +1254,10 @@
     }
   }
 
-  async function handleRetry(models: Models | null): Promise<boolean> {
+  async function handleRetry(
+    models: Models | null,
+    agents: AgentOverride[] | null,
+  ): Promise<boolean> {
     if (retrying || !run) return false;
     const gen = generation;
     const id = currentRunId;
@@ -1261,7 +1266,7 @@
     actionError = null;
     actionFieldErrors = {};
     try {
-      await retryRun(id, models);
+      await retryRun(id, models, agents);
       if (!destroyed && gen === generation && id === currentRunId) {
         scheduleDecisionFocus(focusCapture);
         requestCycle(gen, { followUp: true, invalidateCycle: true });
@@ -1509,6 +1514,19 @@
 
 {#snippet summaryPanel()}
   {#if run}
+    {#if !delivered && (run.agents?.length ?? 0) > 0}
+      <section class="run-skills" aria-labelledby="run-agents-title">
+        <h2 id="run-agents-title">Agentes</h2>
+        <ul class="run-skills-list">
+          {#each run.agents ?? [] as agent (agent.id)}
+            <li class="run-skill">
+              <span class="run-skill-name">{agent.name}</span>
+              <span class="run-skill-roles">{agentTaskText(agent)}</span>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
     {#if !delivered && (run.skills?.length ?? 0) > 0}
       <section class="run-skills" aria-labelledby="run-skills-title">
         <h2 id="run-skills-title">Skills</h2>
@@ -1516,7 +1534,13 @@
           {#each run.skills ?? [] as skill (skill.id)}
             <li class="run-skill">
               <span class="run-skill-name">{skill.name}</span>
-              <span class="run-skill-roles">para {rolesText(skill.roles)}</span>
+              {#if skill.roles.length === 0}
+                <span class="run-skill-roles">solo para agentes</span>
+              {:else}
+                <span class="run-skill-roles">
+                  para {rolesText(skill.roles)}
+                </span>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -1652,6 +1676,7 @@
               phase={run.phase}
               resumePhase={run.help?.resumePhase ?? null}
               {working}
+              agents={run.agents ?? []}
             />
           {/if}
         {:else if activeTab === 'cambios'}
@@ -1669,7 +1694,11 @@
         {:else if activeTab === 'documentos'}
           <Documents {documents} />
         {:else if activeTab === 'revision'}
-          <Reviews reviews={reviewInfo.reviews} title={reviewInfo.title} />
+          <Reviews
+            reviews={reviewInfo.reviews}
+            title={reviewInfo.title}
+            agents={run.agents ?? []}
+          />
         {:else if activeTab === 'registro'}
           <section class="log-panel">
             <h2>Petición</h2>

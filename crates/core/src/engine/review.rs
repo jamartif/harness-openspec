@@ -1,5 +1,5 @@
 //! Fase de revisión de la propuesta: revisores en paralelo, dos en la revisión
-//! rápida y cuatro en la completa.
+//! rápida y cuatro en la completa, más los agentes propios que revisan aquí.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,12 @@ use harness_workspace::Workspace;
 use tokio_util::sync::CancellationToken;
 
 use crate::findings::validate_findings;
-use crate::model::{CoreError, Depth, Phase, Review, ReviewKind, Role, Run};
-use crate::prompts::{format_approved_scope, review as review_prompt, review_design_full};
+use crate::model::{
+    AgentKind, CoreError, Depth, Phase, Review, ReviewKind, ReviewStage, Role, Run, RunAgent,
+};
+use crate::prompts::{
+    format_approved_scope, review as review_prompt, review_agent_spec, review_design_full,
+};
 
 use super::review_common::{
     collect_change_files, collect_code_files, prepare_folder, run_reviewer, validation_files,
@@ -22,13 +26,15 @@ use super::{reset_worktree, ws_help, Engine, PhaseError, PhaseResult};
 
 struct Reviewer {
     kind: ReviewKind,
-    suffix: &'static str,
-    label: &'static str,
+    suffix: String,
+    label: String,
     prompt: Result<String, CoreError>,
     /// Lo que ve en su carpeta y contra lo que se validan sus citas.
     files: Vec<(PathBuf, Vec<u8>)>,
     /// Si recibe las skills activas para revisar.
     with_skills: bool,
+    /// Agente propio que hace esta revisión.
+    agent: Option<RunAgent>,
 }
 
 pub(super) async fn reviewing_spec(
@@ -144,33 +150,46 @@ pub(super) async fn reviewing_spec(
     with_code.extend(code_files);
     with_code.extend(current_specs);
 
+    let scope_file = if run.depth == Depth::Full {
+        let Some(scope) = approved_scope else {
+            return Err(PhaseError::help(
+                "Falta el alcance aprobado",
+                "la ejecución no tiene un alcance aprobado con el que revisar",
+            ));
+        };
+        Some((PathBuf::from("alcance.md"), scope.into_bytes()))
+    } else {
+        None
+    };
+    let design_files = {
+        let mut files = with_code.clone();
+        if let Some(scope) = scope_file {
+            files.push(scope);
+        }
+        files
+    };
+
     let mut reviewers = vec![Reviewer {
         kind: ReviewKind::Comprehension,
-        suffix: "comprehension",
-        label: "Revisor de comprensión",
+        suffix: "comprehension".to_owned(),
+        label: "Revisor de comprensión".to_owned(),
         prompt: review_prompt(ReviewKind::Comprehension),
         files: comprehension,
         with_skills: false,
+        agent: None,
     }];
     match run.depth {
         Depth::Quick => reviewers.push(Reviewer {
             kind: ReviewKind::Design,
-            suffix: "design",
-            label: "Revisor de diseño",
+            suffix: "design".to_owned(),
+            label: "Revisor de diseño".to_owned(),
             prompt: review_prompt(ReviewKind::Design),
-            files: with_code,
+            files: design_files.clone(),
             with_skills: true,
+            agent: None,
         }),
         Depth::Full => {
-            let Some(scope) = approved_scope else {
-                return Err(PhaseError::help(
-                    "Falta el alcance aprobado",
-                    "la ejecución no tiene un alcance aprobado con el que revisar",
-                ));
-            };
-            let mut design = with_code.clone();
-            design.push((PathBuf::from("alcance.md"), scope.into_bytes()));
-            let mut simplicity = design.clone();
+            let mut simplicity = design_files.clone();
             simplicity.push((
                 PathBuf::from("peticion.md"),
                 run.request.clone().into_bytes(),
@@ -178,30 +197,52 @@ pub(super) async fn reviewing_spec(
             reviewers.extend([
                 Reviewer {
                     kind: ReviewKind::Simplicity,
-                    suffix: "simplicity",
-                    label: "Revisor de simplicidad",
+                    suffix: "simplicity".to_owned(),
+                    label: "Revisor de simplicidad".to_owned(),
                     prompt: review_prompt(ReviewKind::Simplicity),
                     files: simplicity,
                     with_skills: false,
+                    agent: None,
                 },
                 Reviewer {
                     kind: ReviewKind::Design,
-                    suffix: "design",
-                    label: "Revisor de diseño",
+                    suffix: "design".to_owned(),
+                    label: "Revisor de diseño".to_owned(),
                     prompt: review_design_full(),
-                    files: design,
+                    files: design_files.clone(),
                     with_skills: true,
+                    agent: None,
                 },
                 Reviewer {
                     kind: ReviewKind::Readiness,
-                    suffix: "readiness",
-                    label: "Revisor de preparación",
+                    suffix: "readiness".to_owned(),
+                    label: "Revisor de preparación".to_owned(),
                     prompt: review_prompt(ReviewKind::Readiness),
                     files: with_code,
                     with_skills: false,
+                    agent: None,
                 },
             ]);
         }
+    }
+
+    for (index, agent) in run
+        .agents
+        .iter()
+        .filter(|agent| {
+            agent.kind == AgentKind::Reviewer && agent.stages.contains(&ReviewStage::Spec)
+        })
+        .enumerate()
+    {
+        reviewers.push(Reviewer {
+            kind: ReviewKind::Custom,
+            suffix: format!("agente-{}", index + 1),
+            label: format!("Agente «{}»", agent.name),
+            prompt: review_agent_spec(),
+            files: design_files.clone(),
+            with_skills: false,
+            agent: Some(agent.clone()),
+        });
     }
 
     let reviews_root = engine
@@ -218,23 +259,34 @@ pub(super) async fn reviewing_spec(
         let prompt = reviewer.prompt.as_ref().map_err(|err| {
             PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
         })?;
-        let (prompt, skill_names) = if reviewer.with_skills {
+        let (prompt, skill_names, choice) = if let Some(agent) = &reviewer.agent {
+            let (prompt, skill_names) = skills::apply_agent(prompt.clone(), run, snapshots, agent)?;
+            let choice = agent
+                .choice
+                .clone()
+                .unwrap_or_else(|| run.models.reviewer.clone());
+            (prompt, skill_names, choice)
+        } else if reviewer.with_skills {
             let selected = skills::for_role(run, snapshots, Role::Reviewer)?;
             let prompt = skills::apply(prompt.clone(), &selected)?;
-            (prompt, skills::event_names(&selected))
+            (
+                prompt,
+                skills::event_names(&selected),
+                run.models.reviewer.clone(),
+            )
         } else {
-            (prompt.clone(), Vec::new())
+            (prompt.clone(), Vec::new(), run.models.reviewer.clone())
         };
-        prepared.push((folder, prompt, skill_names));
+        prepared.push((folder, prompt, skill_names, choice));
     }
-    let choice = run.models.reviewer.clone();
 
     let runs = join_all(reviewers.iter().zip(&prepared).map(
-        |(reviewer, (folder, prompt, skill_names))| {
+        |(reviewer, (folder, prompt, skill_names, choice))| {
             run_reviewer(
                 engine,
                 &run.id,
-                reviewer.label,
+                &reviewer.label,
+                reviewer.agent.as_ref().map(|agent| agent.name.as_str()),
                 folder,
                 prompt,
                 choice.clone(),
@@ -256,6 +308,7 @@ pub(super) async fn reviewing_spec(
                 let findings = validate_findings(&output, &validation_files(&reviewer.files, None));
                 reviews.push(Review {
                     kind: reviewer.kind,
+                    agent: reviewer.agent.as_ref().map(|agent| agent.id.clone()),
                     round,
                     summary: output.summary,
                     findings,

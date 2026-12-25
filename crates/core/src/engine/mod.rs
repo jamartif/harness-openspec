@@ -1,5 +1,6 @@
 //! Motor del flujo: ejecución de fases, aprobaciones y reanudación.
 
+mod agents;
 mod calls;
 mod deliver;
 mod draft;
@@ -28,8 +29,9 @@ use harness_workspace::{ChangedFile, Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
 use crate::model::{
-    new_id, now_rfc3339, CheckResult, CoreError, Depth, EventKind, Feedback, Help, Models, Phase,
-    ProjectConfig, ResultSummary, Run, RunKind, RunSkill, ScopeDecision, Task,
+    new_id, now_rfc3339, AgentOverride, CheckResult, CoreError, Depth, EventKind, Feedback, Help,
+    Models, Phase, ProjectConfig, ResultSummary, Run, RunAgent, RunKind, RunSkill, ScopeDecision,
+    Task,
 };
 use crate::store::Store;
 
@@ -61,6 +63,7 @@ pub struct NewRun {
     pub kind: RunKind,
     pub depth: Depth,
     pub skills: Vec<(RunSkill, Snapshot)>,
+    pub agents: Vec<(RunAgent, Snapshot)>,
 }
 
 /// Decisión del usuario sobre el alcance propuesto.
@@ -152,6 +155,11 @@ impl Engine {
             snapshots.insert(skill.hash.clone(), snapshot);
             run_skills.push(skill);
         }
+        let mut run_agents = Vec::with_capacity(new.agents.len());
+        for (agent, snapshot) in new.agents {
+            snapshots.insert(agent.hash.clone(), snapshot);
+            run_agents.push(agent);
+        }
         let run = Run {
             id,
             created_at,
@@ -174,6 +182,7 @@ impl Engine {
             result: None,
             knowledge: None,
             skills: run_skills,
+            agents: run_agents,
             calls: Vec::new(),
             help: None,
             attempts: Vec::new(),
@@ -222,6 +231,7 @@ impl Engine {
                 let reason = help.reason.clone();
                 run.phase = Phase::NeedsHelp;
                 run.help = Some(help);
+                agents::assign_task_agents(&mut run);
                 self.store.save(&run)?;
                 self.store.append_event(id, EventKind::Warning, &reason)?;
                 on_change(&run);
@@ -239,6 +249,7 @@ impl Engine {
 
             match result {
                 Ok(()) => {
+                    agents::assign_task_agents(&mut run);
                     self.store.save(&run)?;
                     if run.phase == Phase::Delivered {
                         self.remove_copies(&run.id)?;
@@ -246,6 +257,7 @@ impl Engine {
                     on_change(&run);
                 }
                 Err(PhaseError::Cancelled) => {
+                    agents::assign_task_agents(&mut run);
                     self.store.save(&run)?;
                     on_change(&run);
                     return Err(CoreError::Cancelled);
@@ -258,6 +270,7 @@ impl Engine {
                         resume_phase: phase,
                         token_limit: false,
                     });
+                    agents::assign_task_agents(&mut run);
                     self.store.save(&run)?;
                     on_change(&run);
                     return Ok(run);
@@ -402,6 +415,7 @@ impl Engine {
                         title: "Ajuste pedido".to_owned(),
                         instructions: comment,
                         files,
+                        agent: None,
                         commit: None,
                         last_failure: None,
                         reproduces: Vec::new(),
@@ -438,6 +452,7 @@ impl Engine {
                 }
             }
         }
+        agents::assign_task_agents(&mut run);
         self.store.save(&run)?;
         Ok(run)
     }
@@ -490,6 +505,7 @@ impl Engine {
         id: &str,
         models: Option<Models>,
         project: Option<ProjectConfig>,
+        agents: Option<Vec<AgentOverride>>,
     ) -> Result<Run, CoreError> {
         if let Some(project) = project.as_ref() {
             let snapshot = self.store.load(id)?;
@@ -507,6 +523,25 @@ impl Engine {
                 return Err(CoreError::WrongPhase);
             }
         }
+        if let Some(overrides) = agents {
+            for item in &overrides {
+                if !run.agents.iter().any(|agent| agent.id == item.id) {
+                    return Err(CoreError::NotFound(format!(
+                        "el agente {} de la ejecución",
+                        item.id
+                    )));
+                }
+            }
+            run.agents = run
+                .agents
+                .drain(..)
+                .filter_map(|mut agent| {
+                    let item = overrides.iter().find(|item| item.id == agent.id)?;
+                    agent.choice = item.choice.clone();
+                    Some(agent)
+                })
+                .collect();
+        }
         let Some(help) = run.help.take() else {
             return Err(CoreError::WrongPhase);
         };
@@ -521,6 +556,7 @@ impl Engine {
             run.project = project;
         }
         run.tokens_accepted = run.tokens_used();
+        agents::assign_task_agents(&mut run);
         self.store.save(&run)?;
         self.store
             .append_event(id, EventKind::Info, "Reintento solicitado")?;

@@ -73,6 +73,7 @@ fn start_full(fixture: &Fixture, kind: RunKind) -> Run {
             kind,
             depth: Depth::Full,
             skills: Vec::new(),
+            agents: Vec::new(),
         })
         .unwrap()
 }
@@ -435,7 +436,11 @@ async fn un_alcance_no_valido_se_reintenta_y_a_la_segunda_pide_ayuda() {
         .prompt
         .contains("TU RESPUESTA ANTERIOR NO ES VÁLIDA"));
 
-    fixture.engine.retry(&run.id, None, None).await.unwrap();
+    fixture
+        .engine
+        .retry(&run.id, None, None, None)
+        .await
+        .unwrap();
     fixture.runner.reply_json("scope", scope_json("Vender más"));
     let done = advance_ok(&fixture.engine, &run.id).await;
     assert_eq!(done.phase, Phase::AwaitingScope);
@@ -716,6 +721,7 @@ async fn los_documentos_se_buscan_una_sola_vez_y_el_analista_no_cita_fuentes() {
             kind: RunKind::Change,
             depth: Depth::Full,
             skills: Vec::new(),
+            agents: Vec::new(),
         })
         .unwrap();
     fixture

@@ -26,6 +26,7 @@ export function rolesText(roles: Role[]): string {
       known.push(role);
     }
   }
+  if (known.length === 0) return 'solo para agentes';
   return known.length > 1
     ? `${known.slice(0, -1).join(', ')} y ${known[known.length - 1]}`
     : known.join('');

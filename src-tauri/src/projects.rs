@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use harness_agents::valid_effort;
+use harness_agents::{valid_effort, ModelChoice};
 use harness_core::{
     new_id, suggest, suggest_wants, Check, Models, ProjectConfig, Store, DEFAULT_CHECK_TIMEOUT_SECS,
 };
@@ -17,6 +17,7 @@ use harness_workspace::{inspect_source, source_files, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use crate::agents::ProjectAgent;
 use crate::error::AppError;
 use crate::skills::ActiveSkill;
 
@@ -30,6 +31,8 @@ pub struct Project {
     pub models: Models,
     #[serde(default)]
     pub skills: Vec<ActiveSkill>,
+    #[serde(default)]
+    pub agents: Vec<ProjectAgent>,
 }
 
 /// Resultado de añadir una carpeta como proyecto.
@@ -245,6 +248,7 @@ impl ProjectStore {
             },
             models: Models::default(),
             skills: Vec::new(),
+            agents: Vec::new(),
         };
         projects.push(project.clone());
         self.save_locked(&projects)?;
@@ -439,6 +443,7 @@ impl ProjectStore {
             },
             models,
             skills: stored.skills.clone(),
+            agents: stored.agents.clone(),
         };
 
         let _guard = self.acquire()?;
@@ -446,15 +451,16 @@ impl ProjectStore {
         let Some(slot) = projects.iter_mut().find(|project| project.id == stored.id) else {
             return Err(AppError::not_found("No se encontró el proyecto indicado."));
         };
-        // Las skills pueden haber cambiado mientras se validaban los demás campos.
+        // Las skills y los agentes pueden haber cambiado mientras se validaban los demás campos.
         updated.skills = slot.skills.clone();
+        updated.agents = slot.agents.clone();
         *slot = updated.clone();
         self.save_locked(&projects)?;
         Ok(updated)
     }
 
-    /// Modifica las skills guardadas releyendo el proyecto dentro del bloqueo.
-    pub fn update_skills<F>(&self, id: &str, change: F) -> Result<Project, AppError>
+    /// Modifica las skills o los agentes guardados releyendo el proyecto dentro del bloqueo.
+    pub fn modify<F>(&self, id: &str, change: F) -> Result<Project, AppError>
     where
         F: FnOnce(&mut Project) -> Result<(), AppError>,
     {
@@ -481,6 +487,29 @@ impl ProjectStore {
     }
 }
 
+/// Recorta un modelo elegido y anota en `fields` por qué no vale.
+pub(crate) fn normalize_choice(
+    choice: &mut ModelChoice,
+    key: &str,
+    fields: &mut BTreeMap<String, String>,
+) {
+    choice.model = choice.model.trim().to_owned();
+    choice.effort = choice
+        .effort
+        .take()
+        .map(|effort| effort.trim().to_owned())
+        .filter(|effort| !effort.is_empty());
+    if choice.model.is_empty() {
+        fields.insert(key.to_owned(), "Elige un modelo.".to_owned());
+    } else if choice
+        .effort
+        .as_deref()
+        .is_some_and(|effort| !valid_effort(effort))
+    {
+        fields.insert(key.to_owned(), "Elige otro esfuerzo.".to_owned());
+    }
+}
+
 /// Recorta los modelos elegidos y anota en `fields` los que no valen.
 pub(crate) fn normalize_models(models: &mut Models, fields: &mut BTreeMap<String, String>) {
     let choices = [
@@ -493,22 +522,7 @@ pub(crate) fn normalize_models(models: &mut Models, fields: &mut BTreeMap<String
         let Some(choice) = choice else {
             continue;
         };
-        choice.model = choice.model.trim().to_owned();
-        choice.effort = choice
-            .effort
-            .take()
-            .map(|effort| effort.trim().to_owned())
-            .filter(|effort| !effort.is_empty());
-        let key = format!("models.{role}");
-        if choice.model.is_empty() {
-            fields.insert(key, "Elige un modelo.".to_owned());
-        } else if choice
-            .effort
-            .as_deref()
-            .is_some_and(|effort| !valid_effort(effort))
-        {
-            fields.insert(key, "Elige otro esfuerzo.".to_owned());
-        }
+        normalize_choice(choice, &format!("models.{role}"), fields);
     }
     if models.escalation.as_ref() == Some(&models.implementer)
         && !models.implementer.model.is_empty()
@@ -1432,7 +1446,10 @@ mod tests {
         assert_eq!(saved.models.drafter.effort.as_deref(), Some("high"));
         assert_eq!(saved.models.reviewer.effort, None);
         assert_eq!(saved.models.escalation, Some(escalation.clone()));
-        assert_eq!(saved.models.effective_escalation(), Some(&escalation));
+        assert_eq!(
+            saved.models.effective_escalation(&saved.models.implementer),
+            Some(&escalation)
+        );
         assert_eq!(
             serde_json::to_value(&saved).unwrap()["models"]["reviewer"],
             json!({"cli": "claude", "model": "claude-opus-5-6"})

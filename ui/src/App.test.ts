@@ -33,6 +33,7 @@ const {
   projectUsageMock,
   driftStateMock,
   projectSkillsMock,
+  saveAgentMock,
 } = vi.hoisted(() => ({
   listProjectsMock: vi.fn(),
   pickFolderMock: vi.fn(),
@@ -50,6 +51,7 @@ const {
   projectUsageMock: vi.fn(),
   driftStateMock: vi.fn(),
   projectSkillsMock: vi.fn(),
+  saveAgentMock: vi.fn(),
 }));
 
 vi.mock('./lib/api', async (importOriginal) => {
@@ -72,6 +74,7 @@ vi.mock('./lib/api', async (importOriginal) => {
     projectUsage: projectUsageMock,
     driftState: driftStateMock,
     projectSkills: projectSkillsMock,
+    saveAgent: saveAgentMock,
   };
 });
 
@@ -130,6 +133,7 @@ beforeEach(() => {
   projectUsageMock.mockReset();
   driftStateMock.mockReset();
   projectSkillsMock.mockReset();
+  saveAgentMock.mockReset();
   resetModels();
 
   listProjectsMock.mockResolvedValue([]);
@@ -144,6 +148,7 @@ beforeEach(() => {
   suggestCommandsMock.mockResolvedValue({ setup: [], checks: [] });
   listModelsMock.mockResolvedValue(defaultModelLists());
   projectSkillsMock.mockResolvedValue({ available: [], active: [] });
+  saveAgentMock.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -1311,6 +1316,55 @@ describe('App: especificaciones', () => {
     );
     await waitFor(() => expect(input).toHaveFocus());
     expect(startRunMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('App: agentes del proyecto', () => {
+  it('abre los agentes con el proyecto resaltado, guarda uno y vuelve al proyecto', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    const created = {
+      id: 'g1',
+      name: 'UI',
+      instructions: 'Haz interfaz.',
+      kind: 'implementer' as const,
+      paths: ['ui/'],
+      stages: [],
+      choice: null,
+      skills: [],
+    };
+    listProjectsMock.mockResolvedValue([project]);
+    saveAgentMock.mockResolvedValue([created]);
+    render(App);
+
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
+    await user.click(screen.getByRole('button', { name: 'Agentes' }));
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Agentes de Tienda',
+        level: 1,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      document.querySelector('[aria-current="page"]'),
+    ).toHaveTextContent('Tienda');
+
+    await user.click(screen.getByRole('button', { name: 'Crear agente' }));
+    await user.type(screen.getByLabelText('Nombre'), 'UI');
+    await user.type(screen.getByLabelText('Instrucciones'), 'Haz interfaz.');
+    await user.click(screen.getByRole('radio', { name: 'Implementar' }));
+    await user.type(screen.getByLabelText('Rutas'), 'ui/');
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
+    await screen.findByRole('article', { name: 'UI' });
+
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
+    ).toBeInTheDocument();
+    const block = screen.getByRole('group', { name: 'Agentes' });
+    expect(
+      within(block).getByRole('checkbox', { name: 'UI' }),
+    ).toBeChecked();
   });
 });
 

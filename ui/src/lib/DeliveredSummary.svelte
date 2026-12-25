@@ -1,5 +1,6 @@
 <script lang="ts">
   import { CLI_NAMES, type CallRecord, type Role, type Run } from './api';
+  import { agentTaskText } from './agents';
   import { choiceText } from './effort';
   import { cost, duration, integer } from './format';
   import { rolesText } from './skills';
@@ -29,6 +30,7 @@
   const files = $derived(run.result?.files ?? []);
   const reproduction = $derived(run.reproduction ?? null);
   const counts = $derived(taskCounts(run));
+  const agents = $derived(run.agents ?? []);
 
   function formatNumber(value: number | null | undefined): string {
     return typeof value === 'number' ? String(value) : 'desconocido';
@@ -79,6 +81,20 @@
     {/if}
   </p>
 
+  {#if agents.length > 0}
+    <section class="delivery-section" aria-labelledby="delivered-agents-title">
+      <h3 id="delivered-agents-title">Agentes</h3>
+      <ul class="delivered-skills">
+        {#each agents as agent (agent.id)}
+          <li>
+            <span class="delivered-skill-name">{agent.name}</span>
+            <span class="delivered-skill-roles">{agentTaskText(agent)}</span>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
   {#if (run.skills?.length ?? 0) > 0}
     <section class="delivery-section" aria-labelledby="delivered-skills-title">
       <h3 id="delivered-skills-title">Skills</h3>
@@ -86,9 +102,13 @@
         {#each run.skills ?? [] as skill (skill.id)}
           <li>
             <span class="delivered-skill-name">{skill.name}</span>
-            <span class="delivered-skill-roles">
-              para {rolesText(skill.roles)}
-            </span>
+            {#if skill.roles.length === 0}
+              <span class="delivered-skill-roles">solo para agentes</span>
+            {:else}
+              <span class="delivered-skill-roles">
+                para {rolesText(skill.roles)}
+              </span>
+            {/if}
           </li>
         {/each}
       </ul>
@@ -152,7 +172,11 @@
           <tbody>
             {#each calls as call, index (index)}
               <tr>
-                <th scope="row">{ROLE_LABELS[call.role] ?? call.role}</th>
+                <th scope="row">
+                  {ROLE_LABELS[call.role] ?? call.role}{call.agent
+                    ? ` · ${call.agent}`
+                    : ''}
+                </th>
                 <td>{cliName(call)}</td>
                 <td><code>{modelText(call)}</code></td>
                 <td>{duration(call.durationMs)}</td>

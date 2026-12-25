@@ -60,6 +60,7 @@ impl Engine {
         run_id: &str,
         label: &str,
         role: Role,
+        agent: Option<&str>,
         choice: ModelChoice,
         access: Access,
         cwd: PathBuf,
@@ -85,7 +86,7 @@ impl Engine {
             timeout,
             proc_dir: Some(proc_dir),
         };
-        let (result, record) = self.measured_call(role, request, cancel).await;
+        let (result, record) = self.measured_call(role, agent, request, cancel).await;
         let (stage, reply) = match result {
             Ok(reply) => ("fin", CallReply::Reply(reply)),
             Err(AgentError::Cancelled) => ("cancelado", CallReply::Cancelled),
@@ -103,6 +104,7 @@ impl Engine {
     pub(super) async fn measured_call(
         &self,
         role: Role,
+        agent: Option<&str>,
         request: AgentRequest,
         cancel: &CancellationToken,
     ) -> (Result<AgentReply, AgentError>, CallRecord) {
@@ -118,6 +120,7 @@ impl Engine {
         };
         let record = CallRecord {
             role,
+            agent: agent.map(str::to_owned),
             choice,
             usage,
             duration_ms,

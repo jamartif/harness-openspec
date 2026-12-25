@@ -558,7 +558,7 @@ async fn retry_con_proyecto_corrige_preparacion_fallida() {
     let mut other = bad.clone();
     other.repo = fixture.tmp_path().join("otro-repo");
     assert!(matches!(
-        fixture.engine.retry(&id, None, Some(other)).await,
+        fixture.engine.retry(&id, None, Some(other), None).await,
         Err(CoreError::WrongPhase)
     ));
     assert_eq!(fixture.store.load(&id).unwrap(), failed);
@@ -578,7 +578,7 @@ async fn retry_con_proyecto_corrige_preparacion_fallida() {
     fixture.push_happy_reviews();
     let retried = fixture
         .engine
-        .retry(&id, None, Some(fixed.clone()))
+        .retry(&id, None, Some(fixed.clone()), None)
         .await
         .unwrap();
     assert_eq!(retried.phase, Phase::Preparing);
@@ -611,7 +611,7 @@ async fn retry_con_proyecto_rechaza_si_no_es_preparacion() {
     let mut changed = project;
     changed.setup = vec!["echo distinto".to_owned()];
     assert!(matches!(
-        fixture.engine.retry(&id, None, Some(changed)).await,
+        fixture.engine.retry(&id, None, Some(changed), None).await,
         Err(CoreError::WrongPhase)
     ));
     assert_eq!(fixture.store.load(&id).unwrap(), failed);

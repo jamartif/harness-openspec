@@ -1,5 +1,6 @@
 <script module lang="ts">
-  import type { Finding, Review, ReviewKind } from './api';
+  import type { Finding, Review, ReviewKind, RunAgent } from './api';
+  import { FINDING_SOURCE_KEY } from './findings';
 
   const KIND_ORDER: ReviewKind[] = [
     'comprehension',
@@ -9,30 +10,102 @@
     'diff',
   ];
 
-  export function latestReviews(reviews: Review[]): Review[] {
-    const groups = new Map<ReviewKind, Review[]>();
-    for (const review of reviews) {
-      const list = groups.get(review.kind) ?? [];
-      list.push(review);
-      groups.set(review.kind, list);
-    }
-    const kinds = [...groups.keys()].sort((a, b) => {
-      const order =
-        KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b);
-      return order !== 0 ? order : a.localeCompare(b);
+  type ReviewGroup = {
+    kind: ReviewKind;
+    agent: string | null;
+    reviews: Review[];
+    first: number;
+  };
+
+  function groupKey(review: Review): string {
+    return `${review.kind}\u0000${review.agent ?? ''}`;
+  }
+
+  export function latestReviews(
+    reviews: Review[],
+    agents: RunAgent[] = [],
+  ): Review[] {
+    const groups = new Map<string, ReviewGroup>();
+    reviews.forEach((review, index) => {
+      const key = groupKey(review);
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          kind: review.kind,
+          agent: review.agent ?? null,
+          reviews: [],
+          first: index,
+        };
+        groups.set(key, group);
+      }
+      group.reviews.push(review);
     });
+
+    const agentOrder = new Map(agents.map((agent, index) => [agent.id, index]));
+    const builtinOrder = (kind: ReviewKind): number => {
+      if (kind === 'custom') return KIND_ORDER.length + 100;
+      const index = KIND_ORDER.indexOf(kind);
+      return index < 0 ? KIND_ORDER.length + 1 : index;
+    };
+    const customOrder = (agent: string | null): number => {
+      if (!agent) return Number.MAX_SAFE_INTEGER;
+      return agentOrder.get(agent) ?? Number.MAX_SAFE_INTEGER;
+    };
+
+    const sorted = [...groups.values()].sort((a, b) => {
+      const aCustom = a.kind === 'custom';
+      const bCustom = b.kind === 'custom';
+      if (aCustom !== bCustom) return aCustom ? 1 : -1;
+      if (aCustom) {
+        const aIndex = customOrder(a.agent);
+        const bIndex = customOrder(b.agent);
+        if (aIndex !== bIndex) return aIndex - bIndex;
+        return a.first - b.first;
+      }
+      const byKind = builtinOrder(a.kind) - builtinOrder(b.kind);
+      if (byKind !== 0) return byKind;
+      const byAgent = (a.agent ?? '').localeCompare(b.agent ?? '');
+      return byAgent !== 0 ? byAgent : a.first - b.first;
+    });
+
+    const lastRound = Math.max(0, ...reviews.map((review) => review.round));
     const result: Review[] = [];
-    for (const kind of kinds) {
-      const list = groups.get(kind) ?? [];
-      const maxRound = Math.max(...list.map((review) => review.round));
-      result.push(...list.filter((review) => review.round === maxRound));
+    for (const group of sorted) {
+      const maxRound = Math.max(
+        ...group.reviews.map((review) => review.round),
+      );
+      // Un agente retirado no participa en la última ronda: lo que dijo antes
+      // ya se ha corregido o vuelto a revisar.
+      if (group.kind === 'custom' && maxRound < lastRound) continue;
+      result.push(
+        ...group.reviews.filter((review) => review.round === maxRound),
+      );
     }
     return result;
   }
 
-  export function latestFindings(reviews: Review[]): Finding[] {
-    return latestReviews(reviews)
-      .flatMap((review) => review.findings)
+  export function latestFindings(
+    reviews: Review[],
+    agents: RunAgent[] = [],
+  ): Finding[] {
+    const sourced: Finding[] = [];
+    for (const review of latestReviews(reviews, agents)) {
+      const needsSource =
+        review.kind === 'custom' || (review.agent ?? '') !== '';
+      review.findings.forEach((finding, index) => {
+        if (!needsSource) {
+          sourced.push(finding);
+          return;
+        }
+        const copy: Finding = { ...finding };
+        Object.defineProperty(copy, FINDING_SOURCE_KEY, {
+          value: `${review.kind}\u0000${review.agent ?? ''}\u0000${review.round}\u0000${index}`,
+          enumerable: false,
+        });
+        sourced.push(copy);
+      });
+    }
+    return sourced
       .map((finding, index) => ({ finding, index }))
       .sort(
         (a, b) =>
@@ -42,8 +115,11 @@
       .map((item) => item.finding);
   }
 
-  export function latestBlockingFindings(reviews: Review[]): Finding[] {
-    return latestFindings(reviews).filter((finding) => finding.blocking);
+  export function latestBlockingFindings(
+    reviews: Review[],
+    agents: RunAgent[] = [],
+  ): Finding[] {
+    return latestFindings(reviews, agents).filter((finding) => finding.blocking);
   }
 
   const KIND_LABELS: Record<ReviewKind, string> = {
@@ -52,21 +128,31 @@
     design: 'Diseño',
     readiness: 'Preparación',
     diff: 'Diff',
+    custom: 'Agente',
   };
 </script>
 
 <script lang="ts">
+  import { RETIRED_AGENT_NAME, agentName } from './agents';
   import InlineText from './InlineText.svelte';
 
   type Props = {
     reviews: Review[];
     title: string;
+    agents?: RunAgent[];
   };
 
-  let { reviews, title }: Props = $props();
+  let { reviews, title, agents = [] }: Props = $props();
 
-  const shownReviews = $derived(latestReviews(reviews));
-  const findings = $derived(latestFindings(reviews));
+  const shownReviews = $derived(latestReviews(reviews, agents));
+  const findings = $derived(latestFindings(reviews, agents));
+
+  function reviewLabel(review: Review): string {
+    if (review.kind === 'custom') {
+      return agentName(agents, review.agent) || RETIRED_AGENT_NAME;
+    }
+    return KIND_LABELS[review.kind] ?? review.kind;
+  }
 </script>
 
 <section class="reviews" aria-label={title}>
@@ -78,7 +164,7 @@
       {#each shownReviews as review, index (index)}
         <li>
           <p class="review-heading">
-            <strong>{KIND_LABELS[review.kind] ?? review.kind}</strong>
+            <strong>{reviewLabel(review)}</strong>
             <span class="muted">Ronda {review.round}</span>
           </p>
           <p class="review-summary"><InlineText text={review.summary} /></p>

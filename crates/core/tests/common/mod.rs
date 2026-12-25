@@ -240,7 +240,11 @@ pub fn function_name(req: &AgentRequest) -> String {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    if folder.ends_with("-comprehension") {
+    if let Some(index) = folder.find("-diff-agente-") {
+        format!("agent-diff-{}", &folder[index + "-diff-agente-".len()..])
+    } else if let Some(index) = folder.find("-agente-") {
+        format!("agent-spec-{}", &folder[index + "-agente-".len()..])
+    } else if folder.ends_with("-comprehension") {
         "comprehension".to_owned()
     } else if folder.ends_with("-design") {
         "design".to_owned()
@@ -335,9 +339,17 @@ impl AgentRunner for FakeRunner {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<AgentReply, AgentError>> {
         Box::pin(async move {
-            let function = function_name(&req);
+            let mut function = function_name(&req);
             let step = {
                 let mut queues = self.queues.lock().unwrap();
+                if function.starts_with("agent-")
+                    && !queues.get(&function).is_some_and(|queue| !queue.is_empty())
+                    && queues
+                        .get("reviewer")
+                        .is_some_and(|queue| !queue.is_empty())
+                {
+                    function = "reviewer".to_owned();
+                }
                 let queue = queues
                     .get_mut(&function)
                     .unwrap_or_else(|| panic!("no hay respuestas falsas para {function}"));
@@ -535,6 +547,7 @@ impl Fixture {
                 kind,
                 depth: Depth::Quick,
                 skills: Vec::new(),
+                agents: Vec::new(),
             })
             .unwrap()
     }

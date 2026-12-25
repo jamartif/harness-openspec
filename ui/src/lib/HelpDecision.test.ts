@@ -11,7 +11,7 @@ import HelpDecision from './HelpDecision.svelte';
 import { getRunDraft, setRunDraft } from './drafts';
 import { resetModels } from './models.svelte';
 import { defaultModelLists, defaultModels, makeRun } from '../test/fixtures';
-import type { Models, Run } from './api';
+import type { Models, Run, RunAgent } from './api';
 
 const { listModelsMock } = vi.hoisted(() => ({ listModelsMock: vi.fn() }));
 
@@ -82,7 +82,7 @@ describe('HelpDecision', () => {
     expect(retry).toHaveClass('turn');
 
     await user.click(retry);
-    expect(onRetry).toHaveBeenCalledWith(null);
+    expect(onRetry).toHaveBeenCalledWith(null, null);
     expect(retry).toBeDisabled();
     expect(
       screen.getByRole('button', { name: 'Cambiar modelos' }),
@@ -136,12 +136,15 @@ describe('HelpDecision', () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
-    expect(onRetry).toHaveBeenCalledWith({
-      drafter: { cli: 'claude', model: 'claude-opus-5-6' },
-      reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
-      implementer: { cli: 'claude', model: 'claude-sonnet-5-6' },
-      escalation: null,
-    });
+    expect(onRetry).toHaveBeenCalledWith(
+      {
+        drafter: { cli: 'claude', model: 'claude-opus-5-6' },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
+        implementer: { cli: 'claude', model: 'claude-sonnet-5-6' },
+        escalation: null,
+      },
+      null,
+    );
 
     await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
     expect(screen.getByLabelText('CLI para implementar')).toHaveValue('claude');
@@ -337,12 +340,15 @@ describe('HelpDecision', () => {
     await user.selectOptions(model, 'opencode-go/glm-5');
     await user.click(screen.getByRole('button', { name: 'Cerrar' }));
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
-    expect(onRetry).toHaveBeenCalledWith({
-      drafter: { cli: 'claude', model: 'modelo-a' },
-      reviewer: { cli: 'claude', model: 'modelo-b' },
-      implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
-      escalation: null,
-    });
+    expect(onRetry).toHaveBeenCalledWith(
+      {
+        drafter: { cli: 'claude', model: 'modelo-a' },
+        reviewer: { cli: 'claude', model: 'modelo-b' },
+        implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
+        escalation: null,
+      },
+      null,
+    );
 
     await rerender({
       run: helpRun({ models }),
@@ -432,6 +438,198 @@ describe('HelpDecision: refuerzo y límite', () => {
       screen.queryByRole('button', { name: 'Reintentar' }),
     ).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Seguir' }));
-    expect(onRetry).toHaveBeenCalledWith(null);
+    expect(onRetry).toHaveBeenCalledWith(null, null);
+  });
+});
+
+function runAgent(overrides: Partial<RunAgent> = {}): RunAgent {
+  return {
+    id: 'g1',
+    name: 'Seguridad',
+    kind: 'reviewer',
+    paths: [],
+    stages: ['diff'],
+    choice: null,
+    skills: [],
+    hash: 'h1',
+    ...overrides,
+  };
+}
+
+describe('HelpDecision: agentes', () => {
+  it('envía null para modelos y agentes si no cambia nada', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn().mockResolvedValue(true);
+    render(HelpDecision, {
+      run: helpRun({ agents: [runAgent()] }),
+      onRetry,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    expect(onRetry).toHaveBeenCalledWith(null, null);
+  });
+
+  it('cambia el modelo de un agente y lo envía en la lista de agentes', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn().mockResolvedValue(true);
+    render(HelpDecision, {
+      run: helpRun({ agents: [runAgent()] }),
+      onRetry,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
+    const group = screen.getByRole('group', { name: 'Seguridad' });
+    expect(
+      within(group).getByRole('radio', { name: 'El de la función' }),
+    ).toBeChecked();
+    expect(within(group).getByRole('radio', { name: 'Otro' })).not.toBeChecked();
+
+    await user.click(within(group).getByRole('radio', { name: 'Otro' }));
+    const model = await within(group).findByLabelText('Modelo para revisar');
+    await waitFor(() =>
+      expect(
+        within(model).getByRole('option', { name: 'Sonnet 5.6' }),
+      ).toBeInTheDocument(),
+    );
+    await user.selectOptions(model, 'claude-sonnet-5-6');
+    expect(
+      screen.getByText('Se usarán los modelos que has cambiado.'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    expect(onRetry).toHaveBeenCalledWith(null, [
+      {
+        id: 'g1',
+        choice: { cli: 'claude', model: 'claude-sonnet-5-6' },
+      },
+    ]);
+  });
+
+  it('muestra El de la función u Otro y permite seguir sin un agente', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn().mockResolvedValue(true);
+    const agents = [
+      runAgent(),
+      runAgent({
+        id: 'g2',
+        name: 'Rendimiento',
+        choice: {
+          cli: 'claude',
+          model: 'claude-sonnet-5-6',
+          effort: 'high',
+        },
+        hash: 'h2',
+      }),
+    ];
+    render(HelpDecision, {
+      run: helpRun({ agents }),
+      onRetry,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
+    const seguridad = screen.getByRole('group', { name: 'Seguridad' });
+    const rendimiento = screen.getByRole('group', { name: 'Rendimiento' });
+    expect(
+      within(rendimiento).getByRole('radio', { name: 'Otro' }),
+    ).toBeChecked();
+    expect(await within(rendimiento).findByLabelText('Modelo para revisar')).toHaveValue(
+      'claude-sonnet-5-6',
+    );
+
+    await user.click(
+      within(seguridad).getByRole('checkbox', {
+        name: 'Seguir sin este agente',
+      }),
+    );
+    expect(
+      within(seguridad).queryByLabelText('Modelo para revisar'),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    expect(onRetry).toHaveBeenCalledWith(null, [
+      {
+        id: 'g2',
+        choice: {
+          cli: 'claude',
+          model: 'claude-sonnet-5-6',
+          effort: 'high',
+        },
+      },
+    ]);
+  });
+
+  it('un error en agents.<id> abre el formulario y se ve junto a su agente', async () => {
+    render(HelpDecision, {
+      run: helpRun({
+        agents: [
+          runAgent({
+            choice: { cli: 'claude', model: 'claude-sonnet-5-6' },
+          }),
+        ],
+      }),
+      onRetry: vi.fn(),
+      fieldErrors: { 'agents.g1': 'Elige otro modelo.' },
+    });
+
+    const error = await screen.findByText('Elige otro modelo.');
+    const fieldset = error.closest('fieldset')!;
+    expect(fieldset).toHaveClass('agent-model');
+    expect(within(fieldset).getByText('Seguridad')).toBeInTheDocument();
+    const model = within(fieldset).getByLabelText('Modelo para revisar');
+    expect(model).toHaveAttribute('aria-invalid', 'true');
+    expect(model).toHaveAttribute('aria-describedby', error.id);
+  });
+
+  it('al cambiar de ejecución reinicia los agentes y cierra el formulario', async () => {
+    const user = userEvent.setup();
+    const view = render(HelpDecision, {
+      run: helpRun({ agents: [runAgent()] }),
+      onRetry: vi.fn(),
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
+    await user.click(
+      within(screen.getByRole('group', { name: 'Seguridad' })).getByRole(
+        'checkbox',
+        { name: 'Seguir sin este agente' },
+      ),
+    );
+    expect(
+      screen.getByText('Se usarán los modelos que has cambiado.'),
+    ).toBeInTheDocument();
+
+    await view.rerender({
+      run: helpRun({
+        id: 'r2',
+        agents: [runAgent({ id: 'g2', name: 'Rendimiento' })],
+      }),
+      onRetry: vi.fn(),
+    });
+    expect(screen.queryByLabelText('Modelo para revisar')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Se usarán los modelos que has cambiado.'),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
+    expect(screen.queryByRole('group', { name: 'Seguridad' })).not.toBeInTheDocument();
+    const group = screen.getByRole('group', { name: 'Rendimiento' });
+    expect(
+      within(group).getByRole('radio', { name: 'El de la función' }),
+    ).toBeChecked();
+    expect(
+      within(group).getByRole('checkbox', { name: 'Seguir sin este agente' }),
+    ).not.toBeChecked();
+  });
+
+  it('una ejecución antigua sin agentes no muestra el bloque de agentes', async () => {
+    const user = userEvent.setup();
+    render(HelpDecision, {
+      run: helpRun(),
+      onRetry: vi.fn(),
+    });
+    await user.click(screen.getByRole('button', { name: 'Cambiar modelos' }));
+    expect(
+      screen.queryByRole('heading', { level: 3, name: 'Agentes' }),
+    ).not.toBeInTheDocument();
   });
 });

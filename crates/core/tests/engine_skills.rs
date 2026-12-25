@@ -73,6 +73,7 @@ fn start(
             kind,
             depth,
             skills,
+            agents: Vec::new(),
         })
         .unwrap()
 }
@@ -822,18 +823,18 @@ async fn skills_json_ausente_o_danado_pide_ayuda_y_al_reintentar_lo_relee() {
     assert_eq!(done.phase, Phase::NeedsHelp);
     assert_eq!(
         done.help.as_ref().unwrap().reason,
-        "No se han podido leer las skills de esta ejecución"
+        "No se han podido leer las skills y los agentes de esta ejecución"
     );
     assert!(fixture.runner.requests().is_empty());
 
     fs::write(&skills_path, "{roto").unwrap();
-    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None, None).await.unwrap();
     assert_eq!(retried.phase, Phase::Preparing);
     let done = advance_ok(&fixture.engine, &id).await;
     assert_eq!(done.phase, Phase::NeedsHelp);
     assert_eq!(
         done.help.as_ref().unwrap().reason,
-        "No se han podido leer las skills de esta ejecución"
+        "No se han podido leer las skills y los agentes de esta ejecución"
     );
     assert!(fixture.runner.requests().is_empty());
 
@@ -844,12 +845,12 @@ async fn skills_json_ausente_o_danado_pide_ayuda_y_al_reintentar_lo_relee() {
     let mut bytes = serde_json::to_vec(&map).unwrap();
     bytes.push(b'\n');
     fs::write(&skills_path, bytes).unwrap();
-    fixture.engine.retry(&id, None, None).await.unwrap();
+    fixture.engine.retry(&id, None, None, None).await.unwrap();
     let done = advance_ok(&fixture.engine, &id).await;
     assert_eq!(done.phase, Phase::NeedsHelp);
     assert_eq!(
         done.help.as_ref().unwrap().reason,
-        "No se han podido leer las skills de esta ejecución"
+        "No se han podido leer las skills y los agentes de esta ejecución"
     );
     assert!(fixture.runner.requests().is_empty());
 
@@ -858,7 +859,7 @@ async fn skills_json_ausente_o_danado_pide_ayuda_y_al_reintentar_lo_relee() {
     let mut bytes = serde_json::to_vec_pretty(&map).unwrap();
     bytes.push(b'\n');
     fs::write(&skills_path, bytes).unwrap();
-    fixture.engine.retry(&id, None, None).await.unwrap();
+    fixture.engine.retry(&id, None, None, None).await.unwrap();
     fixture.runner.reply_json(
         "drafter",
         draft_json(

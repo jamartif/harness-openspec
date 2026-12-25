@@ -550,6 +550,7 @@ async fn run(prepared: Prepared, store: &Store, engine: &Engine) -> Result<u8, S
                     kind,
                     depth: prepared.depth,
                     skills: Vec::new(),
+                    agents: Vec::new(),
                 })
                 .map_err(|err| format!("no se pudo iniciar la ejecución: {err}"))?;
             print_identity(&prepared.data_dir, &run.id);
@@ -909,7 +910,7 @@ async fn session_loop(
                     return Ok(0);
                 } else if line == "r" {
                     let models = pending_models.take();
-                    match engine.retry(id, models, None).await {
+                    match engine.retry(id, models, None, None).await {
                         Ok(updated) => {
                             run = updated;
                             print_new_events(store, id, cursor);
@@ -1258,6 +1259,7 @@ fn show_reviews(title: &str, reviews: &[Review]) {
             ReviewKind::Diff => "diff",
             ReviewKind::Simplicity => "simplicidad",
             ReviewKind::Readiness => "preparación",
+            ReviewKind::Custom => "agente",
         };
         println!("  - {kind}: {}", clean(&review.summary));
     }

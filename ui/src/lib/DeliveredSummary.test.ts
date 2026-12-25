@@ -305,4 +305,87 @@ describe('DeliveredSummary: skills', () => {
       screen.queryByRole('heading', { level: 3, name: 'Skills' }),
     ).not.toBeInTheDocument();
   });
+
+  it('una skill sin funciones dice que es solo para agentes', () => {
+    render(DeliveredSummary, {
+      run: deliveredRun({
+        skills: [
+          {
+            id: 'own:libre',
+            name: 'Libre',
+            origin: { kind: 'own', label: 'Tuya' },
+            hash: 'h1',
+            roles: [],
+            includeDocuments: false,
+          },
+        ],
+      }),
+      commandsText,
+    });
+
+    expect(screen.getByText('Libre')).toBeInTheDocument();
+    expect(screen.getByText('solo para agentes')).toBeInTheDocument();
+  });
+});
+
+describe('DeliveredSummary: agentes', () => {
+  const agents = [
+    {
+      id: 'g1',
+      name: 'UI',
+      kind: 'implementer' as const,
+      paths: ['ui/'],
+      stages: [],
+      choice: null,
+      skills: [],
+      hash: 'h1',
+    },
+    {
+      id: 'g2',
+      name: 'Seguridad',
+      kind: 'reviewer' as const,
+      paths: [],
+      stages: ['diff' as const],
+      choice: null,
+      skills: [],
+      hash: 'h2',
+    },
+  ];
+
+  it('enumera los agentes y lo que hacen, y el agente de cada llamada', () => {
+    render(DeliveredSummary, {
+      run: deliveredRun({
+        agents,
+        calls: [
+          {
+            role: 'implementer',
+            agent: 'UI',
+            choice: { cli: 'claude', model: 'claude-sonnet-5-6' },
+            usage: { costUsd: null, inputTokens: null, outputTokens: null },
+            durationMs: 100,
+            ok: true,
+          },
+        ],
+      }),
+      commandsText,
+    });
+
+    const section = screen
+      .getByRole('heading', { level: 3, name: 'Agentes' })
+      .closest('section')!;
+    expect(within(section).getByText('UI')).toBeInTheDocument();
+    expect(
+      within(section).getByText('Implementa las tareas que toquen ui/'),
+    ).toBeInTheDocument();
+    expect(within(section).getByText('Seguridad')).toBeInTheDocument();
+    expect(within(section).getByText('Revisa el resultado')).toBeInTheDocument();
+    expect(screen.getByRole('table')).toHaveTextContent('Implementar · UI');
+  });
+
+  it('con una ejecución antigua sin agentes no muestra el bloque', () => {
+    render(DeliveredSummary, { run: deliveredRun(), commandsText });
+    expect(
+      screen.queryByRole('heading', { level: 3, name: 'Agentes' }),
+    ).not.toBeInTheDocument();
+  });
 });
