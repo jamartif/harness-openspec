@@ -62,6 +62,8 @@ fn main() {
             commands::tauri_pull_request_draft,
             commands::tauri_create_pull_request,
             commands::tauri_refresh_pull_request,
+            commands::tauri_pull_request_comments,
+            commands::tauri_start_correction,
             commands::tauri_open_pushed,
             commands::tauri_project_skills,
             commands::tauri_read_skill,

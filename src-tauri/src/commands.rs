@@ -15,8 +15,8 @@ use crate::projects::{
     AddProjectResult, CommandSuggestion, DocumentsReport, Project, ProjectBranches,
 };
 use crate::runs::{
-    DecisionInput, DriftState, OpenTarget, ProjectUsage, PullRequestDraft, RunDetails, RunEvents,
-    RunList, RunManager, ScopeDecisionInput,
+    DecisionInput, DriftState, OpenTarget, ProjectUsage, PullRequestComments, PullRequestDraft,
+    RunDetails, RunEvents, RunList, RunManager, ScopeDecisionInput,
 };
 use crate::skills::{ProjectSkill, ProjectSkills, SkillReadVersion};
 use crate::work_items::{ConnectionInput, ImportedWorkItem, WorkItemsStatus};
@@ -258,6 +258,32 @@ pub async fn refresh_pull_request(
 
 pub async fn push_run(manager: &RunManager, id: &str, remote: &str) -> Result<(), AppError> {
     manager.push_run(id, remote).await
+}
+
+pub async fn push_correction(
+    manager: &RunManager,
+    id: &str,
+    separate: bool,
+    dirs: &SearchDirs,
+) -> Result<(), AppError> {
+    manager.push_correction(id, separate, dirs).await
+}
+
+pub async fn pull_request_comments(
+    manager: &RunManager,
+    id: &str,
+    dirs: &SearchDirs,
+) -> Result<PullRequestComments, AppError> {
+    manager.pull_request_comments(id, dirs).await
+}
+
+pub async fn start_correction(
+    manager: &RunManager,
+    id: &str,
+    request: &str,
+    dirs: &SearchDirs,
+) -> Result<String, AppError> {
+    manager.start_correction(id, request, dirs).await
 }
 
 pub async fn open_pushed(
@@ -613,8 +639,32 @@ pub async fn tauri_push_run(
     manager: State<'_, RunManager>,
     id: String,
     remote: String,
+    separate: Option<bool>,
 ) -> Result<(), AppError> {
-    push_run(manager.inner(), &id, &remote).await
+    let manager = manager.inner();
+    if manager.store().load(&id)?.corrects.is_some() {
+        let dirs = SearchDirs::from_system();
+        return push_correction(manager, &id, separate.unwrap_or_default(), &dirs).await;
+    }
+    push_run(manager, &id, &remote).await
+}
+
+#[tauri::command(rename = "pull_request_comments")]
+pub async fn tauri_pull_request_comments(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<PullRequestComments, AppError> {
+    pull_request_comments(manager.inner(), &id, &SearchDirs::from_system()).await
+}
+
+#[tauri::command(rename = "start_correction")]
+pub async fn tauri_start_correction(
+    manager: State<'_, RunManager>,
+    id: String,
+    request: String,
+) -> Result<String, AppError> {
+    let dirs = SearchDirs::from_system();
+    start_correction(manager.inner(), &id, &request, &dirs).await
 }
 
 #[tauri::command(rename = "open_pushed")]

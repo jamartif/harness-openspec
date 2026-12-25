@@ -88,6 +88,7 @@ async fn to_awaiting_spec(fixture: &Fixture, project: ProjectConfig, models: Mod
             depth: Depth::Quick,
             skills: Vec::new(),
             agents: Vec::new(),
+            corrects: None,
         })
         .unwrap();
     let id = run.id.clone();

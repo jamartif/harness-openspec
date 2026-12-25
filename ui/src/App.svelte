@@ -314,6 +314,11 @@
     closeMenuToTitle();
   }
 
+  function handleRunStarted(runId: string) {
+    if (view.kind !== 'run') return;
+    handleOpenRun(view.projectId, runId, true);
+  }
+
   function handleProjectUpdated(updated: Project) {
     projects = sortProjects(
       projects.map((project) =>
@@ -512,6 +517,7 @@
           projectName={currentProject?.name ?? ''}
           onRunChanged={handleRunChanged}
           onOpenProjectSettings={handleOpenProjectSettings}
+          onRunStarted={handleRunStarted}
         />
       {:else if view.kind === 'project' && currentProject}
         <ProjectView

@@ -41,6 +41,7 @@ fn start_full(fixture: &Fixture, project: ProjectConfig) -> Run {
             depth: Depth::Full,
             skills: Vec::new(),
             agents: Vec::new(),
+            corrects: None,
         })
         .unwrap()
 }

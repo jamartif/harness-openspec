@@ -101,6 +101,7 @@ fn start(
             depth,
             skills,
             agents,
+            corrects: None,
         })
         .unwrap()
 }

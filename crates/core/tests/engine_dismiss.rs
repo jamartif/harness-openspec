@@ -77,6 +77,7 @@ fn start_with(fixture: &Fixture, depth: Depth, agents: Vec<(RunAgent, Snapshot)>
             depth,
             skills: Vec::new(),
             agents,
+            corrects: None,
         })
         .unwrap()
 }

@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use harness_workspace::{
-    create_pull, find_pull, github_repo, GhCli, GhReason, GitHubRepo, NewPull, PullChecks,
-    PullRequest, PullReview, PullState,
+    create_pull, find_pull, github_repo, pull_comments, GhCli, GhReason, GitHubRepo, NewPull,
+    PullChecks, PullCommentKind, PullComments, PullRequest, PullReview, PullState,
 };
 use serde_json::json;
 use tempfile::tempdir;
@@ -1250,4 +1250,630 @@ async fn una_comprobacion_fallida_sin_nombre_no_se_pierde() {
     .unwrap()
     .unwrap();
     assert_eq!(pull.checks.failed, ["sin nombre"]);
+}
+
+const QUERY_ARG: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number url state isDraft headRefName headRefOid isCrossRepository reviewThreads(last:100){totalCount nodes{id isResolved isOutdated path line originalLine comments(first:30){totalCount nodes{author{login} body url createdAt isMinimized}}}} reviews(last:50){totalCount nodes{id state author{login} body url submittedAt isMinimized}} comments(last:50){totalCount nodes{id author{login} body url createdAt isMinimized}}}}}";
+
+fn pull_response(pull: serde_json::Value) -> String {
+    json!({"data": {"repository": {"pullRequest": pull}}}).to_string()
+}
+
+#[tokio::test]
+async fn pull_comments_envia_argumentos_exactos_y_aisla_el_proceso() {
+    let response = pull_response(json!({
+        "number": 12,
+        "url": "https://github.com/O/R/pull/12",
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "harness/1",
+        "headRefOid": "abc123",
+        "isCrossRepository": false,
+        "reviewThreads": {"totalCount": 0, "nodes": []},
+        "reviews": {"totalCount": 0, "nodes": []},
+        "comments": {"totalCount": 0, "nodes": []}
+    }));
+    let fake = FakeGh::replying(&response);
+    let cli = fake.cli();
+    let procs = fake.procs();
+    let result = pull_comments(&cli, &repo(), 12, &CancellationToken::new(), Some(&procs))
+        .await
+        .unwrap();
+    assert_eq!(
+        result,
+        PullComments {
+            number: 12,
+            state: PullState::Open,
+            head_branch: "harness/1".to_owned(),
+            head_commit: "abc123".to_owned(),
+            truncated: false,
+            comments: Vec::new(),
+        }
+    );
+    assert_eq!(fake.calls(), 1);
+    assert_eq!(
+        fake.args(1),
+        [
+            "api".to_owned(),
+            "graphql".to_owned(),
+            "--hostname".to_owned(),
+            "github.com".to_owned(),
+            "-f".to_owned(),
+            format!("query={QUERY_ARG}"),
+            "-f".to_owned(),
+            "owner=O".to_owned(),
+            "-f".to_owned(),
+            "name=R".to_owned(),
+            "-F".to_owned(),
+            "number=12".to_owned(),
+        ]
+    );
+    assert_eq!(fake.stdin(1), "");
+    fake.assert_clean_workdir(1);
+    let env = fake.env(1);
+    assert_eq!(env.get("GH_PROMPT_DISABLED").map(String::as_str), Some("1"));
+    assert_eq!(
+        env.get("GH_NO_UPDATE_NOTIFIER").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(env.get("NO_COLOR").map(String::as_str), Some("1"));
+    assert_eq!(
+        env.get("PATH").map(String::as_str),
+        Some(cli.search_path.to_string_lossy().as_ref())
+    );
+    assert_empty_dir(&procs);
+}
+
+#[tokio::test]
+async fn pull_comments_lee_hilos_respuestas_revisiones_y_comentarios() {
+    let response = pull_response(json!({
+        "number": 12,
+        "url": "https://github.com/O/R/pull/12",
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "feat/rama",
+        "headRefOid": "abc123",
+        "isCrossRepository": false,
+        "reviewThreads": {
+            "totalCount": 4,
+            "nodes": [
+                {
+                    "id": "resuelto",
+                    "isResolved": true,
+                    "isOutdated": false,
+                    "path": "src/ignorado.rs",
+                    "line": 1,
+                    "comments": {"totalCount": 1, "nodes": [{"body": "no", "isMinimized": false}]}
+                },
+                {
+                    "id": "hilo-b",
+                    "isResolved": false,
+                    "isOutdated": true,
+                    "path": "src/b.rs",
+                    "line": null,
+                    "originalLine": 20,
+                    "comments": {
+                        "totalCount": 3,
+                        "nodes": [
+                            {
+                                "author": {"login": "bob"},
+                                "body": "Revisa esto\r\n<!-- oculto\nvarias -->\r\nlínea\t\u{0007}fin",
+                                "url": "https://github.com/O/R/pull/12#discussion_r1",
+                                "createdAt": "2026-01-02T10:00:00Z",
+                                "isMinimized": false
+                            },
+                            {
+                                "author": {"login": "carol"},
+                                "body": "Hecho <!--pendiente-->",
+                                "url": "https://github.com/O/R/pull/12#discussion_r2",
+                                "createdAt": "2026-01-02T11:00:00Z",
+                                "isMinimized": false
+                            },
+                            {
+                                "author": {"login": "oculto"},
+                                "body": "oculta",
+                                "isMinimized": true
+                            }
+                        ]
+                    }
+                },
+                {
+                    "id": "hilo-a",
+                    "isResolved": false,
+                    "path": "src/a.rs",
+                    "line": 10,
+                    "originalLine": 99,
+                    "comments": {
+                        "totalCount": 3,
+                        "nodes": [
+                            {
+                                "author": {"login": "oculto"},
+                                "body": "oculta",
+                                "isMinimized": true
+                            },
+                            {
+                                "author": {"login": "ana"},
+                                "body": "Primero visible",
+                                "url": "HTTPS://GITHUB.COM/o/r/PULL/12#discussion_r3",
+                                "createdAt": "2026-01-01T10:00:00Z",
+                                "isMinimized": false
+                            },
+                            {
+                                "author": {"login": "luis"},
+                                "body": "Respuesta",
+                                "url": "https://github.com/otro/R/pull/12#discussion_r4",
+                                "createdAt": "2026-01-01T11:00:00Z",
+                                "isMinimized": false
+                            }
+                        ]
+                    }
+                },
+                {
+                    "id": "hilo-vacio",
+                    "isResolved": false,
+                    "path": "src/c.rs",
+                    "line": 30,
+                    "comments": {
+                        "totalCount": 2,
+                        "nodes": [
+                            {"body": "<!-- nada -->", "isMinimized": false},
+                            {"body": "   ", "isMinimized": true}
+                        ]
+                    }
+                }
+            ]
+        },
+        "reviews": {
+            "totalCount": 7,
+            "nodes": [
+                {"id": "r1", "state": "PENDING", "author": {"login": "a"}, "body": "pendiente", "submittedAt": "2026-01-01T00:00:00Z", "isMinimized": false},
+                {"id": "r2", "state": "DISMISSED", "author": {"login": "a"}, "body": "descartada", "submittedAt": "2026-01-01T00:00:00Z", "isMinimized": false},
+                {"id": "r3", "state": "APPROVED", "author": {"login": "a"}, "body": "oculta", "submittedAt": "2026-01-01T00:00:00Z", "isMinimized": true},
+                {"id": "r4", "state": "COMMENTED", "author": {"login": "a"}, "body": "<!-- sin texto --> \r\n", "submittedAt": "2026-01-01T00:00:00Z", "isMinimized": false},
+                {
+                    "id": "r5",
+                    "state": "COMMENTED",
+                    "author": {"login": "dora"},
+                    "body": "Revisión <b>uno</b>",
+                    "url": "https://github.com/O/R/pull/12#pullrequestreview-5",
+                    "submittedAt": "2026-01-03T10:00:00Z",
+                    "isMinimized": false
+                },
+                {
+                    "id": "r6",
+                    "state": "APPROVED",
+                    "author": {"login": "eva"},
+                    "body": "Revisión dos",
+                    "url": "https://github.com/ajeno/R/pull/12#pullrequestreview-6",
+                    "submittedAt": "2026-01-04T10:00:00Z",
+                    "isMinimized": false
+                },
+                {
+                    "id": "r7",
+                    "state": "CHANGES_REQUESTED",
+                    "author": null,
+                    "body": "Sin autor",
+                    "submittedAt": null,
+                    "isMinimized": false
+                }
+            ]
+        },
+        "comments": {
+            "totalCount": 4,
+            "nodes": [
+                {"id": "c1", "author": {"login": "x"}, "body": "oculto", "isMinimized": true},
+                {"id": "c2", "author": {"login": "x"}, "body": "  <!-- nada --> ", "isMinimized": false},
+                {
+                    "id": "c3",
+                    "author": {"login": "fede"},
+                    "body": "Comentario uno",
+                    "url": "https://github.com/O/R/pull/12#issuecomment-1",
+                    "createdAt": "2026-01-05T10:00:00Z",
+                    "isMinimized": false
+                },
+                {
+                    "id": "c4",
+                    "author": {"login": "gabi"},
+                    "body": "Comentario dos",
+                    "url": "https://github.com/O/R/pull/12?otra=1",
+                    "createdAt": "2026-01-06T10:00:00Z",
+                    "isMinimized": false
+                }
+            ]
+        }
+    }));
+    let fake = FakeGh::replying(&response);
+    let comments = pull_comments(&fake.cli(), &repo(), 12, &CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(comments.number, 12);
+    assert_eq!(comments.state, PullState::Open);
+    assert_eq!(comments.head_branch, "feat/rama");
+    assert_eq!(comments.head_commit, "abc123");
+    assert!(!comments.truncated);
+    let kinds: Vec<PullCommentKind> = comments
+        .comments
+        .iter()
+        .map(|comment| comment.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            PullCommentKind::Thread,
+            PullCommentKind::Thread,
+            PullCommentKind::Review,
+            PullCommentKind::Review,
+            PullCommentKind::Review,
+            PullCommentKind::Comment,
+            PullCommentKind::Comment,
+        ]
+    );
+
+    let a = &comments.comments[0];
+    assert_eq!(a.id, "hilo-a");
+    assert_eq!(a.author.as_deref(), Some("ana"));
+    assert_eq!(a.body, "Primero visible");
+    assert_eq!(a.path.as_deref(), Some("src/a.rs"));
+    assert_eq!(a.line, Some(10));
+    assert!(!a.outdated);
+    assert_eq!(a.url, "HTTPS://GITHUB.COM/o/r/PULL/12#discussion_r3");
+    assert_eq!(a.at.as_deref(), Some("2026-01-01T10:00:00Z"));
+    assert_eq!(a.replies.len(), 1);
+    assert_eq!(a.replies[0].author.as_deref(), Some("luis"));
+    assert_eq!(a.replies[0].body, "Respuesta");
+
+    let b = &comments.comments[1];
+    assert_eq!(b.id, "hilo-b");
+    assert_eq!(b.author.as_deref(), Some("bob"));
+    assert_eq!(b.body, "Revisa esto\n\nlínea\tfin");
+    assert_eq!(b.path.as_deref(), Some("src/b.rs"));
+    assert_eq!(b.line, Some(20));
+    assert!(b.outdated);
+    assert_eq!(b.url, "https://github.com/O/R/pull/12#discussion_r1");
+    assert_eq!(b.replies.len(), 1);
+    assert_eq!(b.replies[0].author.as_deref(), Some("carol"));
+    assert_eq!(b.replies[0].body, "Hecho");
+
+    let r1 = &comments.comments[2];
+    assert_eq!(r1.id, "r5");
+    assert_eq!(r1.author.as_deref(), Some("dora"));
+    assert_eq!(r1.body, "Revisión <b>uno</b>");
+    assert_eq!(r1.at.as_deref(), Some("2026-01-03T10:00:00Z"));
+    assert_eq!(r1.url, "https://github.com/O/R/pull/12#pullrequestreview-5");
+    assert!(r1.replies.is_empty());
+    assert_eq!(r1.path, None);
+    assert_eq!(r1.line, None);
+
+    let r2 = &comments.comments[3];
+    assert_eq!(r2.id, "r6");
+    assert_eq!(r2.url, "");
+    assert_eq!(r2.at.as_deref(), Some("2026-01-04T10:00:00Z"));
+
+    let r3 = &comments.comments[4];
+    assert_eq!(r3.id, "r7");
+    assert_eq!(r3.author, None);
+    assert_eq!(r3.at, None);
+
+    let c1 = &comments.comments[5];
+    assert_eq!(c1.id, "c3");
+    assert_eq!(c1.kind, PullCommentKind::Comment);
+    assert_eq!(c1.body, "Comentario uno");
+    assert_eq!(c1.path, None);
+    assert_eq!(c1.line, None);
+    assert!(!c1.outdated);
+    assert_eq!(c1.url, "https://github.com/O/R/pull/12#issuecomment-1");
+    assert_eq!(c1.at.as_deref(), Some("2026-01-05T10:00:00Z"));
+
+    let c2 = &comments.comments[6];
+    assert_eq!(c2.id, "c4");
+    assert_eq!(c2.url, "https://github.com/O/R/pull/12?otra=1");
+
+    let value = serde_json::to_value(&comments).unwrap();
+    assert_eq!(value["comments"][0]["kind"], "thread");
+    assert_eq!(value["comments"][2]["kind"], "review");
+    assert_eq!(value["comments"][5]["kind"], "comment");
+    assert!(value["comments"][0].get("outdated").is_some());
+    assert!(value["comments"][0]["replies"].is_array());
+}
+
+#[tokio::test]
+async fn pull_comments_corta_textos_sin_partir_caracteres_y_marca_truncated() {
+    let long_body = format!("{}😀resto", "á".repeat(3998));
+    let long_reply = "😀".repeat(4001);
+    let response = pull_response(json!({
+        "number": 1,
+        "state": "OPEN",
+        "headRefName": "harness/1",
+        "headRefOid": "abc",
+        "isCrossRepository": false,
+        "reviewThreads": {
+            "totalCount": 1,
+            "nodes": [{
+                "id": "hilo",
+                "isResolved": false,
+                "path": "src/a.rs",
+                "line": 1,
+                "comments": {
+                    "totalCount": 2,
+                    "nodes": [
+                        {"author": {"login": "a"}, "body": long_body, "isMinimized": false},
+                        {"author": {"login": "b"}, "body": long_reply, "isMinimized": false}
+                    ]
+                }
+            }]
+        },
+        "reviews": {"totalCount": 0, "nodes": []},
+        "comments": {"totalCount": 0, "nodes": []}
+    }));
+    let fake = FakeGh::replying(&response);
+    let comments = pull_comments(&fake.cli(), &repo(), 1, &CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert!(comments.truncated);
+    let body = &comments.comments[0].body;
+    assert_eq!(body.chars().count(), 4000);
+    assert_eq!(body, &format!("{}😀…", "á".repeat(3998)));
+    assert!(body.ends_with('…'));
+    let reply = &comments.comments[0].replies[0].body;
+    assert_eq!(reply.chars().count(), 4000);
+    assert_eq!(reply, &format!("{}…", "😀".repeat(3999)));
+}
+
+#[tokio::test]
+async fn pull_comments_truncated_por_total_count_y_tolera_nulos() {
+    let response = pull_response(json!({
+        "number": 2,
+        "state": "CLOSED",
+        "headRefName": "harness/2",
+        "headRefOid": "def",
+        "isCrossRepository": false,
+        "reviewThreads": {
+            "totalCount": 2,
+            "nodes": [{
+                "id": "hilo",
+                "isResolved": null,
+                "isOutdated": null,
+                "path": null,
+                "line": null,
+                "originalLine": null,
+                "comments": {
+                    "totalCount": 1,
+                    "nodes": [
+                        null,
+                        {
+                            "author": null,
+                            "body": "Hola",
+                            "url": null,
+                            "createdAt": null,
+                            "isMinimized": null
+                        }
+                    ]
+                }
+            }]
+        },
+        "reviews": {
+            "totalCount": 1,
+            "nodes": [{
+                "id": null,
+                "state": "COMMENTED",
+                "author": {"login": null},
+                "body": "Revisión",
+                "url": null,
+                "submittedAt": null,
+                "isMinimized": null
+            }]
+        },
+        "comments": {
+            "totalCount": 1,
+            "nodes": [{
+                "id": null,
+                "author": null,
+                "body": "Comentario",
+                "url": null,
+                "createdAt": null,
+                "isMinimized": null
+            }]
+        }
+    }));
+    let fake = FakeGh::replying(&response);
+    let comments = pull_comments(&fake.cli(), &repo(), 2, &CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(comments.state, PullState::Closed);
+    assert!(comments.truncated);
+    assert_eq!(comments.comments.len(), 3);
+    let thread = &comments.comments[0];
+    assert_eq!(thread.id, "hilo");
+    assert_eq!(thread.author, None);
+    assert_eq!(thread.body, "Hola");
+    assert_eq!(thread.path, None);
+    assert_eq!(thread.line, None);
+    assert!(!thread.outdated);
+    assert_eq!(thread.url, "");
+    assert_eq!(thread.at, None);
+    assert!(thread.replies.is_empty());
+    let review = &comments.comments[1];
+    assert_eq!(review.id, "");
+    assert_eq!(review.body, "Revisión");
+    assert_eq!(review.author, None);
+    let comment = &comments.comments[2];
+    assert_eq!(comment.id, "");
+    assert_eq!(comment.body, "Comentario");
+}
+
+#[tokio::test]
+async fn pull_comments_trunca_si_un_hilo_tiene_mas_comentarios() {
+    let response = pull_response(json!({
+        "number": 3,
+        "state": "MERGED",
+        "headRefName": "harness/3",
+        "headRefOid": "ghi",
+        "isCrossRepository": false,
+        "reviewThreads": {
+            "totalCount": 1,
+            "nodes": [{
+                "id": "hilo",
+                "isResolved": false,
+                "path": "src/a.rs",
+                "line": 5,
+                "comments": {
+                    "totalCount": 2,
+                    "nodes": [{"author": {"login": "a"}, "body": "uno", "isMinimized": false}]
+                }
+            }]
+        },
+        "reviews": {"totalCount": 0, "nodes": []},
+        "comments": {"totalCount": 2, "nodes": [
+            {"id": "c", "author": {"login": "a"}, "body": "dos", "isMinimized": false}
+        ]}
+    }));
+    let fake = FakeGh::replying(&response);
+    let comments = pull_comments(&fake.cli(), &repo(), 3, &CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert!(comments.truncated);
+    assert_eq!(comments.comments.len(), 2);
+}
+
+fn failing_with(stdout: &str, code: i32) -> String {
+    format!("/bin/cat <<'FIN_GH'\n{stdout}\nFIN_GH\nexit {code}\n")
+}
+
+#[tokio::test]
+async fn pull_comments_clasifica_respuestas_null_errores_fork_e_incompletas() {
+    let no_access = json!({
+        "data": {"repository": {"pullRequest": null}},
+        "errors": [{"message": "Resource not accessible by integration"}]
+    })
+    .to_string();
+    for (stdout, code, expected) in [
+        (no_access.as_str(), 0, GhReason::NoAccess),
+        (no_access.as_str(), 1, GhReason::NoAccess),
+        (
+            r#"{"data":{"repository":{"pullRequest":null}},"errors":[{"message":"HTTP 401: Bad credentials"}]}"#,
+            0,
+            GhReason::Auth,
+        ),
+        (
+            r#"{"data":{"repository":{"pullRequest":null}},"errors":[{"message":"Please run gh auth login"}]}"#,
+            1,
+            GhReason::Auth,
+        ),
+        (
+            r#"{"data":{"repository":{"pullRequest":null}},"errors":[{"message":"could not resolve host: api.github.com"}]}"#,
+            0,
+            GhReason::Network,
+        ),
+        (
+            r#"{"data":{"repository":null},"errors":[{"message":"Could not resolve to a Repository"}]}"#,
+            1,
+            GhReason::NoAccess,
+        ),
+        (
+            r#"{"data":{"repository":{"pullRequest":null}}}"#,
+            0,
+            GhReason::NoAccess,
+        ),
+    ] {
+        let fake = FakeGh::new(&failing_with(stdout, code));
+        let error = pull_comments(&fake.cli(), &repo(), 12, &CancellationToken::new(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason, expected, "{stdout} (código {code})");
+    }
+
+    let fork = pull_response(json!({
+        "number": 12,
+        "state": "OPEN",
+        "headRefName": "harness/1",
+        "headRefOid": "abc",
+        "isCrossRepository": true,
+        "reviewThreads": {"totalCount": 0, "nodes": []},
+        "reviews": {"totalCount": 0, "nodes": []},
+        "comments": {"totalCount": 0, "nodes": []}
+    }));
+    let fake = FakeGh::replying(&fork);
+    let error = pull_comments(&fake.cli(), &repo(), 12, &CancellationToken::new(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, GhReason::Other);
+
+    let incomplete = pull_response(json!({
+        "number": 12,
+        "state": "OPEN",
+        "headRefOid": "abc",
+        "isCrossRepository": false
+    }));
+    let fake = FakeGh::replying(&incomplete);
+    let error = pull_comments(&fake.cli(), &repo(), 12, &CancellationToken::new(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, GhReason::Other);
+
+    let broken = FakeGh::replying("no es json");
+    let error = pull_comments(&broken.cli(), &repo(), 12, &CancellationToken::new(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, GhReason::Other);
+
+    let empty = FakeGh::replying("");
+    let error = pull_comments(&empty.cli(), &repo(), 12, &CancellationToken::new(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, GhReason::Other);
+
+    for (text, expected) in [
+        ("HTTP 403: Forbidden", GhReason::NoAccess),
+        ("Please run gh auth login to authenticate", GhReason::Auth),
+        ("Could not resolve host: api.github.com", GhReason::Network),
+    ] {
+        let fake = FakeGh::failing(text, 1);
+        let error = pull_comments(&fake.cli(), &repo(), 12, &CancellationToken::new(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason, expected, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn pull_comments_cancelado_mata_el_proceso_y_limpia_proc_dir() {
+    let fake = FakeGh::new("printf '%s\\n' \"$$\" > \"$dir/pid\"\n/bin/sleep 60\n");
+    let cli = fake.cli();
+    let procs = fake.procs();
+    let cancel = CancellationToken::new();
+    let cancel_clone = cancel.clone();
+    let procs_clone = procs.clone();
+    let repo = repo();
+    let cli_clone = cli.clone();
+    let handle = tokio::spawn(async move {
+        pull_comments(&cli_clone, &repo, 12, &cancel_clone, Some(&procs_clone)).await
+    });
+    let pidfile = fake.logs.join("pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(&pidfile)
+        .map(|text| text.trim().is_empty())
+        .unwrap_or(true)
+    {
+        assert!(Instant::now() < deadline, "el gh falso no arrancó");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    while fs::read_dir(&procs)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(true)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "el gh falso no se registró en proc_dir"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let pid = fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(10), handle)
+        .await
+        .expect("la cancelación no terminó")
+        .unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.reason, GhReason::Cancelled);
+    assert_empty_dir(&procs);
+    assert_process_dead(&pid).await;
 }

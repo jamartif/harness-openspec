@@ -570,6 +570,42 @@ export type PullRequestDraft = {
   problem: 'notInstalled' | null;
 };
 
+export type Correction = {
+  runId: string;
+  remote: string;
+  repo: string;
+  number: number;
+  url: string;
+  branch: string;
+};
+
+export type PullCommentReply = {
+  author: string | null;
+  body: string;
+};
+
+export type PullComment = {
+  id: string;
+  kind: 'thread' | 'review' | 'comment';
+  author: string | null;
+  body: string;
+  path: string | null;
+  line: number | null;
+  outdated: boolean;
+  url: string;
+  at: string | null;
+  replies: PullCommentReply[];
+};
+
+export type PullComments = {
+  number: number;
+  repo: string;
+  upToDate: boolean;
+  truncated: boolean;
+  open: boolean;
+  comments: PullComment[];
+};
+
 export type PushedLinkTarget = keyof PushedLinks;
 
 export type Run = {
@@ -604,6 +640,7 @@ export type Run = {
   help: Help | null;
   pushed?: Pushed | null;
   pullRequest?: PullRequestInfo | null;
+  corrects?: Correction | null;
   skills?: RunSkill[];
   agents?: RunAgent[];
 };
@@ -1000,8 +1037,23 @@ export async function pushTargets(id: string): Promise<Remote[]> {
   return call<Remote[]>('push_targets', { id });
 }
 
-export async function pushRun(id: string, remote: string): Promise<void> {
-  return call<void>('push_run', { id, remote });
+export async function pushRun(
+  id: string,
+  remote: string,
+  separate = false,
+): Promise<void> {
+  return call<void>('push_run', { id, remote, separate });
+}
+
+export async function pullRequestComments(id: string): Promise<PullComments> {
+  return call<PullComments>('pull_request_comments', { id });
+}
+
+export async function startCorrection(
+  id: string,
+  request: string,
+): Promise<string> {
+  return call<string>('start_correction', { id, request });
 }
 
 export async function openPushed(

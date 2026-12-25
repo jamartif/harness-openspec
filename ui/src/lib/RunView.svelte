@@ -11,6 +11,7 @@
     getRun,
     openPushed,
     pauseRun,
+    pullRequestComments,
     pullRequestDraft,
     pushRun,
     pushTargets,
@@ -19,12 +20,14 @@
     retryRun,
     reviseRun,
     runEvents,
+    startCorrection,
     toAppError,
     type AgentOverride,
     type ApprovalView,
     type FindingRef,
     type Models,
     type Phase,
+    type PullComments,
     type PullRequestDraft,
     type PushedLinkTarget,
     type Remote,
@@ -80,6 +83,7 @@
     projectName?: string;
     onRunChanged?: () => void;
     onOpenProjectSettings?: () => void;
+    onRunStarted?: (runId: string) => void;
   };
 
   type TabId =
@@ -105,6 +109,7 @@
     projectName,
     onRunChanged,
     onOpenProjectSettings,
+    onRunStarted,
   }: Props = $props();
 
   const EVENT_KIND_LABELS: Record<RunEvent['kind'], string> = {
@@ -140,6 +145,7 @@
   let pushInFlight = $state(false);
   let pushError = $state<string | null>(null);
   let pullRequestError = $state<string | null>(null);
+  let correctionError = $state<string | null>(null);
   let refreshingPullRequest = $state(false);
   let pushRemotes = $state<Remote[]>([]);
   let nowMs = $state(Date.now());
@@ -432,13 +438,18 @@
     if (!run) return 'Ejecución';
     const changeTitle = run.change?.title?.trim();
     if (changeTitle) return changeTitle;
+    if (run.corrects) return `Corregir la pull request #${run.corrects.number}`;
     const firstLine = (run.request ?? '').split(/\r?\n/, 1)[0]?.trim();
     return firstLine || run.request || 'Ejecución';
   });
 
   const metaParts = $derived.by(() => {
     if (!run) return { prefix: '', branch: '', suffix: '' };
-    const kind = run.kind === 'bug' ? 'Bug' : 'Cambio';
+    const kind = run.corrects
+      ? `Corrige la pull request #${run.corrects.number} de ${run.corrects.repo}`
+      : run.kind === 'bug'
+        ? 'Bug'
+        : 'Cambio';
     const where = projectName?.trim() ? ` en ${projectName.trim()}` : '';
     const branch = (run.project?.baseBranch ?? '').trim();
     const when = relativeTime(run.createdAt, nowMs);
@@ -812,7 +823,7 @@
   }
 
   function maybeLoadPushTargets(next: Run, gen: number) {
-    if (next.phase.name !== 'delivered' || next.pushed) return;
+    if (next.phase.name !== 'delivered' || next.pushed || next.corrects) return;
     if (pushTargetsRequestedFor === next.id) return;
     const id = next.id;
     pushTargetsRequestedFor = id;
@@ -1142,6 +1153,7 @@
     pushSettled = false;
     pushError = null;
     pullRequestError = null;
+    correctionError = null;
     refreshingPullRequest = false;
     autoRefreshCheckedFor = null;
     pushRemotes = [];
@@ -1555,14 +1567,17 @@
     }
   }
 
-  async function handlePush(remote: string): Promise<boolean> {
+  async function handlePush(
+    remote: string,
+    separate = false,
+  ): Promise<boolean> {
     if (pushInFlight || pushingFromDetails || !run) return false;
     const gen = generation;
     const id = currentRunId;
     pushInFlight = true;
     pushError = null;
     try {
-      await pushRun(id, remote);
+      await pushRun(id, remote, separate);
       if (!destroyed && gen === generation && id === currentRunId) {
         pushSettled = true;
         requestCycle(gen, { invalidateCycle: true });
@@ -1628,6 +1643,44 @@
         pullRequestError = toAppError(error).message;
       }
       return false;
+    }
+  }
+
+  async function handlePullRequestComments(
+    id: string,
+  ): Promise<PullComments | null> {
+    if (!run || id !== currentRunId) return null;
+    const gen = generation;
+    correctionError = null;
+    try {
+      const result = await pullRequestComments(id);
+      if (destroyed || gen !== generation || id !== currentRunId) return null;
+      return result;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        correctionError = toAppError(error).message;
+      }
+      return null;
+    }
+  }
+
+  async function handleStartCorrection(
+    id: string,
+    request: string,
+  ): Promise<string | null> {
+    if (!run || id !== currentRunId) return null;
+    const gen = generation;
+    correctionError = null;
+    try {
+      const newId = await startCorrection(id, request);
+      if (destroyed || gen !== generation || id !== currentRunId) return null;
+      onRunStarted?.(newId);
+      return newId;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        correctionError = toAppError(error).message;
+      }
+      return null;
     }
   }
 
@@ -2070,6 +2123,7 @@
         pushing={pushInFlight || pushingFromDetails}
         error={pushError}
         pullRequestError={pullRequestError}
+        correctionError={correctionError}
         refreshingPullRequest={refreshingPullRequest}
         noticeCount={barNotices.length}
         notices={barNoticesSnippet}
@@ -2079,6 +2133,8 @@
         onPullRequestDraft={handlePullRequestDraft}
         onCreatePullRequest={handleCreatePullRequest}
         onRefreshPullRequest={handleRefreshPullRequest}
+        onPullRequestComments={handlePullRequestComments}
+        onStartCorrection={handleStartCorrection}
       />
     {:else if discarded}
       <!-- Sin barra tras descartar. -->

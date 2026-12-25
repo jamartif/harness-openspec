@@ -7,15 +7,15 @@ use std::time::{Duration, Instant};
 
 use harness_agents::{locate, AgentRunner, SearchDirs};
 use harness_core::{
-    now_rfc3339, pull_request_text, usage_report, AgentOverride, ApprovalView, CoreError, Decision,
-    Depth, DriftProgress, DriftReport, Engine, Event, EventKind, FindingRef, Models, NewRun, Phase,
-    PullInfo, Pushed, ReviewStage, Run, RunKind, Scope, ScopeChoice, ScopeDecision, Store,
-    UsageReport,
+    now_rfc3339, pull_request_text, usage_report, AgentOverride, ApprovalView, CoreError,
+    Correction, Decision, Depth, DriftProgress, DriftReport, Engine, Event, EventKind, FindingRef,
+    Models, NewRun, Phase, PullInfo, Pushed, ReviewStage, Run, RunKind, Scope, ScopeChoice,
+    ScopeDecision, Store, UsageReport,
 };
 use harness_workspace::{
-    branch_commit, create_pull, find_pull, github_repo, list_remotes, push_branch,
-    strip_credentials, web_links, GhCli, GhError, GhReason, GitHubRepo, NewPull, PullRequest,
-    PushReason, Remote, WebLinks,
+    branch_commit, create_pull, find_pull, github_repo, list_remotes, pull_comments, push_branch,
+    strip_credentials, web_links, GhCli, GhError, GhReason, GitHubRepo, NewPull, PullComment,
+    PullRequest, PullState, PushReason, Remote, WebLinks,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -425,6 +425,18 @@ pub struct PullRequestDraft {
     pub problem: Option<PullRequestProblem>,
 }
 
+/// Comentarios pendientes de la pull request y si se puede partir de su rama.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestComments {
+    pub number: u64,
+    pub repo: String,
+    pub open: bool,
+    pub up_to_date: bool,
+    pub truncated: bool,
+    pub comments: Vec<PullComment>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PullRequestProblem {
@@ -435,6 +447,9 @@ const PULL_TITLE_MAX: usize = 256;
 const PULL_BODY_MAX: usize = 60_000;
 const PULL_NOT_PUSHED: &str = "Sube antes la rama para crear la pull request.";
 const PULL_NOT_GITHUB: &str = "La rama no se ha subido a un repositorio de GitHub.";
+const PULL_NOT_CREATED: &str = "Esta rama todavía no tiene una pull request.";
+const PULL_CLOSED: &str = "La pull request ya no está abierta.";
+const PULL_OTHER_COMMITS: &str = "La rama de la pull request tiene otros commits que la de tu repositorio. Si ya subiste una corrección, sigue desde ella.";
 const PULL_MISSING: &str =
     "GitHub no encuentra la pull request de esta rama. Se conserva lo último que se supo.";
 
@@ -442,6 +457,18 @@ fn gh_cli(dirs: &SearchDirs) -> Option<GhCli> {
     Some(GhCli {
         program: locate("gh", dirs)?,
         search_path: std::env::join_paths(dirs.as_slice()).ok()?,
+    })
+}
+
+fn required_gh(dirs: &SearchDirs, repo: &str) -> Result<GhCli, AppError> {
+    gh_cli(dirs).ok_or_else(|| {
+        gh_error(
+            GhError {
+                reason: GhReason::NotInstalled,
+                detail: String::new(),
+            },
+            repo,
+        )
     })
 }
 
@@ -1330,11 +1357,96 @@ impl RunManager {
             return Err(AppError::wrong_phase(PUSH_WRONG_PHASE));
         }
         let guard = self.start_push(id)?;
+        let target = format!("harness/{}", run.id);
+        self.push_delivered(&run, remote, &target, None, &guard)
+            .await
+    }
 
+    /// Sube una corrección a la rama de su pull request o, con `separate`, a la suya.
+    pub async fn push_correction(
+        &self,
+        id: &str,
+        separate: bool,
+        dirs: &SearchDirs,
+    ) -> Result<(), AppError> {
+        let run = self.inner.store.load(id)?;
+        if run.phase != Phase::Delivered {
+            return Err(AppError::wrong_phase(PUSH_WRONG_PHASE));
+        }
+        let Some(correction) = run.corrects.clone() else {
+            return Err(AppError::other(
+                "Esta petición no corrige una pull request.",
+            ));
+        };
+        let guard = self.start_push(id)?;
+        if separate {
+            let target = format!("harness/{}", run.id);
+            return self
+                .push_delivered(&run, &correction.remote, &target, None, &guard)
+                .await;
+        }
+        let repo = list_remotes(&run.project.repo)
+            .await
+            .into_iter()
+            .find(|remote| remote.name == correction.remote)
+            .and_then(|remote| github_repo(&remote.url))
+            .filter(|repo| repo.slug().eq_ignore_ascii_case(&correction.repo))
+            .ok_or_else(|| {
+                AppError::other(format!(
+                    "El remoto «{}» ya no apunta a {}.",
+                    correction.remote, correction.repo
+                ))
+            })?;
+        let slug = repo.slug();
+        let cli = required_gh(dirs, &slug)?;
+        let proc_dir = self.inner.store.procs_dir(id).ok();
+        let pull = find_pull(
+            &cli,
+            &repo,
+            &correction.branch,
+            &guard.token,
+            proc_dir.as_deref(),
+        )
+        .await
+        .map_err(|error| gh_error(error, &slug))?
+        .filter(|pull| pull.number == correction.number && pull.state == PullState::Open)
+        .ok_or_else(|| {
+            AppError::other(format!(
+                "La pull request #{} ya no está abierta. Puedes subir la corrección como una rama aparte.",
+                correction.number
+            ))
+        })?;
+        self.push_delivered(
+            &run,
+            &correction.remote,
+            &correction.branch,
+            Some((pull, slug)),
+            &guard,
+        )
+        .await
+    }
+
+    async fn push_delivered(
+        &self,
+        run: &Run,
+        remote: &str,
+        target: &str,
+        pull: Option<(PullRequest, String)>,
+        guard: &PushGuard,
+    ) -> Result<(), AppError> {
+        let id = run.id.as_str();
         let repo = run.project.repo.clone();
         let branch = format!("harness/{}", run.id);
         let proc_dir = self.inner.store.procs_dir(id).ok();
-        let result = push_branch(&repo, remote, &branch, &guard.token, proc_dir.as_deref()).await;
+        let result = push_branch(
+            &repo,
+            remote,
+            &branch,
+            target,
+            &guard.token,
+            proc_dir.as_deref(),
+        )
+        .await;
         match result {
             Ok(commit) => {
                 let url = list_remotes(&repo)
@@ -1342,7 +1454,7 @@ impl RunManager {
                     .into_iter()
                     .find(|candidate| candidate.name == remote)
                     .map(|candidate| candidate.url);
-                let links = url.and_then(|url| web_links(&url, &branch, &run.project.base_branch));
+                let links = url.and_then(|url| web_links(&url, target, &run.project.base_branch));
                 let at = match now_rfc3339() {
                     Ok(at) => at,
                     Err(err) => {
@@ -1350,7 +1462,7 @@ impl RunManager {
                         return Ok(());
                     }
                 };
-                self.save_pushed(id, remote, &commit, at, links).await;
+                self.save_pushed(id, remote, &commit, at, links, pull).await;
                 Ok(())
             }
             Err(error) => {
@@ -1377,6 +1489,7 @@ impl RunManager {
         commit: &str,
         at: String,
         links: Option<WebLinks>,
+        pull: Option<(PullRequest, String)>,
     ) {
         let remote = &strip_credentials(remote);
         let deadline = Instant::now() + PUSH_SAVE_WAIT;
@@ -1391,12 +1504,25 @@ impl RunManager {
                             at: at.clone(),
                             links: links.clone(),
                         });
+                        let message = match &pull {
+                            Some((pull, repo)) => {
+                                run.pull_request = Some(PullInfo {
+                                    pull: pull.clone(),
+                                    repo: repo.clone(),
+                                    checked_at: at.clone(),
+                                });
+                                format!("Corrección subida a la pull request #{}", pull.number)
+                            }
+                            None => {
+                                // Con rama propia deja de ser parte de la otra pull request.
+                                run.corrects = None;
+                                format!("Rama subida a {remote}")
+                            }
+                        };
                         self.inner.store.save(&run)?;
-                        self.inner.store.append_event(
-                            id,
-                            EventKind::Info,
-                            &format!("Rama subida a {remote}"),
-                        )?;
+                        self.inner
+                            .store
+                            .append_event(id, EventKind::Info, &message)?;
                         Ok(())
                     })();
                     drop(lock);
@@ -1524,22 +1650,110 @@ impl RunManager {
         let (run, repo) = self.github_target(id).await?;
         let slug = repo.slug();
         let guard = self.start_push(id)?;
-        let cli = gh_cli(dirs).ok_or_else(|| {
-            gh_error(
-                GhError {
-                    reason: GhReason::NotInstalled,
-                    detail: String::new(),
-                },
-                &slug,
-            )
-        })?;
+        let cli = required_gh(dirs, &slug)?;
         let proc_dir = self.inner.store.procs_dir(id).ok();
-        let head = format!("harness/{}", run.id);
+        let head = run.pull_branch();
         let found = find_pull(&cli, &repo, &head, &guard.token, proc_dir.as_deref())
             .await
             .map_err(|error| gh_error(error, &slug))?
             .ok_or_else(|| AppError::other(PULL_MISSING))?;
         self.save_pull(id, found, &slug, None).await
+    }
+
+    /// Consulta los comentarios pendientes y si la rama local sigue al día.
+    async fn read_comments(
+        &self,
+        id: &str,
+        dirs: &SearchDirs,
+    ) -> Result<(Run, PullRequestComments), AppError> {
+        let (run, repo) = self.github_target(id).await?;
+        let Some(info) = run.pull_request.as_ref() else {
+            return Err(AppError::other(PULL_NOT_CREATED));
+        };
+        let slug = repo.slug();
+        let guard = self.start_push(id)?;
+        let cli = required_gh(dirs, &slug)?;
+        let proc_dir = self.inner.store.procs_dir(id).ok();
+        let found = pull_comments(
+            &cli,
+            &repo,
+            info.pull.number,
+            &guard.token,
+            proc_dir.as_deref(),
+        )
+        .await
+        .map_err(|error| gh_error(error, &slug))?;
+        let local = branch_commit(&run.project.repo, &format!("harness/{}", run.id))
+            .await
+            .ok();
+        let comments = PullRequestComments {
+            number: found.number,
+            repo: slug,
+            open: found.state == PullState::Open,
+            up_to_date: found.head_branch == run.pull_branch()
+                && local.as_deref() == Some(found.head_commit.as_str()),
+            truncated: found.truncated,
+            comments: found.comments,
+        };
+        Ok((run, comments))
+    }
+
+    pub async fn pull_request_comments(
+        &self,
+        id: &str,
+        dirs: &SearchDirs,
+    ) -> Result<PullRequestComments, AppError> {
+        self.read_comments(id, dirs)
+            .await
+            .map(|(_, comments)| comments)
+    }
+
+    /// Empieza una petición nueva que parte de la rama entregada y corrige su pull request.
+    pub async fn start_correction(
+        &self,
+        id: &str,
+        request: &str,
+        dirs: &SearchDirs,
+    ) -> Result<String, AppError> {
+        if request.trim().is_empty() || request.chars().count() > PULL_BODY_MAX {
+            return Err(AppError::invalid_simple(
+                "La petición está vacía o es demasiado larga. Elige menos comentarios.",
+            ));
+        }
+        let (run, current) = self.read_comments(id, dirs).await?;
+        if !current.open {
+            return Err(AppError::other(PULL_CLOSED));
+        }
+        if !current.up_to_date {
+            return Err(AppError::other(PULL_OTHER_COMMITS));
+        }
+        let (Some(info), Some(pushed)) = (run.pull_request.as_ref(), run.pushed.as_ref()) else {
+            return Err(AppError::other(PULL_NOT_CREATED));
+        };
+        let project = self
+            .inner
+            .projects
+            .find_by_repo(&run.project.repo)?
+            .ok_or_else(|| AppError::other("El proyecto de esta petición ya no está en la app."))?;
+        let corrects = Correction {
+            run_id: run.id.clone(),
+            remote: pushed.remote.clone(),
+            repo: current.repo,
+            number: current.number,
+            url: info.pull.url.clone(),
+            branch: run.pull_branch(),
+        };
+        self.start_from(
+            &project.id,
+            request,
+            RunKind::Change,
+            None,
+            Some(format!("harness/{}", run.id)),
+            None,
+            None,
+            Some(corrects),
+        )
+        .await
     }
 
     fn start_push(&self, id: &str) -> Result<PushGuard, AppError> {
@@ -1625,6 +1839,31 @@ impl RunManager {
         skills: Option<Vec<String>>,
         agents: Option<Vec<String>>,
     ) -> Result<String, AppError> {
+        self.start_from(
+            project_id,
+            request,
+            kind,
+            depth,
+            base_branch,
+            skills,
+            agents,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_from(
+        &self,
+        project_id: &str,
+        request: &str,
+        kind: RunKind,
+        depth: Option<Depth>,
+        base_branch: Option<String>,
+        skills: Option<Vec<String>>,
+        agents: Option<Vec<String>>,
+        corrects: Option<Correction>,
+    ) -> Result<String, AppError> {
         if request.trim().is_empty() {
             return Err(AppError::invalid_simple(
                 "Escribe una petición para empezar.",
@@ -1661,6 +1900,7 @@ impl RunManager {
             depth: depth.unwrap_or_default(),
             skills: run_skills,
             agents: run_agents,
+            corrects,
         })?;
         let id = run.id;
         let mut guard = guard;
@@ -3213,6 +3453,7 @@ mod tests {
         let run1 = engine
             .start(harness_core::NewRun {
                 agents: Vec::new(),
+                corrects: None,
                 request: "Uno".to_owned(),
                 project: project.clone(),
                 models: Models::default(),
@@ -3228,6 +3469,7 @@ mod tests {
         let run2 = engine
             .start(harness_core::NewRun {
                 agents: Vec::new(),
+                corrects: None,
                 request: "Dos".to_owned(),
                 project,
                 models: Models::default(),
@@ -4601,8 +4843,9 @@ mod tests {
         let run = engine
             .start(harness_core::NewRun {
                 agents: Vec::new(),
+                corrects: None,
                 request: "Petición".to_owned(),
-                project: env.project_config(),
+                project: project.config.clone(),
                 models: Models::default(),
                 kind: RunKind::Change,
                 depth: harness_core::Depth::Quick,
@@ -4741,6 +4984,7 @@ mod tests {
         let pending = engine
             .start(harness_core::NewRun {
                 agents: Vec::new(),
+                corrects: None,
                 request: "Sin entregar".to_owned(),
                 project: env.project_config(),
                 models: Models::default(),
@@ -5172,6 +5416,240 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.message, PULL_NOT_PUSHED);
+    }
+
+    fn comments_json(state: &str, branch: &str, commit: &str) -> String {
+        json!({"data": {"repository": {"pullRequest": {
+            "number": 7, "url": "https://github.com/O/R/pull/7", "state": state,
+            "isDraft": false, "headRefName": branch, "headRefOid": commit,
+            "isCrossRepository": false,
+            "reviewThreads": {"totalCount": 1, "nodes": [{
+                "id": "T1", "isResolved": false, "isOutdated": false, "path": "src/app.js",
+                "line": 1, "originalLine": 1,
+                "comments": {"totalCount": 1, "nodes": [{
+                    "author": {"login": "ana"}, "body": "Falta el IVA",
+                    "url": "https://github.com/O/R/pull/7#discussion_r1",
+                    "createdAt": "2026-12-25T10:00:00Z", "isMinimized": false
+                }]}
+            }]},
+            "reviews": {"totalCount": 0, "nodes": []},
+            "comments": {"totalCount": 0, "nodes": []}
+        }}}})
+        .to_string()
+    }
+
+    /// `gh` falso que responde a la lista de pull requests y a los comentarios.
+    fn gh_answers(state: &str, branch: &str, commit: &str) -> String {
+        format!(
+            "if [ \"$1\" = api ]; then echo {}; else echo {}; fi",
+            shell_quote(&comments_json(state, branch, commit)),
+            shell_quote(&pull_json(state, "SUCCESS"))
+        )
+    }
+
+    async fn with_pull(env: &TestEnv, gh: &FakeGh) -> (String, String) {
+        let id = pushed_to(env, "https://github.com/O/R.git").await;
+        let commit = env.store.load(&id).unwrap().pushed.unwrap().commit;
+        gh.script(&gh_answers("OPEN", &format!("harness/{id}"), &commit));
+        commands::refresh_pull_request(&env.manager, &id, &gh.dirs)
+            .await
+            .unwrap();
+        (id, commit)
+    }
+
+    #[tokio::test]
+    async fn comentarios_y_correccion_parten_de_la_rama_entregada() {
+        let env = TestEnv::new();
+        let gh = FakeGh::new(&env, "gh-falso", "exit 0");
+        let (id, commit) = with_pull(&env, &gh).await;
+        let before = env.store.load(&id).unwrap();
+
+        let found = commands::pull_request_comments(&env.manager, &id, &gh.dirs)
+            .await
+            .unwrap();
+        assert!(found.open && found.up_to_date && !found.truncated);
+        assert_eq!(found.comments[0].body, "Falta el IVA");
+        let value = serde_json::to_value(&found).unwrap();
+        assert_eq!(value["upToDate"], json!(true));
+        assert_eq!(value["comments"][0]["kind"], json!("thread"));
+
+        for request in [" ".to_owned(), "x".repeat(60_001)] {
+            let err = commands::start_correction(&env.manager, &id, &request, &gh.dirs)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Invalid);
+        }
+        let runs = env.store.list().unwrap().0.len();
+        let branch = format!("harness/{id}");
+        for (state, head, message) in [
+            ("MERGED", commit.as_str(), PULL_CLOSED),
+            ("OPEN", "0123456789abcdef", PULL_OTHER_COMMITS),
+        ] {
+            gh.script(&gh_answers(state, &branch, head));
+            let err = commands::start_correction(&env.manager, &id, "Corrige", &gh.dirs)
+                .await
+                .unwrap_err();
+            assert_eq!(err.message, message);
+        }
+        assert_eq!(env.store.list().unwrap().0.len(), runs);
+
+        gh.script(&gh_answers("OPEN", &branch, &commit));
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let new = commands::start_correction(&env.manager, &id, "Corrige el IVA", &gh.dirs)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), started.notified())
+            .await
+            .expect("la corrección debe redactarse");
+        commands::pause_run(&env.manager, &new).await.unwrap();
+        let run = env.store.load(&new).unwrap();
+        assert_eq!(run.request, "Corrige el IVA");
+        assert_eq!(run.project.base_branch, branch);
+        assert_eq!(run.base_commit.as_deref(), Some(commit.as_str()));
+        assert_eq!(
+            run.corrects,
+            Some(Correction {
+                run_id: id.clone(),
+                remote: "origin".to_owned(),
+                repo: "O/R".to_owned(),
+                number: 7,
+                url: "https://github.com/O/R/pull/7".to_owned(),
+                branch,
+            })
+        );
+        assert_eq!(env.store.load(&id).unwrap(), before);
+    }
+
+    /// Ejecución entregada que corrige una pull request de `branch`, con la rama ya en `url`.
+    async fn delivered_correction(env: &TestEnv, url: &str, branch: &str) -> (String, String) {
+        let (_, id, commit) = delivered_run(env).await;
+        git_ok(&env.repo, &["remote", "add", "origin", url]);
+        let mut run = env.store.load(&id).unwrap();
+        run.corrects = Some(Correction {
+            run_id: "20261224-101112-a1b2".to_owned(),
+            remote: "origin".to_owned(),
+            repo: "o/r".to_owned(),
+            number: 7,
+            url: "https://github.com/O/R/pull/7".to_owned(),
+            branch: branch.to_owned(),
+        });
+        env.store.save(&run).unwrap();
+        (id, commit)
+    }
+
+    fn remote_commit(bare: &str, branch: &str) -> String {
+        git_ok(
+            Path::new(bare),
+            &[
+                "for-each-ref",
+                "--format=%(objectname)",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .trim()
+        .to_owned()
+    }
+
+    #[tokio::test]
+    async fn la_correccion_no_se_sube_si_la_pull_request_ya_no_esta_abierta() {
+        let branch = "harness/20261224-101112-a1b2";
+        let env = TestEnv::new();
+        let (id, commit) = delivered_correction(&env, "https://github.com/O/R.git", branch).await;
+        let gh = FakeGh::new(&env, "gh-falso", &gh_answers("CLOSED", branch, &commit));
+        for script in [
+            gh_answers("CLOSED", branch, &commit),
+            "echo '[]'".to_owned(),
+        ] {
+            gh.script(&script);
+            let err = commands::push_correction(&env.manager, &id, false, &gh.dirs)
+                .await
+                .unwrap_err();
+            assert!(
+                err.message.contains("#7 ya no está abierta"),
+                "{}",
+                err.message
+            );
+        }
+        git_ok(
+            &env.repo,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/O/otro.git",
+            ],
+        );
+        let err = commands::push_correction(&env.manager, &id, false, &gh.dirs)
+            .await
+            .unwrap_err();
+        assert!(
+            err.message.contains("ya no apunta a o/r"),
+            "{}",
+            err.message
+        );
+        let run = env.store.load(&id).unwrap();
+        assert!(run.pushed.is_none() && run.corrects.is_some());
+    }
+
+    #[tokio::test]
+    async fn la_correccion_hace_avanzar_la_rama_de_la_pull_request_o_va_aparte() {
+        let branch = "harness/20261224-101112-a1b2";
+        for separate in [false, true] {
+            let env = TestEnv::new();
+            let bare = init_bare(&env, "remoto.git");
+            let (id, commit) = delivered_correction(&env, &bare, branch).await;
+            git_ok(
+                &env.repo,
+                &["push", "-q", &bare, &format!("main:refs/heads/{branch}")],
+            );
+            let original = remote_commit(&bare, branch);
+            assert_ne!(original, commit);
+            let own = format!("harness/{id}");
+            if separate {
+                let none = SearchDirs::new(Vec::new());
+                commands::push_correction(&env.manager, &id, true, &none)
+                    .await
+                    .unwrap();
+                assert_eq!(remote_commit(&bare, branch), original);
+                assert_eq!(remote_commit(&bare, &own), commit);
+                let run = env.store.load(&id).unwrap();
+                assert_eq!((run.corrects, run.pull_request), (None, None));
+                assert!(run.pushed.is_some());
+                continue;
+            }
+            let run = env.store.load(&id).unwrap();
+            let pull = PullRequest {
+                number: 7,
+                url: "https://github.com/O/R/pull/7".to_owned(),
+                state: PullState::Open,
+                draft: false,
+                review: None,
+                checks: Default::default(),
+            };
+            let guard = env.manager.start_push(&id).unwrap();
+            env.manager
+                .push_delivered(
+                    &run,
+                    "origin",
+                    branch,
+                    Some((pull, "O/R".to_owned())),
+                    &guard,
+                )
+                .await
+                .unwrap();
+            assert_eq!(remote_commit(&bare, branch), commit);
+            assert_eq!(remote_commit(&bare, &own), "");
+            let run = env.store.load(&id).unwrap();
+            assert_eq!(run.pushed.unwrap().commit, commit);
+            assert_eq!(run.pull_request.unwrap().pull.number, 7);
+            assert!(run.corrects.is_some());
+        }
     }
 
     async fn puente_subida_con_otra_ejecucion() {

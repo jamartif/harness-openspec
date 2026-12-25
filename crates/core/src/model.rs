@@ -158,6 +158,21 @@ pub struct Run {
     /// Última información conocida de la pull request, si la hay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<PullInfo>,
+    /// Pull request que corrige esta ejecución, si es una corrección.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrects: Option<Correction>,
+}
+
+/// Pull request que corrige una ejecución.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Correction {
+    pub run_id: String,
+    pub remote: String,
+    pub repo: String,
+    pub number: u64,
+    pub url: String,
+    pub branch: String,
 }
 
 /// Skill usada por una ejecución, con su contenido guardado en `skills.json`.
@@ -236,6 +251,14 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Run {
+    /// Rama de la pull request que se corrige o, si no es una corrección, `harness/<id>`.
+    pub fn pull_branch(&self) -> String {
+        self.corrects
+            .as_ref()
+            .map(|correction| correction.branch.clone())
+            .unwrap_or_else(|| format!("harness/{}", self.id))
+    }
+
     /// Entrada y salida de todas las llamadas; lo no informado cuenta como cero.
     pub fn tokens_used(&self) -> u64 {
         self.calls
@@ -956,6 +979,7 @@ mod tests {
             }),
             pushed: None,
             pull_request: None,
+            corrects: None,
         }
     }
 
@@ -1563,6 +1587,56 @@ mod tests {
         assert_eq!(value["pullRequest"], serde_json::to_value(&info).unwrap());
         let parsed: Run = serde_json::from_value(value).unwrap();
         assert_eq!(parsed.pull_request, Some(info));
+    }
+
+    #[test]
+    fn ejecucion_antigua_sin_corrects_se_lee_y_correction_se_serializa() {
+        let literal = r#"{
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición antigua",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "delivered"}
+        }"#;
+        let mut run: Run = serde_json::from_str(literal).unwrap();
+        assert_eq!(run.corrects, None);
+        assert_eq!(run.pull_branch(), "harness/20261224-101112-a1b2");
+        let value = serde_json::to_value(&run).unwrap();
+        assert!(value.get("corrects").is_none());
+
+        let correction = Correction {
+            run_id: "20261224-101112-a1b2".to_owned(),
+            remote: "origin".to_owned(),
+            repo: "O/R".to_owned(),
+            number: 12,
+            url: "https://github.com/O/R/pull/12".to_owned(),
+            branch: "feat/otra".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&correction).unwrap(),
+            json!({
+                "runId": "20261224-101112-a1b2",
+                "remote": "origin",
+                "repo": "O/R",
+                "number": 12,
+                "url": "https://github.com/O/R/pull/12",
+                "branch": "feat/otra"
+            })
+        );
+        run.corrects = Some(correction.clone());
+        assert_eq!(run.pull_branch(), "feat/otra");
+        let value = serde_json::to_value(&run).unwrap();
+        assert_eq!(
+            value["corrects"],
+            serde_json::to_value(&correction).unwrap()
+        );
+        let parsed: Run = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.corrects, Some(correction));
     }
 
     #[test]

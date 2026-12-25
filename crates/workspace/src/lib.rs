@@ -10,8 +10,9 @@ mod source;
 mod workspace;
 
 pub use github::{
-    create_pull, find_pull, github_repo, GhCli, GhError, GhReason, GitHubRepo, NewPull, PullChecks,
-    PullRequest, PullReview, PullState,
+    create_pull, find_pull, github_repo, pull_comments, GhCli, GhError, GhReason, GitHubRepo,
+    NewPull, PullChecks, PullComment, PullCommentKind, PullComments, PullReply, PullRequest,
+    PullReview, PullState,
 };
 pub use hosting::{web_links, WebLinks};
 pub use push::{list_remotes, push_branch, strip_credentials, PushError, PushReason, Remote};
