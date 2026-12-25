@@ -457,7 +457,18 @@ Al pedir cambios se ve lo gastado en la petición y, en la propuesta, lo que cos
 
 **Comprobado en la ventana** (25-12-2026) sobre tres peticiones de prueba, con costes completos y parciales.
 
-#### 6.11 Siguientes mejoras
+#### 6.11 Arreglo automático y reintento sin perder el trabajo
+
+Terminado: `fix-checks-and-keep-work`
+
+Sale de una petición real en Ariadna que se detuvo porque dos líneas no cumplían `cargo fmt`, con el resto del trabajo hecho.
+
+- Cada comprobación admite una orden de arreglo opcional. Se ejecuta después del agente y antes de comprobar, y lo que cambia pasa por las mismas protecciones. No se ejecuta si la comprobación ya fallaba en el código de partida. La app propone la orden para los formateadores conocidos.
+- «Reintentar» tras un fallo de las comprobaciones conserva lo editado, aplica las órdenes de arreglo guardadas en ese momento y comprueba antes de llamar al agente. Sirve también para ejecuciones detenidas con versiones anteriores.
+
+**Comprobado en la ventana** (25-12-2026) sobre una copia de la petición detenida de Ariadna: con `cargo fmt --all` añadida en Configuración, «Reintentar» arregló el formato, pasó las cinco comprobaciones y terminó la tarea en 2 min 20 s sin llamar al agente.
+
+#### 6.12 Siguientes mejoras
 
 Salen de las tres primeras peticiones reales, en este orden:
 

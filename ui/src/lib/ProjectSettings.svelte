@@ -1279,6 +1279,12 @@
     min-width: 0;
   }
 
+  .check-item + .check-item {
+    margin-top: 10px;
+    border-top: 1px solid var(--linea);
+    padding-top: 18px;
+  }
+
   .fix-line {
     display: flex;
     flex-wrap: wrap;
