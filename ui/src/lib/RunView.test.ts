@@ -21,6 +21,7 @@ import type {
   ApprovalView,
   Change,
   ResultSummary,
+  Review,
   Run,
   RunDetails,
   RunEvent,
@@ -38,6 +39,7 @@ const {
   retryRunMock,
   reviseRunMock,
   discardRunMock,
+  dismissFindingsMock,
   listModelsMock,
   pushTargetsMock,
   pushRunMock,
@@ -52,6 +54,7 @@ const {
   retryRunMock: vi.fn(),
   reviseRunMock: vi.fn(),
   discardRunMock: vi.fn(),
+  dismissFindingsMock: vi.fn(),
   listModelsMock: vi.fn(),
   pushTargetsMock: vi.fn(),
   pushRunMock: vi.fn(),
@@ -71,6 +74,7 @@ vi.mock('./api', async (importOriginal) => {
     retryRun: retryRunMock,
     reviseRun: reviseRunMock,
     discardRun: discardRunMock,
+    dismissFindings: dismissFindingsMock,
     listModels: listModelsMock,
     pushTargets: pushTargetsMock,
     pushRun: pushRunMock,
@@ -234,6 +238,7 @@ beforeEach(() => {
   retryRunMock.mockReset();
   reviseRunMock.mockReset();
   discardRunMock.mockReset();
+  dismissFindingsMock.mockReset();
   listModelsMock.mockReset();
   pushTargetsMock.mockReset();
   pushRunMock.mockReset();
@@ -248,6 +253,7 @@ beforeEach(() => {
   retryRunMock.mockResolvedValue(undefined);
   reviseRunMock.mockResolvedValue(undefined);
   discardRunMock.mockResolvedValue(undefined);
+  dismissFindingsMock.mockResolvedValue(undefined);
   pushTargetsMock.mockResolvedValue([]);
   pushRunMock.mockResolvedValue(undefined);
   openPushedMock.mockResolvedValue(undefined);
@@ -3667,5 +3673,355 @@ describe('RunView: tercer intento', () => {
     expect(screen.getByText(title)).toBeInTheDocument();
     expect(screen.getByText(note)).toBeInTheDocument();
     view.unmount();
+  });
+});
+
+describe('RunView: descartar hallazgos', () => {
+  function reviewList(options: {
+    aDismissed?: boolean;
+    bDismissed?: boolean;
+    aBlocking?: boolean;
+    bBlocking?: boolean;
+  } = {}): Review[] {
+    return [
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Resumen de diseño',
+        findings: [
+          {
+            blocking: options.aBlocking ?? false,
+            quote: 'cita A',
+            problem: 'problema A',
+            suggestion: '',
+            ...(options.aDismissed ? { dismissed: true } : {}),
+          },
+          {
+            blocking: options.bBlocking ?? false,
+            quote: 'cita B',
+            problem: 'problema B',
+            suggestion: '',
+            ...(options.bDismissed ? { dismissed: true } : {}),
+          },
+        ],
+      },
+    ];
+  }
+
+  function specRun(reviews: Review[]): Run {
+    return makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specReviews: reviews,
+    });
+  }
+
+  it('descarta desde Revisión con target spec, enfoca el siguiente hallazgo y al no quedar enfoca Descartados', async () => {
+    const user = userEvent.setup();
+    const initial = specRun(
+      reviewList({ aBlocking: true }),
+    );
+    const afterA = specRun(
+      reviewList({ aDismissed: true, aBlocking: true }),
+    );
+    const afterBoth = specRun(
+      reviewList({
+        aDismissed: true,
+        bDismissed: true,
+        aBlocking: true,
+      }),
+    );
+    const view0 = makeSpecView({ run: initial });
+    const view1 = makeSpecView({ run: afterA });
+    const view2 = makeSpecView({ run: afterBoth });
+    getRunMock.mockResolvedValue(
+      makeRunDetails({ run: initial, working: false }),
+    );
+    approvalViewMock
+      .mockResolvedValueOnce(view0)
+      .mockResolvedValueOnce(view1)
+      .mockResolvedValueOnce(view2);
+    const pending = deferred<void>();
+    dismissFindingsMock
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(undefined);
+
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    expect(notice(view.container, 'blocking')).toHaveTextContent(
+      'Hay 1 hallazgo bloqueante sin resolver en la última revisión.',
+    );
+
+    await user.click(screen.getByRole('tab', { name: 'Revisión (2)' }));
+    const buttonA = screen.getByRole('button', {
+      name: 'No es un problema: problema A',
+    });
+    const buttonB = screen.getByRole('button', {
+      name: 'No es un problema: problema B',
+    });
+    await user.click(buttonA);
+
+    expect(dismissFindingsMock).toHaveBeenNthCalledWith(
+      1,
+      'r1',
+      'spec',
+      [{ quote: 'cita A', problem: 'problema A' }],
+      true,
+    );
+    expect(buttonA).toBeDisabled();
+    expect(buttonB).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeDisabled();
+
+    pending.resolve();
+    await waitFor(() =>
+      expect(
+        screen.getByRole('tab', { name: 'Revisión (1)' }),
+      ).toBeInTheDocument(),
+    );
+    expect(approvalViewMock).toHaveBeenCalledTimes(2);
+    expect(
+      view.container.querySelector('[data-notice="blocking"]'),
+    ).toBeNull();
+    expect(screen.getByText('Descartados (1)')).toBeInTheDocument();
+    const details = document.querySelector<HTMLElement>(
+      'details.dismissed-findings',
+    )!;
+    expect(details).not.toHaveAttribute('open');
+    expect(within(details).getByText('problema A')).toBeInTheDocument();
+    const next = screen.getByRole('button', {
+      name: 'No es un problema: problema B',
+    });
+    await waitFor(() => expect(next).toHaveFocus());
+
+    await user.click(next);
+    await waitFor(() => expect(dismissFindingsMock).toHaveBeenCalledTimes(2));
+    expect(dismissFindingsMock).toHaveBeenNthCalledWith(
+      2,
+      'r1',
+      'spec',
+      [{ quote: 'cita B', problem: 'problema B' }],
+      true,
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('tab', { name: 'Revisión (0)' }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByText('Sin hallazgos pendientes.')).toBeInTheDocument();
+    const summary = screen.getByText('Descartados (2)');
+    await waitFor(() => expect(summary).toHaveFocus());
+    view.unmount();
+  });
+
+  it('desde Pedir cambios envía target diff, conserva el comentario y no ofrece botones en la revisión de la propuesta', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary(),
+      diffReviews: [
+        {
+          kind: 'diff',
+          round: 1,
+          summary: 'Revisión del código',
+          findings: [
+            {
+              blocking: false,
+              quote: 'cita',
+              problem: 'problema del código',
+              suggestion: '',
+            },
+          ],
+        },
+      ],
+    });
+    const dismissedRun = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary(),
+      diffReviews: [
+        {
+          kind: 'diff',
+          round: 1,
+          summary: 'Revisión del código',
+          findings: [
+            {
+              blocking: false,
+              quote: 'cita',
+              problem: 'problema del código',
+              suggestion: '',
+              dismissed: true,
+            },
+          ],
+        },
+      ],
+    });
+    getRunMock.mockResolvedValue(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock
+      .mockResolvedValueOnce(makeResultView({ run }))
+      .mockResolvedValueOnce(makeResultView({ run: dismissedRun }));
+
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.type(
+      screen.getByLabelText('Comentario para ajustar el código'),
+      'Ajusta el código',
+    );
+    await user.click(
+      screen.getByRole('button', {
+        name: 'No es un problema: problema del código',
+      }),
+    );
+
+    expect(dismissFindingsMock).toHaveBeenCalledWith(
+      'r1',
+      'diff',
+      [{ quote: 'cita', problem: 'problema del código' }],
+      true,
+    );
+    await waitFor(() => expect(approvalViewMock).toHaveBeenCalledTimes(2));
+    expect(
+      screen.getByLabelText('Comentario para ajustar el código'),
+    ).toHaveValue('Ajusta el código');
+    expect(
+      screen.queryByRole('button', {
+        name: 'No es un problema: problema del código',
+      }),
+    ).toBeNull();
+    view.unmount();
+  });
+
+  it('en awaitingResult no ofrece descartar las revisiones de la propuesta', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary(),
+      diffReviews: [],
+      specReviews: [
+        {
+          kind: 'design',
+          round: 1,
+          summary: 'Revisión de la propuesta',
+          findings: [
+            {
+              blocking: false,
+              quote: 'cita',
+              problem: 'problema de la propuesta',
+              suggestion: '',
+            },
+          ],
+        },
+      ],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run }));
+
+    renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    await user.click(screen.getByRole('tab', { name: 'Revisión (1)' }));
+    expect(screen.getByText('problema de la propuesta')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /No es un problema:/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('recuento y aviso de bloqueantes excluyen los descartados', async () => {
+    const run = specRun(
+      reviewList({
+        aDismissed: true,
+        aBlocking: true,
+        bBlocking: true,
+      }),
+    );
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    expect(
+      screen.getByRole('tab', { name: 'Revisión (1)' }),
+    ).toBeInTheDocument();
+    const blocking = notice(view.container, 'blocking');
+    expect(blocking).toHaveTextContent(
+      'Hay 1 hallazgo bloqueante sin resolver en la última revisión.',
+    );
+    expect(within(blocking).getByText('problema B')).toBeInTheDocument();
+    expect(within(blocking).queryByText('problema A')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Revisión (1)' }));
+    expect(screen.getByText('Descartados (1)')).toBeInTheDocument();
+  });
+
+  it('un error del comando se muestra en la barra y deja reintentar', async () => {
+    const user = userEvent.setup();
+    const run = specRun(reviewList());
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    dismissFindingsMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudo descartar.',
+    });
+
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    await user.click(screen.getByRole('tab', { name: 'Revisión (2)' }));
+    await user.click(
+      screen.getByRole('button', {
+        name: 'No es un problema: problema A',
+      }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudo descartar.',
+    );
+    expect(approvalViewMock).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole('button', {
+        name: 'No es un problema: problema A',
+      }),
+    ).not.toBeDisabled();
+    expect(
+      screen.getByRole('tab', { name: 'Revisión (2)' }),
+    ).toBeInTheDocument();
+    expect(view.container.querySelector('[data-notice="blocking"]')).toBeNull();
+  });
+
+  it('una ejecución entregada muestra los descartados sin botones', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'delivered' },
+      change: makeChange(0),
+      result: makeResultSummary(),
+      specReviews: reviewList({
+        aDismissed: true,
+        bBlocking: true,
+      }),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+
+    renderRun();
+    await screen.findByRole('button', { name: 'Copiar órdenes' });
+    await user.click(screen.getByRole('tab', { name: 'Revisión (1)' }));
+    expect(screen.getByText('problema B')).toBeInTheDocument();
+    expect(screen.getByText('Descartados (1)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /No es un problema:/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Deshacer/ })).toBeNull();
   });
 });

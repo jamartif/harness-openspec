@@ -307,6 +307,39 @@ describe('ResultSummary', () => {
     expect(onOpenFile).toHaveBeenCalledWith('src/envio.ts');
   });
 
+  it('no cuenta los hallazgos descartados en el recuento de la revisión', () => {
+    render(ResultSummary, {
+      view: makeView({
+        diffReviews: [
+          {
+            kind: 'diff',
+            round: 1,
+            summary: 'Revisión',
+            findings: [
+              {
+                blocking: true,
+                quote: 'cita',
+                problem: 'problema bloqueante descartado',
+                suggestion: '',
+                dismissed: true,
+              },
+              {
+                blocking: false,
+                quote: 'otra cita',
+                problem: 'problema menor activo',
+                suggestion: '',
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    expect(
+      screen.getByText(/La revisión ha encontrado un problema menor\./),
+    ).toBeInTheDocument();
+  });
+
   it('con revisión sin problemas y todas las comprobaciones correctas lo dice', () => {
     render(ResultSummary, {
       view: makeView({

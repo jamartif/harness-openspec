@@ -1,4 +1,4 @@
-import type { Finding, Review } from './api';
+import type { Finding, FindingRef, Review } from './api';
 import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
 
 export type FindingsTarget = 'spec' | 'code';
@@ -330,7 +330,20 @@ export type SourcedFinding = {
 
 type GroupMember = SourcedFinding;
 
-export function groupFindings(entries: SourcedFinding[]): GroupedFinding[] {
+export function findingRefs(finding: GroupedFinding): FindingRef[] {
+  return [
+    { quote: finding.quote, problem: finding.problem },
+    ...(finding.variants ?? []).map((variant) => ({
+      quote: variant.quote,
+      problem: variant.problem,
+    })),
+  ];
+}
+
+export function groupFindings(
+  entries: SourcedFinding[],
+  options: { listSingleReviewer?: boolean } = {},
+): GroupedFinding[] {
   const groups: Array<{ members: GroupMember[]; blocking: boolean }> = [];
   for (const entry of entries) {
     const target = groups.find(
@@ -385,14 +398,16 @@ export function groupFindings(entries: SourcedFinding[]): GroupedFinding[] {
         enumerable: false,
       });
     }
-    if (group.members.length > 1) {
-      const reviewers: string[] = [];
-      for (const member of group.members) {
-        if (!reviewers.includes(member.reviewer)) {
-          reviewers.push(member.reviewer);
-        }
+    const reviewers: string[] = [];
+    for (const member of group.members) {
+      if (!reviewers.includes(member.reviewer)) {
+        reviewers.push(member.reviewer);
       }
+    }
+    if (group.members.length > 1 || options.listSingleReviewer) {
       output.reviewers = reviewers;
+    }
+    if (group.members.length > 1) {
       output.variants = group.members
         .filter((member) => member !== representative)
         .map((member) => ({

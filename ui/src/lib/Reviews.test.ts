@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen, within } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
 import Reviews, {
   latestBlockingFindings,
+  latestDismissed,
   latestFindings,
   latestReviews,
 } from './Reviews.svelte';
@@ -653,5 +655,247 @@ describe('Reviews: hallazgos entre rondas', () => {
     expect(document.querySelector('details.resolved-findings')).toBeNull();
     expect(screen.queryByText(/Pendiente desde la ronda/)).not.toBeInTheDocument();
     expect(screen.getByText('Menor')).toBeInTheDocument();
+  });
+});
+
+describe('Reviews: hallazgos descartados', () => {
+  const quote = 'El envío es gratis a partir de 50 €';
+  const problemA = 'El requisito fija 50 € pero el código usa 40 €';
+  const problemB = 'El requisito fija 50 € pero el código usa 30 €';
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  it('deja fuera los descartados antes de agrupar y reúne aparte los descartados de la última ronda', () => {
+    const mixed: Review[] = [
+      {
+        kind: 'comprehension',
+        round: 1,
+        summary: 'Comprensión',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem: problemA,
+            suggestion: '',
+            dismissed: true,
+          },
+        ],
+      },
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Diseño',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem: problemA,
+            suggestion: '',
+          },
+        ],
+      },
+    ];
+
+    const active = latestFindings(mixed);
+    expect(active).toHaveLength(1);
+    expect(active[0].reviewers).toBeUndefined();
+    expect(active[0].variants).toBeUndefined();
+
+    const dismissed = latestDismissed(mixed);
+    expect(dismissed).toHaveLength(1);
+    expect(dismissed[0].problem).toBe(problemA);
+    expect(dismissed[0].reviewers).toEqual(['Comprensión']);
+    expect(latestBlockingFindings(mixed)).toEqual([]);
+  });
+
+  it('descarta un grupo con las dos parejas originales y desactiva los botones mientras envía', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<void>();
+    const onDismiss = vi.fn().mockReturnValue(pending.promise);
+    const grouped: Review[] = [
+      {
+        kind: 'comprehension',
+        round: 1,
+        summary: 'Comprensión',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem: problemA,
+            suggestion: '',
+          },
+        ],
+      },
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Diseño',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem: problemB,
+            suggestion: '',
+          },
+        ],
+      },
+    ];
+    render(Reviews, { title: 'Revisión', reviews: grouped, onDismiss });
+
+    const button = screen.getByRole('button', {
+      name: `No es un problema: ${problemA}`,
+    });
+    await user.click(button);
+
+    expect(onDismiss).toHaveBeenCalledWith(
+      [
+        { quote, problem: problemA },
+        { quote, problem: problemB },
+      ],
+      true,
+    );
+    expect(button).toBeDisabled();
+
+    pending.resolve();
+    await waitFor(() => expect(button).not.toBeDisabled());
+  });
+
+  it('muestra los descartados en un desplegable cerrado con quién lo señaló y permite deshacer', async () => {
+    const user = userEvent.setup();
+    const onDismiss = vi.fn().mockResolvedValue(undefined);
+    const reviews: Review[] = [
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Diseño',
+        findings: [
+          {
+            blocking: true,
+            quote: 'cita',
+            problem: 'problema descartado',
+            suggestion: '',
+            dismissed: true,
+          },
+        ],
+      },
+    ];
+    const rendered = render(Reviews, {
+      title: 'Revisión',
+      reviews,
+      onDismiss,
+    });
+
+    expect(screen.getByText('Sin hallazgos pendientes.')).toBeInTheDocument();
+    expect(screen.queryByText('Sin hallazgos.')).not.toBeInTheDocument();
+    const details = document.querySelector<HTMLElement>(
+      'details.dismissed-findings',
+    )!;
+    expect(details).not.toHaveAttribute('open');
+    expect(within(details).getByText('Descartados (1)')).toBeInTheDocument();
+    expect(within(details).getByText('Diseño')).toBeInTheDocument();
+    expect(within(details).getByText('problema descartado')).toBeInTheDocument();
+
+    const undo = within(details).getByRole('button', {
+      name: 'Deshacer: problema descartado',
+      hidden: true,
+    });
+    await user.click(undo);
+    expect(onDismiss).toHaveBeenCalledWith(
+      [{ quote: 'cita', problem: 'problema descartado' }],
+      false,
+    );
+
+    const active: Review[] = [
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Diseño',
+        findings: [
+          {
+            blocking: true,
+            quote: 'cita',
+            problem: 'problema descartado',
+            suggestion: '',
+          },
+        ],
+      },
+    ];
+    await rendered.rerender({ title: 'Revisión', reviews: active, onDismiss });
+    expect(screen.queryByText('Descartados (1)')).not.toBeInTheDocument();
+    expect(
+      screen.getByText('problema descartado'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', {
+        name: 'No es un problema: problema descartado',
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it('sin onDismiss no ofrece botones y muestra igualmente los descartados', () => {
+    render(Reviews, {
+      title: 'Revisión',
+      reviews: [
+        {
+          kind: 'design',
+          round: 1,
+          summary: 'Diseño',
+          findings: [
+            {
+              blocking: false,
+              quote: 'cita activa',
+              problem: 'problema activo',
+              suggestion: '',
+            },
+            {
+              blocking: false,
+              quote: 'cita vieja',
+              problem: 'problema descartado',
+              suggestion: '',
+              dismissed: true,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getByText('Descartados (1)')).toBeInTheDocument();
+  });
+
+  it('lee ejecuciones antiguas sin el campo dismissed y sigue ofreciendo descartar', () => {
+    const onDismiss = vi.fn().mockResolvedValue(undefined);
+    render(Reviews, {
+      title: 'Revisión',
+      reviews: [
+        {
+          kind: 'design',
+          round: 1,
+          summary: 'Diseño antiguo',
+          findings: [
+            {
+              blocking: false,
+              quote: 'cita antigua',
+              problem: 'problema antiguo',
+              suggestion: '',
+            },
+          ],
+        },
+      ],
+      onDismiss,
+    });
+
+    expect(screen.queryByText(/Descartados/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', {
+        name: 'No es un problema: problema antiguo',
+      }),
+    ).toBeInTheDocument();
   });
 });

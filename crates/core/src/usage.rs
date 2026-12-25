@@ -78,7 +78,7 @@ fn add_implementer_run(entry: &mut ImplementerUsage, run: &Run) {
         .diff_reviews
         .iter()
         .flat_map(|review| &review.findings)
-        .filter(|finding| finding.blocking)
+        .filter(|finding| finding.blocking && !finding.dismissed)
         .count();
     entry.calls += run.calls.len();
     entry.tokens = entry.tokens.saturating_add(run.tokens_used());
@@ -291,6 +291,32 @@ mod tests {
             "calls": calls
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn un_bloqueante_descartado_no_cuenta_para_quien_implementa() {
+        let models = Models {
+            implementer: weak(),
+            ..Models::default()
+        };
+        let mut run = run(
+            models,
+            vec![attempt(&weak(), &weak(), 1, false, true)],
+            vec![call(&weak(), true)],
+        );
+        run.diff_reviews = serde_json::from_value(serde_json::json!([{
+            "kind": "diff",
+            "round": 1,
+            "summary": "Bien",
+            "findings": [
+                {"blocking": true, "quote": "a", "problem": "Uno", "suggestion": "x"},
+                {"blocking": true, "quote": "b", "problem": "Dos", "suggestion": "y", "dismissed": true}
+            ]
+        }]))
+        .unwrap();
+        let report = usage_report(&[run], &[]);
+        assert_eq!(report.implementers.len(), 1);
+        assert_eq!(report.implementers[0].blocking, 1);
     }
 
     #[test]

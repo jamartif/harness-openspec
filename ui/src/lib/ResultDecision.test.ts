@@ -289,6 +289,148 @@ describe('ResultDecision: hallazgos marcados', () => {
   });
 });
 
+describe('ResultDecision: hallazgos descartados', () => {
+  const quote = 'El envío es gratis a partir de 50 €';
+  const problemA = 'El requisito fija 50 € pero el código usa 40 €';
+  const problemB = 'El requisito fija 50 € pero el código usa 30 €';
+  const otherQuote = 'La factura incluye un recargo por gestión';
+  const otherProblem = 'El recargo se cobra dos veces en la factura';
+
+  function viewWithDiff(dismissedGroup = false) {
+    const view = makeView();
+    view.run.diffReviews = [
+      {
+        kind: 'comprehension',
+        round: 1,
+        summary: 'Comprensión',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem: problemA,
+            suggestion: 'haz A',
+            ...(dismissedGroup ? { dismissed: true } : {}),
+          },
+          {
+            blocking: false,
+            quote: otherQuote,
+            problem: otherProblem,
+            suggestion: '',
+          },
+        ],
+      },
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Diseño',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem: problemB,
+            suggestion: '',
+            ...(dismissedGroup ? { dismissed: true } : {}),
+          },
+        ],
+      },
+    ];
+    return view;
+  }
+
+  it('descarta un grupo de dos revisores desde Pedir cambios, envía sus dos parejas y conserva el comentario', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const onDismiss = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      onApprove: vi.fn(),
+      onRequestChanges,
+      onDismiss,
+    };
+    const rendered = render(ResultDecision, {
+      view: viewWithDiff(),
+      ...props,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.type(
+      screen.getByLabelText('Comentario para ajustar el código'),
+      'Ajusta esto',
+    );
+    await user.click(
+      screen.getByRole('checkbox', { name: new RegExp(otherProblem) }),
+    );
+    const dismissGroup = screen.getByRole('button', {
+      name: `No es un problema: ${problemA}`,
+    });
+    await user.click(dismissGroup);
+
+    expect(onDismiss).toHaveBeenCalledWith(
+      [
+        { quote, problem: problemA },
+        { quote, problem: problemB },
+      ],
+      true,
+    );
+    expect(
+      screen.getByRole('checkbox', { name: new RegExp(problemA) }),
+    ).not.toBeChecked();
+
+    await rendered.rerender({
+      view: viewWithDiff(true),
+      ...props,
+    });
+    expect(
+      screen.getByLabelText('Comentario para ajustar el código'),
+    ).toHaveValue('Ajusta esto');
+    expect(screen.queryByRole('checkbox', { name: new RegExp(problemA) })).toBeNull();
+    expect(
+      screen.getByRole('checkbox', { name: new RegExp(otherProblem) }),
+    ).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    const message = onRequestChanges.mock.calls[0][1] as string;
+    expect(message).toContain('Ajusta esto');
+    expect(message).toContain(otherProblem);
+    expect(message).not.toContain(problemA);
+  });
+
+  it('mantiene comentario y casillas al descartar y no vuelve a marcar al recuperar', async () => {
+    const user = userEvent.setup();
+    const onDismiss = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn().mockResolvedValue(true),
+      onDismiss,
+    };
+    const rendered = render(ResultDecision, {
+      view: viewWithDiff(),
+      ...props,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.type(
+      screen.getByLabelText('Comentario para ajustar el código'),
+      'Ajusta esto',
+    );
+    await user.click(
+      screen.getByRole('checkbox', { name: new RegExp(problemA) }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: `No es un problema: ${problemA}` }),
+    );
+    await rendered.rerender({ view: viewWithDiff(true), ...props });
+    expect(
+      screen.getByLabelText('Comentario para ajustar el código'),
+    ).toHaveValue('Ajusta esto');
+    await rendered.rerender({ view: viewWithDiff(), ...props });
+    expect(
+      screen.getByRole('checkbox', { name: new RegExp(problemA) }),
+    ).not.toBeChecked();
+    expect(
+      screen.getByLabelText('Comentario para ajustar el código'),
+    ).toHaveValue('Ajusta esto');
+  });
+});
+
 describe('ResultDecision: hallazgos agrupados y agentes', () => {
   function runAgent(id: string, name: string): RunAgent {
     return {

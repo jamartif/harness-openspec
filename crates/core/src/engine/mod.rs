@@ -29,10 +29,11 @@ use harness_skills::Snapshot;
 use harness_workspace::{ChangedFile, Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
+use crate::findings::same_finding;
 use crate::model::{
-    new_id, now_rfc3339, AgentOverride, CheckResult, CoreError, Depth, EventKind, Feedback, Help,
-    Models, Phase, ProjectConfig, ResultSummary, Run, RunAgent, RunKind, RunSkill, ScopeDecision,
-    Task,
+    new_id, now_rfc3339, AgentOverride, CheckResult, CoreError, Depth, EventKind, Feedback,
+    Finding, FindingRef, Help, Models, Phase, ProjectConfig, ResultSummary, Review, ReviewStage,
+    Run, RunAgent, RunKind, RunSkill, ScopeDecision, Task,
 };
 use crate::store::Store;
 
@@ -459,6 +460,86 @@ impl Engine {
         Ok(run)
     }
 
+    /// Descarta o recupera hallazgos de la última ronda de una etapa.
+    pub async fn dismiss(
+        &self,
+        id: &str,
+        target: ReviewStage,
+        findings: &[FindingRef],
+        dismissed: bool,
+    ) -> Result<Run, CoreError> {
+        let _lock = self.store.lock(id)?;
+        let mut run = self.store.load(id)?;
+        let allowed = matches!(
+            (&run.phase, target),
+            (Phase::AwaitingSpec, ReviewStage::Spec) | (Phase::AwaitingResult, ReviewStage::Diff)
+        );
+        if !allowed {
+            return Err(CoreError::WrongPhase);
+        }
+        if findings.is_empty() {
+            return Err(CoreError::NotFound(
+                "el hallazgo indicado en la última revisión".to_owned(),
+            ));
+        }
+
+        let latest_round = {
+            let reviews = stage_reviews(&run, target);
+            let Some(round) = reviews.iter().map(|review| review.round).max() else {
+                return Err(CoreError::NotFound(
+                    "el hallazgo indicado en la última revisión".to_owned(),
+                ));
+            };
+            for reference in findings {
+                let found = reviews.iter().any(|review| {
+                    review.round == round
+                        && review.findings.iter().any(|finding| {
+                            finding.quote == reference.quote && finding.problem == reference.problem
+                        })
+                });
+                if !found {
+                    return Err(CoreError::NotFound(
+                        "el hallazgo indicado en la última revisión".to_owned(),
+                    ));
+                }
+            }
+            round
+        };
+
+        let targets: Vec<Finding> = stage_reviews(&run, target)
+            .iter()
+            .filter(|review| review.round == latest_round)
+            .flat_map(|review| &review.findings)
+            .filter(|finding| matches_ref(finding, findings))
+            .cloned()
+            .collect();
+        let count = targets.len();
+        for review in stage_reviews_mut(&mut run, target).iter_mut() {
+            let is_latest = review.round == latest_round;
+            for finding in &mut review.findings {
+                if dismissed {
+                    if is_latest && matches_ref(finding, findings) {
+                        finding.dismissed = true;
+                    }
+                } else if (is_latest && matches_ref(finding, findings))
+                    || (!is_latest && targets.iter().any(|target| same_finding(target, finding)))
+                {
+                    finding.dismissed = false;
+                }
+            }
+        }
+
+        let message = match (dismissed, count) {
+            (true, 1) => "Hallazgo descartado".to_owned(),
+            (true, count) => format!("Hallazgos descartados: {count}"),
+            (false, 1) => "Hallazgo recuperado".to_owned(),
+            (false, count) => format!("Hallazgos recuperados: {count}"),
+        };
+        self.store.append_event(id, EventKind::Info, &message)?;
+        self.store.save(&run)?;
+        Ok(run)
+    }
+
     pub async fn decide_scope(&self, id: &str, choice: ScopeChoice) -> Result<Run, CoreError> {
         let _lock = self.store.lock(id)?;
         let mut run = self.store.load(id)?;
@@ -655,6 +736,26 @@ impl Engine {
             |err| PhaseError::help("No se pudo construir el PATH de búsqueda", err.to_string()),
         )
     }
+}
+
+fn stage_reviews(run: &Run, stage: ReviewStage) -> &[Review] {
+    match stage {
+        ReviewStage::Spec => &run.spec_reviews,
+        ReviewStage::Diff => &run.diff_reviews,
+    }
+}
+
+fn stage_reviews_mut(run: &mut Run, stage: ReviewStage) -> &mut Vec<Review> {
+    match stage {
+        ReviewStage::Spec => &mut run.spec_reviews,
+        ReviewStage::Diff => &mut run.diff_reviews,
+    }
+}
+
+fn matches_ref(finding: &Finding, references: &[FindingRef]) -> bool {
+    references
+        .iter()
+        .any(|reference| finding.quote == reference.quote && finding.problem == reference.problem)
 }
 
 async fn spec_only_result(ws: &Workspace, run: &Run) -> Result<ResultSummary, CoreError> {

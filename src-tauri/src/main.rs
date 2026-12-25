@@ -55,6 +55,7 @@ fn main() {
             commands::tauri_decide_scope,
             commands::tauri_retry_run,
             commands::tauri_revise_run,
+            commands::tauri_dismiss_findings,
             commands::tauri_discard_run,
             commands::tauri_push_targets,
             commands::tauri_push_run,

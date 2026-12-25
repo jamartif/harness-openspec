@@ -48,3 +48,7 @@ The system SHALL mostrar, por cada modelo y esfuerzo que implementa, las tareas 
 #### Scenario: Cambio de modelo a medias
 - **WHEN** en una ejecución cambió el modelo que implementa o su esfuerzo, aunque el primero no llegara a responder
 - **THEN** no entra en esta comparación y se dice cuántas hay así
+
+#### Scenario: Bloqueante descartado
+- **WHEN** el usuario descarta un bloqueante de la revisión del código
+- **THEN** deja de contar entre los bloqueantes del modelo que implementó

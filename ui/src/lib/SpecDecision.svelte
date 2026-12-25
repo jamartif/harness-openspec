@@ -5,7 +5,7 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import type { Snippet } from 'svelte';
-  import type { ApprovalView } from './api';
+  import type { ApprovalView, FindingRef } from './api';
   import { clearAnswers, commentWithAnswers } from './answers';
   import DecisionBar from './DecisionBar.svelte';
   import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
@@ -30,6 +30,10 @@
       comment: string,
     ) => Promise<boolean> | boolean | void;
     onAnswersCleared?: (runId: string) => void;
+    onDismiss?: (
+      findings: FindingRef[],
+      dismissed: boolean,
+    ) => Promise<void> | void;
   };
 
   let {
@@ -41,6 +45,7 @@
     onApprove,
     onRequestChanges,
     onAnswersCleared,
+    onDismiss,
   }: Props = $props();
 
   const COMMENT_FIELD = 'comment:requestChanges';
@@ -89,6 +94,17 @@
   const selected = $derived(
     findings.filter((finding) => marked.includes(findingKey(finding))),
   );
+
+  $effect(() => {
+    const id = view.run.id;
+    const keys = new Set(findings.map((finding) => findingKey(finding)));
+    const current = marked;
+    untrack(() => {
+      if (id !== currentRunId) return;
+      const kept = current.filter((key) => keys.has(key));
+      if (kept.length !== current.length) updateMarked(kept);
+    });
+  });
   const canSend = $derived(
     comment.trim() !== '' || selected.length > 0 || hasAnswers,
   );
@@ -191,7 +207,7 @@
 
 {#snippet formContent()}
   <div class="decision-form">
-    <FindingPicker {findings} {marked} {disabled} onChange={updateMarked} />
+    <FindingPicker {findings} {marked} {disabled} onChange={updateMarked} {onDismiss} />
     <div class="field">
       <label for={`${uid}-comment`}>Comentario para pedir cambios</label>
       <textarea

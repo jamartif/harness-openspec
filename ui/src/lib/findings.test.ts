@@ -3,6 +3,7 @@ import type { Finding } from './api';
 import {
   FINDING_SOURCE_KEY,
   findingKey,
+  findingRefs,
   groupFindings,
   joinReviewers,
   keywords,
@@ -281,5 +282,37 @@ describe('groupFindings', () => {
       two.map((item) => findingKey(item)),
     );
     expect(new Set(one.map((item) => findingKey(item))).size).toBe(2);
+  });
+
+  it('devuelve las parejas de todos los miembros con su texto original, también si se repiten', () => {
+    const quote = 'El envío es gratis a partir de 50 €';
+    const problem = 'El requisito fija 50 € pero el código usa 40 €';
+    const result = groupFindings([
+      sourced('a:', 'Comprensión', {
+        quote,
+        problem,
+        suggestion: 'Usa la constante',
+      }),
+      sourced('b:', 'Diseño', {
+        quote,
+        problem,
+        suggestion: '',
+      }),
+      sourced('c:', 'Preparación', {
+        quote: 'When el envío es gratis a partir de 50 €',
+        problem,
+        suggestion: '',
+      }),
+    ]);
+
+    expect(result).toHaveLength(1);
+    expect(findingRefs(result[0])).toEqual([
+      { quote, problem },
+      { quote, problem },
+      {
+        quote: 'When el envío es gratis a partir de 50 €',
+        problem,
+      },
+    ]);
   });
 });

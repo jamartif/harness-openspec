@@ -113,6 +113,14 @@
     reviews: Review[],
     agents: RunAgent[] = [],
   ): GroupedFinding[] {
+    return groupFindings(collectFindings(reviews, agents, false));
+  }
+
+  function collectFindings(
+    reviews: Review[],
+    agents: RunAgent[],
+    dismissed: boolean,
+  ): SourcedFinding[] {
     const entries: SourcedFinding[] = [];
     for (const review of latestReviews(reviews, agents)) {
       const needsSource =
@@ -120,6 +128,7 @@
       const reviewer = reviewLabel(review, agents);
       const sourceId = `${review.kind}\u0000${review.agent ?? ''}`;
       review.findings.forEach((finding, index) => {
+        if ((finding.dismissed === true) !== dismissed) return;
         let candidate: Finding = finding;
         if (needsSource) {
           candidate = { ...finding };
@@ -131,7 +140,16 @@
         entries.push({ sourceId, reviewer, finding: candidate });
       });
     }
-    return groupFindings(entries);
+    return entries;
+  }
+
+  export function latestDismissed(
+    reviews: Review[],
+    agents: RunAgent[] = [],
+  ): GroupedFinding[] {
+    return groupFindings(collectFindings(reviews, agents, true), {
+      listSingleReviewer: true,
+    });
   }
 
   export function latestBlockingFindings(
@@ -143,25 +161,79 @@
 </script>
 
 <script lang="ts">
-  import { joinReviewers } from './findings';
+  import { tick } from 'svelte';
+  import type { FindingRef } from './api';
+  import { findingRefs, joinReviewers } from './findings';
   import InlineText from './InlineText.svelte';
 
   type Props = {
     reviews: Review[];
     title: string;
     agents?: RunAgent[];
+    onDismiss?: (
+      findings: FindingRef[],
+      dismissed: boolean,
+    ) => Promise<void> | void;
   };
 
-  let { reviews, title, agents = [] }: Props = $props();
+  let {
+    reviews,
+    title,
+    agents = [],
+    onDismiss,
+  }: Props = $props();
+
+  let sending = $state(false);
+  let rootEl = $state<HTMLElement | undefined>(undefined);
+  let discardedSummary = $state<HTMLElement | undefined>(undefined);
 
   const shownReviews = $derived(latestReviews(reviews, agents));
   const findings = $derived(latestFindings(reviews, agents));
+  const dismissed = $derived(latestDismissed(reviews, agents));
   const resolved = $derived(
     shownReviews.flatMap((review) => review.resolved ?? []),
   );
+
+  async function changeDismissed(
+    index: number,
+    finding: GroupedFinding,
+    dismissedNow: boolean,
+  ) {
+    if (sending || !onDismiss) return;
+    sending = true;
+    try {
+      await onDismiss(findingRefs(finding), dismissedNow);
+    } catch {
+      return;
+    } finally {
+      sending = false;
+    }
+    await tick();
+    if (dismissedNow) {
+      const buttons = rootEl?.querySelectorAll<HTMLButtonElement>(
+        'ul.findings .dismiss-button',
+      );
+      if (buttons && buttons.length > 0) {
+        buttons[Math.min(index, buttons.length - 1)]?.focus();
+        return;
+      }
+      discardedSummary?.focus();
+      return;
+    }
+    const undoButtons = rootEl?.querySelectorAll<HTMLButtonElement>(
+      '.dismissed-findings .dismiss-button',
+    );
+    if (undoButtons && undoButtons.length > 0) {
+      undoButtons[Math.min(index, undoButtons.length - 1)]?.focus();
+      return;
+    }
+    rootEl?.querySelector<HTMLButtonElement>(
+      'ul.findings .dismiss-button',
+    )?.focus();
+  }
 </script>
 
-<section class="reviews" aria-label={title}>
+<section class="reviews" aria-label={title} bind:this={rootEl}>
   <h2>{title}</h2>
   {#if shownReviews.length === 0}
     <p class="muted">Sin revisiones.</p>
@@ -214,11 +286,49 @@
               {/each}
             </details>
           {/if}
+          {#if onDismiss}
+            <button
+              type="button"
+              class="dismiss-button"
+              aria-label={`No es un problema: ${finding.problem}`}
+              disabled={sending}
+              onclick={() => void changeDismissed(index, finding, true)}
+            >
+              No es un problema
+            </button>
+          {/if}
         </li>
       {/each}
     </ul>
   {:else if shownReviews.length > 0}
-    <p class="muted">Sin hallazgos.</p>
+    <p class="muted">
+      {dismissed.length > 0
+        ? 'Sin hallazgos pendientes.'
+        : 'Sin hallazgos.'}
+    </p>
+  {/if}
+
+  {#if dismissed.length > 0}
+    <details class="finding-variants dismissed-findings">
+      <summary bind:this={discardedSummary}>Descartados ({dismissed.length})</summary>
+      {#each dismissed as item, index (index)}
+        <div class="finding-variant">
+          <p class="variant-reviewer">{joinReviewers(item.reviewers ?? [])}</p>
+          <p><span class="label">Problema:</span> <InlineText text={item.problem} /></p>
+          {#if onDismiss}
+            <button
+              type="button"
+              class="dismiss-button"
+              aria-label={`Deshacer: ${item.problem}`}
+              disabled={sending}
+              onclick={() => void changeDismissed(index, item, false)}
+            >
+              Deshacer
+            </button>
+          {/if}
+        </div>
+      {/each}
+    </details>
   {/if}
 
   {#if resolved.length > 0}
@@ -337,5 +447,26 @@
   .resolved-note {
     color: var(--tenue);
     font-size: 12.5px;
+  }
+
+  .dismissed-findings .finding-variant p {
+    max-width: 82ch;
+    margin: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  .dismiss-button {
+    flex: none;
+    min-height: 0;
+    max-width: 100%;
+    margin-top: 4px;
+    padding: 2px 6px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--tenue);
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: normal;
   }
 </style>

@@ -30,6 +30,7 @@ const SCOPE: &str = include_str!("../prompts/scope.md");
 const REVIEW_DIFF: &str = include_str!("../prompts/review-diff.md");
 const REVIEW_REPRODUCTION: &str = include_str!("../prompts/review-reproduction.md");
 const REVIEW_RULES: &str = include_str!("../prompts/review-rules.md");
+const REVIEW_DISMISSED: &str = include_str!("../prompts/review-dismissed.md");
 const REVIEW_AGENT_SPEC: &str = include_str!("../prompts/review-agent-spec.md");
 const REVIEW_AGENT_DIFF: &str = include_str!("../prompts/review-agent-diff.md");
 const IMPLEMENT: &str = include_str!("../prompts/implement.md");
@@ -454,16 +455,20 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
-fn render_review(template: &str, follow_up: bool) -> Result<String, CoreError> {
-    let rules = if follow_up {
-        format!(
-            "{}\n\n{}",
-            REVIEW_FOLLOW_UP.trim_end(),
-            REVIEW_RULES.trim_end()
-        )
-    } else {
-        REVIEW_RULES.trim_end().to_owned()
-    };
+fn review_rules(follow_up: bool, dismissed: bool) -> String {
+    let mut blocks = Vec::new();
+    if follow_up {
+        blocks.push(REVIEW_FOLLOW_UP.trim_end());
+    }
+    if dismissed {
+        blocks.push(REVIEW_DISMISSED.trim_end());
+    }
+    blocks.push(REVIEW_RULES.trim_end());
+    blocks.join("\n\n")
+}
+
+fn render_review(template: &str, follow_up: bool, dismissed: bool) -> Result<String, CoreError> {
+    let rules = review_rules(follow_up, dismissed);
     render(template, &[("rules", &rules)])
 }
 
@@ -480,35 +485,65 @@ fn review_template(kind: ReviewKind) -> &'static str {
 
 /// Prompt de un revisor según el tipo de revisión.
 pub fn review(kind: ReviewKind) -> Result<String, CoreError> {
-    render_review(review_template(kind), false)
+    render_review(review_template(kind), false, false)
 }
 
 /// Prompt de un revisor; el de diseño antepone el encargo de seguimiento.
 pub fn review_with_follow_up(kind: ReviewKind, follow_up: bool) -> Result<String, CoreError> {
+    review_with_context(kind, follow_up, false)
+}
+
+/// Prompt de un revisor con seguimiento y aviso de hallazgos descartados.
+pub fn review_with_context(
+    kind: ReviewKind,
+    follow_up: bool,
+    dismissed: bool,
+) -> Result<String, CoreError> {
     render_review(
         review_template(kind),
         follow_up && kind == ReviewKind::Design,
+        dismissed,
     )
 }
 
 /// Prompt de un revisor propio de la propuesta.
 pub fn review_agent_spec() -> Result<String, CoreError> {
-    render(REVIEW_AGENT_SPEC, &[("rules", REVIEW_RULES.trim_end())])
+    review_agent_spec_with_context(false)
+}
+
+/// Prompt de un revisor propio de la propuesta con aviso de descartados.
+pub fn review_agent_spec_with_context(dismissed: bool) -> Result<String, CoreError> {
+    let rules = review_rules(false, dismissed);
+    render(REVIEW_AGENT_SPEC, &[("rules", &rules)])
 }
 
 /// Prompt de un revisor propio del resultado.
 pub fn review_agent_diff() -> Result<String, CoreError> {
-    render(REVIEW_AGENT_DIFF, &[("rules", REVIEW_RULES.trim_end())])
+    review_agent_diff_with_context(false)
+}
+
+/// Prompt de un revisor propio del resultado con aviso de descartados.
+pub fn review_agent_diff_with_context(dismissed: bool) -> Result<String, CoreError> {
+    let rules = review_rules(false, dismissed);
+    render(REVIEW_AGENT_DIFF, &[("rules", &rules)])
 }
 
 /// Prompt del revisor de diseño en la revisión completa.
 pub fn review_design_full() -> Result<String, CoreError> {
-    render(REVIEW_DESIGN_FULL, &[("rules", REVIEW_RULES.trim_end())])
+    review_design_full_with_context(false, false)
 }
 
 /// Prompt del revisor de diseño en la revisión completa con seguimiento.
 pub fn review_design_full_follow_up() -> Result<String, CoreError> {
-    render_review(REVIEW_DESIGN_FULL, true)
+    review_design_full_with_context(true, false)
+}
+
+/// Prompt del revisor de diseño completo con seguimiento y descartados.
+pub fn review_design_full_with_context(
+    follow_up: bool,
+    dismissed: bool,
+) -> Result<String, CoreError> {
+    render_review(REVIEW_DESIGN_FULL, follow_up, dismissed)
 }
 
 /// Prompt del revisor de reproducción.
@@ -645,6 +680,9 @@ pub fn draft_feedback_from_findings(change_id: &str, findings: &[Finding]) -> St
         "PROPUESTA ANTERIOR: está en openspec/changes/{change_id}/. Corrige estos problemas y conserva lo demás:"
     );
     for finding in findings {
+        if finding.dismissed {
+            continue;
+        }
         let class = if finding.blocking {
             "bloqueante"
         } else {
@@ -835,14 +873,27 @@ mod tests {
             problem: "Falla con descuentos".to_owned(),
             suggestion: "Limita a cero.".to_owned(),
             since: None,
+            dismissed: false,
         };
-        let review_text = draft_feedback_from_findings("envio-gratis", &[finding]);
+        let review_text =
+            draft_feedback_from_findings("envio-gratis", std::slice::from_ref(&finding));
         assert!(review_text.starts_with(
             "PROPUESTA ANTERIOR: está en openspec/changes/envio-gratis/. Corrige estos problemas y conserva lo demás:"
         ));
         assert!(review_text.contains("total negativo"));
         assert!(review_text.contains("Falla con descuentos"));
         assert!(review_text.contains("Limita a cero."));
+
+        let dismissed = Finding {
+            quote: "otro texto".to_owned(),
+            problem: "No se corrige".to_owned(),
+            suggestion: "Nada".to_owned(),
+            dismissed: true,
+            ..finding
+        };
+        let only_dismissed = draft_feedback_from_findings("envio-gratis", &[dismissed]);
+        assert!(!only_dismissed.contains("otro texto"));
+        assert!(!only_dismissed.contains("No se corrige"));
 
         let comment = draft_feedback_from_comment("envio-gratis", "Cambia el umbral", false);
         assert_eq!(
@@ -1057,6 +1108,7 @@ mod tests {
             REVIEW_DIFF,
             REVIEW_REPRODUCTION,
             REVIEW_RULES,
+            REVIEW_DISMISSED,
             REVIEW_AGENT_SPEC,
             REVIEW_AGENT_DIFF,
             IMPLEMENT,
@@ -1071,6 +1123,62 @@ mod tests {
             assert!(text.ends_with('\n'));
         }
         assert!(!DRAFT.starts_with("//"));
+    }
+
+    #[test]
+    fn aviso_de_descartados_va_antes_de_las_reglas_y_solo_si_los_hay() {
+        let notice = "En descartados.md hay hallazgos de revisiones anteriores que quien pidió el cambio ha decidido que no son un problema. No los repitas, tampoco con otras palabras.";
+        assert_eq!(REVIEW_DISMISSED.trim_end(), notice);
+        for kind in [
+            ReviewKind::Comprehension,
+            ReviewKind::Design,
+            ReviewKind::Diff,
+            ReviewKind::Simplicity,
+            ReviewKind::Readiness,
+            ReviewKind::Custom,
+        ] {
+            let plain = review_with_context(kind, false, false).unwrap();
+            assert_eq!(plain, review(kind).unwrap());
+            let with_dismissed = review_with_context(kind, false, true).unwrap();
+            let notice_at = with_dismissed.find(notice).unwrap();
+            let rules_at = with_dismissed.find("REGLAS DE LOS HALLAZGOS").unwrap();
+            assert!(notice_at < rules_at);
+            assert_eq!(&with_dismissed[notice_at + notice.len()..rules_at], "\n\n");
+            assert_eq!(
+                with_dismissed.replacen(&format!("{notice}\n\n"), "", 1),
+                plain
+            );
+        }
+        for (plain, with_dismissed) in [
+            (
+                review_design_full_with_context(false, false).unwrap(),
+                review_design_full_with_context(false, true).unwrap(),
+            ),
+            (
+                review_design_full_with_context(true, false).unwrap(),
+                review_design_full_with_context(true, true).unwrap(),
+            ),
+            (
+                review_agent_spec_with_context(false).unwrap(),
+                review_agent_spec_with_context(true).unwrap(),
+            ),
+            (
+                review_agent_diff_with_context(false).unwrap(),
+                review_agent_diff_with_context(true).unwrap(),
+            ),
+        ] {
+            assert!(!plain.contains(notice));
+            let notice_at = with_dismissed.find(notice).unwrap();
+            let rules_at = with_dismissed.find("REGLAS DE LOS HALLAZGOS").unwrap();
+            assert!(notice_at < rules_at);
+            assert_eq!(
+                with_dismissed.replacen(&format!("{notice}\n\n"), "", 1),
+                plain
+            );
+        }
+        let follow_up = review_with_context(ReviewKind::Design, true, true).unwrap();
+        assert!(follow_up.find("ESTA ES UNA NUEVA RONDA") < follow_up.find(notice));
+        assert!(follow_up.find(notice) < follow_up.find("REGLAS DE LOS HALLAZGOS"));
     }
 
     #[test]

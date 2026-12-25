@@ -12,6 +12,7 @@ import {
   deleteOwnSkill,
   disconnectWorkItems,
   discardRun,
+  dismissFindings,
   getRun,
   getWorkItem,
   importSkill,
@@ -348,6 +349,29 @@ describe('comandos de la API', () => {
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'revise_run', {
       id: 'r2',
       comment: '',
+    });
+  });
+
+  it('descarta y recupera hallazgos con su etapa', async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const findings = [
+      { quote: 'El envío es gratis desde 50 €', problem: 'Usa 40 €' },
+    ];
+
+    await dismissFindings('r1', 'spec', findings, true);
+    await dismissFindings('r1', 'diff', findings, false);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'dismiss_findings', {
+      id: 'r1',
+      target: 'spec',
+      findings,
+      dismissed: true,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'dismiss_findings', {
+      id: 'r1',
+      target: 'diff',
+      findings,
+      dismissed: false,
     });
   });
 

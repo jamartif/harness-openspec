@@ -10,19 +10,23 @@ use harness_workspace::Workspace;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::findings::{apply_follow_up, follow_up_schema, review_schema, validate_findings};
+use crate::findings::{
+    apply_follow_up, dismissed_findings, follow_up_schema, mark_dismissed_repeats, review_schema,
+    validate_findings,
+};
 use crate::model::{
     AgentKind, CoreError, Depth, EventKind, Finding, Phase, Review, ReviewKind, ReviewStage, Role,
     Run, RunAgent,
 };
 use crate::prompts::{
-    format_approved_scope, review as review_prompt, review_agent_spec, review_design_full,
-    review_design_full_follow_up, review_with_follow_up,
+    format_approved_scope, review_agent_spec_with_context, review_design_full_with_context,
+    review_with_context,
 };
 
 use super::review_common::{
-    added_bytes, collect_change_files, collect_code_files, filter_change_patch, prepare_folder,
-    previous_findings_markdown, run_reviewer_with_schema, validation_files, write_review_file,
+    added_bytes, collect_change_files, collect_code_files, dismissed_findings_markdown,
+    filter_change_patch, prepare_folder, previous_findings_markdown, run_reviewer_with_schema,
+    validation_files, write_review_file,
 };
 use super::skills;
 use super::{reset_worktree, ws_help, Engine, PhaseError, PhaseResult};
@@ -101,7 +105,12 @@ async fn follow_up_context(
         return Ok(None);
     }
     Ok(Some(FollowUp {
-        findings: previous.findings.clone(),
+        findings: previous
+            .findings
+            .iter()
+            .filter(|finding| !finding.dismissed)
+            .cloned()
+            .collect(),
         round: previous.round,
         patch,
     }))
@@ -239,7 +248,27 @@ pub(super) async fn reviewing_spec(
         }
         files
     };
-    let design_extra_files = follow_up
+    let design_schema = if follow_up.is_some() {
+        follow_up_schema()
+    } else {
+        review_schema()
+    };
+    let stage_dismissed =
+        dismissed_findings(run.spec_reviews.iter().flat_map(|review| &review.findings));
+    let has_dismissed = !stage_dismissed.is_empty();
+    let dismissed_file = has_dismissed.then(|| {
+        (
+            PathBuf::from("descartados.md"),
+            dismissed_findings_markdown(&stage_dismissed).into_bytes(),
+        )
+    });
+    let dismissed_extra = |files: &mut Vec<(PathBuf, Vec<u8>)>| {
+        if let Some(file) = &dismissed_file {
+            files.push(file.clone());
+        }
+    };
+
+    let mut design_extra_files = follow_up
         .as_ref()
         .map(|follow_up| {
             vec![
@@ -254,20 +283,18 @@ pub(super) async fn reviewing_spec(
             ]
         })
         .unwrap_or_default();
-    let design_schema = if follow_up.is_some() {
-        follow_up_schema()
-    } else {
-        review_schema()
-    };
+    dismissed_extra(&mut design_extra_files);
+    let mut dismissed_only_files = Vec::new();
+    dismissed_extra(&mut dismissed_only_files);
 
     let mut reviewers = vec![Reviewer {
         kind: ReviewKind::Comprehension,
         suffix: "comprehension".to_owned(),
         label: "Revisor de comprensión".to_owned(),
-        prompt: review_prompt(ReviewKind::Comprehension),
+        prompt: review_with_context(ReviewKind::Comprehension, false, has_dismissed),
         schema: review_schema(),
         files: comprehension,
-        extra_files: Vec::new(),
+        extra_files: dismissed_only_files.clone(),
         with_skills: false,
         agent: None,
         follow_up: false,
@@ -277,7 +304,7 @@ pub(super) async fn reviewing_spec(
             kind: ReviewKind::Design,
             suffix: "design".to_owned(),
             label: "Revisor de diseño".to_owned(),
-            prompt: review_with_follow_up(ReviewKind::Design, follow_up.is_some()),
+            prompt: review_with_context(ReviewKind::Design, follow_up.is_some(), has_dismissed),
             schema: design_schema,
             files: design_files.clone(),
             extra_files: design_extra_files,
@@ -296,10 +323,10 @@ pub(super) async fn reviewing_spec(
                     kind: ReviewKind::Simplicity,
                     suffix: "simplicity".to_owned(),
                     label: "Revisor de simplicidad".to_owned(),
-                    prompt: review_prompt(ReviewKind::Simplicity),
+                    prompt: review_with_context(ReviewKind::Simplicity, false, has_dismissed),
                     schema: review_schema(),
                     files: simplicity,
-                    extra_files: Vec::new(),
+                    extra_files: dismissed_only_files.clone(),
                     with_skills: false,
                     agent: None,
                     follow_up: false,
@@ -308,11 +335,7 @@ pub(super) async fn reviewing_spec(
                     kind: ReviewKind::Design,
                     suffix: "design".to_owned(),
                     label: "Revisor de diseño".to_owned(),
-                    prompt: if follow_up.is_some() {
-                        review_design_full_follow_up()
-                    } else {
-                        review_design_full()
-                    },
+                    prompt: review_design_full_with_context(follow_up.is_some(), has_dismissed),
                     schema: design_schema,
                     files: design_files.clone(),
                     extra_files: design_extra_files,
@@ -324,10 +347,10 @@ pub(super) async fn reviewing_spec(
                     kind: ReviewKind::Readiness,
                     suffix: "readiness".to_owned(),
                     label: "Revisor de preparación".to_owned(),
-                    prompt: review_prompt(ReviewKind::Readiness),
+                    prompt: review_with_context(ReviewKind::Readiness, false, has_dismissed),
                     schema: review_schema(),
                     files: with_code,
-                    extra_files: Vec::new(),
+                    extra_files: dismissed_only_files.clone(),
                     with_skills: false,
                     agent: None,
                     follow_up: false,
@@ -348,10 +371,10 @@ pub(super) async fn reviewing_spec(
             kind: ReviewKind::Custom,
             suffix: format!("agente-{}", index + 1),
             label: format!("Agente «{}»", agent.name),
-            prompt: review_agent_spec(),
+            prompt: review_agent_spec_with_context(has_dismissed),
             schema: review_schema(),
             files: design_files.clone(),
-            extra_files: Vec::new(),
+            extra_files: dismissed_only_files.clone(),
             with_skills: false,
             agent: Some(agent.clone()),
             follow_up: false,
@@ -424,7 +447,7 @@ pub(super) async fn reviewing_spec(
             Ok(output) => {
                 let validation = validation_files(&reviewer.files, None);
                 let new_findings = validate_findings(&output, &validation);
-                let (findings, resolved) = if reviewer.follow_up {
+                let (mut findings, resolved) = if reviewer.follow_up {
                     let context = follow_up
                         .as_ref()
                         .expect("un revisor de seguimiento tiene contexto anterior");
@@ -433,6 +456,7 @@ pub(super) async fn reviewing_spec(
                 } else {
                     (new_findings, Vec::new())
                 };
+                mark_dismissed_repeats(&mut findings, &stage_dismissed);
                 reviews.push(Review {
                     kind: reviewer.kind,
                     agent: reviewer.agent.as_ref().map(|agent| agent.id.clone()),
@@ -466,9 +490,12 @@ pub(super) async fn reviewing_spec(
         return Err(err);
     }
 
-    let blocking = reviews
-        .iter()
-        .any(|review| review.findings.iter().any(|finding| finding.blocking));
+    let blocking = reviews.iter().any(|review| {
+        review
+            .findings
+            .iter()
+            .any(|finding| finding.blocking && !finding.dismissed)
+    });
     run.spec_reviews.extend(reviews);
 
     if blocking && !run.redrafted {
