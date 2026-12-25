@@ -58,17 +58,37 @@ impl fmt::Display for ExecCli {
     }
 }
 
-/// Elección de CLI y modelo.
+/// Comprueba que el nivel de esfuerzo tiene la forma admitida.
+pub fn valid_effort(effort: &str) -> bool {
+    let mut chars = effort.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first == '-' || effort.chars().count() > 32 {
+        return false;
+    }
+    effort
+        .chars()
+        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
+}
+
+/// Elección de CLI, modelo y esfuerzo opcional.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelChoice {
     pub cli: ExecCli,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl fmt::Display for ModelChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.cli, self.model)
+        write!(f, "{}:{}", self.cli, self.model)?;
+        if let Some(effort) = &self.effort {
+            write!(f, "#{effort}")?;
+        }
+        Ok(())
     }
 }
 
@@ -76,7 +96,7 @@ impl FromStr for ModelChoice {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let Some((cli, model)) = text.split_once(':') else {
+        let Some((cli, rest)) = text.split_once(':') else {
             return Err("formato esperado cli:modelo".to_owned());
         };
         let cli = match cli {
@@ -86,12 +106,22 @@ impl FromStr for ModelChoice {
             "opencode" => ExecCli::OpenCode,
             otra => return Err(format!("CLI desconocida: {otra}")),
         };
+        let (model, effort) = match rest.rsplit_once('#') {
+            Some((model, effort)) => {
+                if !valid_effort(effort) {
+                    return Err("el esfuerzo elegido no es válido".to_owned());
+                }
+                (model, Some(effort.to_owned()))
+            }
+            None => (rest, None),
+        };
         if model.is_empty() {
             return Err("el modelo no puede estar vacío".to_owned());
         }
         Ok(Self {
             cli,
             model: model.to_owned(),
+            effort,
         })
     }
 }
@@ -188,6 +218,16 @@ impl CliAgentRunner {
                 "el modelo no puede empezar por «-»".to_owned(),
             ));
         }
+        if req
+            .choice
+            .effort
+            .as_deref()
+            .is_some_and(|effort| !valid_effort(effort))
+        {
+            return Err(AgentError::Failed(
+                "el esfuerzo elegido no es válido".to_owned(),
+            ));
+        }
 
         let cli = req.choice.cli;
         let path = locate(cli.program(), &self.dirs).ok_or(AgentError::NotInstalled)?;
@@ -199,7 +239,12 @@ impl CliAgentRunner {
         let mut copilot_usage_file: Option<PathBuf> = None;
         let (program, args, env, stdin) = match cli {
             ExecCli::Claude => {
-                let args = claude::build_args(req.access, &req.choice.model, req.schema.as_ref());
+                let args = claude::build_args(
+                    req.access,
+                    &req.choice.model,
+                    req.choice.effort.as_deref(),
+                    req.schema.as_ref(),
+                );
                 let env = claude::build_env(&search_path);
                 (path, args, env, req.prompt.clone().into_bytes())
             }
@@ -223,7 +268,12 @@ impl CliAgentRunner {
                     AgentError::Failed(format!("no se pudo enlazar la sesión de Codex: {err}"))
                 })?;
                 let env = codex::build_env(base_env, tmp_dir.path(), codex_home.path());
-                let args = codex::build_args(req.access, &req.choice.model, &d);
+                let args = codex::build_args(
+                    req.access,
+                    &req.choice.model,
+                    req.choice.effort.as_deref(),
+                    &d,
+                );
                 let prompt = schema::build_prompt(&req.prompt, req.schema.as_ref());
                 temp_guards.push(tmp_dir);
                 temp_guards.push(codex_home);
@@ -250,7 +300,12 @@ impl CliAgentRunner {
                 })?;
                 let usage_file = usage_dir.path().join("usage.json");
                 let env = copilot::build_env(base_env, copilot_home.path());
-                let args = copilot::build_args(req.access, &req.choice.model, &usage_file);
+                let args = copilot::build_args(
+                    req.access,
+                    &req.choice.model,
+                    req.choice.effort.as_deref(),
+                    &usage_file,
+                );
                 let prompt = schema::build_prompt(&req.prompt, req.schema.as_ref());
                 temp_guards.push(copilot_home);
                 temp_guards.push(usage_dir);
@@ -264,7 +319,7 @@ impl CliAgentRunner {
                     ))
                 })?;
                 let env = opencode::build_env(base_env, config_dir.path(), req.access);
-                let args = opencode::build_args(&req.choice.model);
+                let args = opencode::build_args(&req.choice.model, req.choice.effort.as_deref());
                 let prompt = schema::build_prompt(&req.prompt, req.schema.as_ref());
                 temp_guards.push(config_dir);
                 (path, args, env, prompt.into_bytes())
@@ -441,6 +496,7 @@ mod tests {
         let choice = ModelChoice {
             cli: ExecCli::OpenCode,
             model: "opencode-go/deepseek-v4.1-flash".to_owned(),
+            effort: None,
         };
         assert_eq!(
             serde_json::to_value(&choice).unwrap(),
@@ -456,6 +512,7 @@ mod tests {
             ModelChoice {
                 cli: ExecCli::Claude,
                 model: "claude-opus-5-6".to_owned(),
+                effort: None,
             }
         );
 
@@ -509,6 +566,7 @@ mod tests {
         let choice = ModelChoice {
             cli: ExecCli::Claude,
             model: "claude-haiku-5-5".to_owned(),
+            effort: None,
         };
         assert_eq!(choice.to_string(), "claude:claude-haiku-5-5");
         assert_eq!(
@@ -519,6 +577,7 @@ mod tests {
         let opencode = ModelChoice {
             cli: ExecCli::OpenCode,
             model: "opencode-go/deepseek-v4.1-flash".to_owned(),
+            effort: None,
         };
         assert_eq!(
             opencode.to_string(),
@@ -534,6 +593,7 @@ mod tests {
         let con_dos_puntos = ModelChoice {
             cli: ExecCli::OpenCode,
             model: "proveedor:modelo/con:barra".to_owned(),
+            effort: None,
         };
         let text = con_dos_puntos.to_string();
         assert_eq!(text, "opencode:proveedor:modelo/con:barra");
@@ -547,6 +607,7 @@ mod tests {
             ModelChoice {
                 cli: ExecCli::Codex,
                 model: "gpt-5".to_owned(),
+                effort: None,
             }
         );
         assert_eq!(
@@ -554,6 +615,7 @@ mod tests {
             ModelChoice {
                 cli: ExecCli::Copilot,
                 model: "auto".to_owned(),
+                effort: None,
             }
         );
         assert!("gemini:gpt-5".parse::<ModelChoice>().is_err());
@@ -561,6 +623,80 @@ mod tests {
         assert!("opencode:".parse::<ModelChoice>().is_err());
         assert!("sin-separador".parse::<ModelChoice>().is_err());
         assert!(":modelo".parse::<ModelChoice>().is_err());
+    }
+
+    #[test]
+    fn valid_effort_admite_solo_la_forma_indicada() {
+        for valid in ["none", "high", "x_high-1", &"a".repeat(32)] {
+            assert!(valid_effort(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "-alto",
+            "Alto",
+            "con espacio",
+            "ñ",
+            &"a".repeat(33),
+            "a/b",
+        ] {
+            assert!(!valid_effort(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn eleccion_con_esfuerzo_se_muestra_parsea_y_serializa() {
+        let choice = ModelChoice {
+            cli: ExecCli::Claude,
+            model: "claude-opus-5-6".to_owned(),
+            effort: Some("high".to_owned()),
+        };
+        assert_eq!(choice.to_string(), "claude:claude-opus-5-6#high");
+        assert_eq!(
+            "claude:claude-opus-5-6#high"
+                .parse::<ModelChoice>()
+                .unwrap(),
+            choice
+        );
+        assert_eq!(
+            serde_json::to_value(&choice).unwrap(),
+            json!({
+                "cli": "claude",
+                "model": "claude-opus-5-6",
+                "effort": "high"
+            })
+        );
+        let sin: ModelChoice = serde_json::from_value(json!({
+            "cli": "claude",
+            "model": "claude-opus-5-6"
+        }))
+        .unwrap();
+        assert_eq!(sin.effort, None);
+        assert_eq!(
+            serde_json::to_value(&sin).unwrap(),
+            json!({"cli": "claude", "model": "claude-opus-5-6"})
+        );
+
+        let con_almohadilla = ModelChoice {
+            cli: ExecCli::OpenCode,
+            model: "proveedor/modelo#viejo".to_owned(),
+            effort: Some("high".to_owned()),
+        };
+        assert_eq!(
+            con_almohadilla.to_string(),
+            "opencode:proveedor/modelo#viejo#high"
+        );
+        assert_eq!(
+            con_almohadilla.to_string().parse::<ModelChoice>().unwrap(),
+            con_almohadilla
+        );
+        for invalid in [
+            "claude:modelo#-malo",
+            "claude:modelo#ALTO",
+            "claude:modelo#",
+            "claude:modelo#con espacio",
+        ] {
+            assert!(invalid.parse::<ModelChoice>().is_err(), "{invalid}");
+        }
     }
 
     #[test]

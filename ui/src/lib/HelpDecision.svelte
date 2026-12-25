@@ -10,6 +10,7 @@
   import ModelFields from './ModelFields.svelte';
   import EscalationFields from './EscalationFields.svelte';
   import { cloneModels } from './config';
+  import { normalizeEffort, sameChoice } from './effort';
   import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
 
   type Props = {
@@ -47,13 +48,8 @@
 
   function sameModels(a: Models, b: Models): boolean {
     return (
-      MODEL_ROLES.every(
-        (role) =>
-          a[role.key].cli === b[role.key].cli &&
-          a[role.key].model === b[role.key].model,
-      ) &&
-      a.escalation?.cli === b.escalation?.cli &&
-      a.escalation?.model === b.escalation?.model
+      MODEL_ROLES.every((role) => sameChoice(a[role.key], b[role.key])) &&
+      sameChoice(a.escalation, b.escalation)
     );
   }
 
@@ -106,8 +102,11 @@
   const modelsDirty = $derived(!sameModels(selected, baseModels));
 
   function updateModel(role: RoleKey, choice: ModelChoice) {
-    selected[role].cli = choice.cli;
-    selected[role].model = choice.model;
+    const effort = normalizeEffort(choice.effort);
+    selected[role] =
+      effort === null
+        ? { cli: choice.cli, model: choice.model }
+        : { cli: choice.cli, model: choice.model, effort };
   }
 
   function errorFor(role: RoleKey | 'escalation'): string | undefined {
@@ -211,6 +210,7 @@
             errorId={errorId(role.key)}
             cliId={`${uid}-cli-${role.key}`}
             modelId={`${uid}-model-${role.key}`}
+            effortId={`${uid}-effort-${role.key}`}
             disabled={disabled}
             onChange={(choice) => updateModel(role.key, choice)}
           />

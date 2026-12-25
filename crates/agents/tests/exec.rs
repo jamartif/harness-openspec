@@ -136,6 +136,7 @@ impl Fake {
             choice: ModelChoice {
                 cli,
                 model: model.to_owned(),
+                effort: None,
             },
             access,
             cwd: self.work.clone(),
@@ -144,6 +145,22 @@ impl Fake {
             timeout,
             proc_dir: None,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request_with_effort(
+        &self,
+        cli: ExecCli,
+        model: &str,
+        effort: Option<&str>,
+        access: Access,
+        prompt: &str,
+        schema: Option<serde_json::Value>,
+        timeout: Duration,
+    ) -> AgentRequest {
+        let mut request = self.request(cli, model, access, prompt, schema, timeout);
+        request.choice.effort = effort.map(str::to_owned);
+        request
     }
 
     fn args(&self) -> Vec<String> {
@@ -890,7 +907,7 @@ const CODEX_OK: &str = concat!(
     "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}\n",
 );
 
-fn expected_codex_args(access: Access, model: &str, d: &str) -> Vec<String> {
+fn expected_codex_args(access: Access, model: &str, effort: Option<&str>, d: &str) -> Vec<String> {
     let mode = match access {
         Access::ReadOnly => "read",
         Access::EditFiles => "write",
@@ -929,6 +946,18 @@ fn expected_codex_args(access: Access, model: &str, d: &str) -> Vec<String> {
             "skills.include_instructions=false",
             "-c",
             "web_search=\"disabled\"",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    if let Some(effort) = effort {
+        args.extend([
+            "-c".to_owned(),
+            format!(r#"model_reasoning_effort="{effort}""#),
+        ]);
+    }
+    args.extend(
+        [
             "--disable",
             "apps",
             "--disable",
@@ -953,7 +982,12 @@ fn expected_codex_args(access: Access, model: &str, d: &str) -> Vec<String> {
     args
 }
 
-fn expected_copilot_args(access: Access, model: &str, usage_file: &str) -> Vec<String> {
+fn expected_copilot_args(
+    access: Access,
+    model: &str,
+    effort: Option<&str>,
+    usage_file: &str,
+) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "--model",
         model,
@@ -989,6 +1023,9 @@ fn expected_copilot_args(access: Access, model: &str, usage_file: &str) -> Vec<S
         args.push("write".to_owned());
     }
     args.extend(["read(.env)", "read(.env.*)", "write(.env)", "write(.env.*)"].map(str::to_owned));
+    if let Some(effort) = effort {
+        args.extend(["--reasoning-effort", effort].map(str::to_owned));
+    }
     args
 }
 
@@ -1028,7 +1065,12 @@ async fn codex_argumentos_entorno_auth_permisos_y_limpieza() {
     let canonical = fs::canonicalize(fake.bin.join("codex")).unwrap();
     assert_eq!(
         fake.args(),
-        expected_codex_args(Access::ReadOnly, "gpt-5.6", &canonical.to_string_lossy())
+        expected_codex_args(
+            Access::ReadOnly,
+            "gpt-5.6",
+            None,
+            &canonical.to_string_lossy()
+        )
     );
     assert_eq!(fake.stdin(), "hola prompt");
     assert!(!fake.args().iter().any(|arg| arg.contains("hola prompt")));
@@ -1077,7 +1119,12 @@ async fn codex_argumentos_entorno_auth_permisos_y_limpieza() {
     let canonical = fs::canonicalize(fake.bin.join("codex")).unwrap();
     assert_eq!(
         fake.args(),
-        expected_codex_args(Access::EditFiles, "gpt-5.6", &canonical.to_string_lossy())
+        expected_codex_args(
+            Access::EditFiles,
+            "gpt-5.6",
+            None,
+            &canonical.to_string_lossy()
+        )
     );
     assert!(!Path::new(&fake.tmpdir()).exists());
     assert!(!Path::new(&fake.codex_home()).exists());
@@ -1214,7 +1261,7 @@ async fn copilot_argumentos_entorno_permisos_uso_y_limpieza() {
     let usage_path = fake.line_file("usage_path.txt");
     assert_eq!(
         fake.args(),
-        expected_copilot_args(Access::ReadOnly, "auto", &usage_path)
+        expected_copilot_args(Access::ReadOnly, "auto", None, &usage_path)
     );
     assert_eq!(fake.stdin(), "petición");
     assert!(!fake.args().iter().any(|arg| arg.contains("petición")));
@@ -1261,7 +1308,7 @@ async fn copilot_argumentos_entorno_permisos_uso_y_limpieza() {
     let usage_path = fake.line_file("usage_path.txt");
     assert_eq!(
         fake.args(),
-        expected_copilot_args(Access::EditFiles, "gpt-6-luna", &usage_path)
+        expected_copilot_args(Access::EditFiles, "gpt-6-luna", None, &usage_path)
     );
     assert!(!Path::new(&fake.copilot_home()).exists());
     assert!(!Path::new(&usage_path).parent().unwrap().exists());
@@ -1448,6 +1495,156 @@ async fn codex_y_copilot_respetan_cancelacion_y_limpieza() {
             if !usage_path.is_empty() {
                 assert!(!Path::new(&usage_path).parent().unwrap().exists());
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn las_cuatro_cli_añaden_su_argumento_de_esfuerzo() {
+    let cancel = CancellationToken::new();
+
+    let fake = Fake::new();
+    fake.install("claude", 0, CLAUDE_OK_SIN_JSON, "", false);
+    fake.runner()
+        .run(
+            fake.request_with_effort(
+                ExecCli::Claude,
+                "claude-opus-5-6",
+                Some("high"),
+                Access::ReadOnly,
+                "hola",
+                None,
+                TIMEOUT,
+            ),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let args = fake.args();
+    assert_eq!(args[args.len() - 2..], ["--effort", "high"]);
+
+    let fake = Fake::new();
+    fake.install("codex", 0, CODEX_OK, "", false);
+    fake.runner()
+        .run(
+            fake.request_with_effort(
+                ExecCli::Codex,
+                "gpt-5.6",
+                Some("high"),
+                Access::EditFiles,
+                "hola",
+                None,
+                TIMEOUT,
+            ),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let canonical = fs::canonicalize(fake.bin.join("codex")).unwrap();
+    assert_eq!(
+        fake.args(),
+        expected_codex_args(
+            Access::EditFiles,
+            "gpt-5.6",
+            Some("high"),
+            &canonical.to_string_lossy()
+        )
+    );
+
+    let fake = Fake::new();
+    fake.install("opencode", 0, OPENCODE_OK, "", false);
+    fake.runner()
+        .run(
+            fake.request_with_effort(
+                ExecCli::OpenCode,
+                "opencode-go/deepseek-v4.1-flash",
+                Some("high"),
+                Access::ReadOnly,
+                "hola",
+                None,
+                TIMEOUT,
+            ),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.args(),
+        [
+            "run",
+            "--standalone",
+            "--format",
+            "json",
+            "-m",
+            "opencode-go/deepseek-v4.1-flash#high",
+        ]
+    );
+
+    let fake = Fake::new();
+    fake.set_response(
+        concat!(
+            "{\"type\":\"assistant.message\",\"data\":{\"content\":\"hola\",\"model\":\"auto\"}}\n",
+            "{\"type\":\"result\",\"exitCode\":0}\n",
+        ),
+        "",
+    );
+    install_copilot_fake(&fake, "", 0);
+    fake.runner()
+        .run(
+            fake.request_with_effort(
+                ExecCli::Copilot,
+                "auto",
+                Some("high"),
+                Access::ReadOnly,
+                "hola",
+                None,
+                TIMEOUT,
+            ),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let usage_path = fake.line_file("usage_path.txt");
+    assert_eq!(
+        fake.args(),
+        expected_copilot_args(Access::ReadOnly, "auto", Some("high"), &usage_path)
+    );
+}
+
+#[tokio::test]
+async fn esfuerzo_invalido_falla_sin_lanzar_la_cli() {
+    for (cli, name) in [
+        (ExecCli::Claude, "claude"),
+        (ExecCli::Codex, "codex"),
+        (ExecCli::OpenCode, "opencode"),
+        (ExecCli::Copilot, "copilot"),
+    ] {
+        for effort in ["", "ALTO", "--malo", "con espacio"] {
+            let fake = Fake::new();
+            fake.install(name, 0, "{}", "", false);
+            let error = fake
+                .runner()
+                .run(
+                    fake.request_with_effort(
+                        cli,
+                        "modelo",
+                        Some(effort),
+                        Access::ReadOnly,
+                        "hola",
+                        None,
+                        TIMEOUT,
+                    ),
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                AgentError::Failed("el esfuerzo elegido no es válido".to_owned()),
+                "{cli} {effort:?}"
+            );
+            assert!(!fake.out.join("args.txt").exists(), "{cli} {effort:?}");
+            assert!(!fake.out.join("stdin.txt").exists(), "{cli} {effort:?}");
         }
     }
 }

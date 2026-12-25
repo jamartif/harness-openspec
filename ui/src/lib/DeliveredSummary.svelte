@@ -1,5 +1,6 @@
 <script lang="ts">
   import { CLI_NAMES, type CallRecord, type Role, type Run } from './api';
+  import { choiceText } from './effort';
   import { cost, duration, integer } from './format';
   import { taskCounts } from './usage';
   import FileList from './FileList.svelte';
@@ -37,11 +38,12 @@
   }
 
   function modelText(call: CallRecord): string {
+    const base = choiceText(call.choice);
     const answered = call.usage?.model;
     if (typeof answered === 'string' && answered.trim() !== '') {
-      return `${call.choice.model} (${answered})`;
+      return `${base} (${answered})`;
     }
-    return call.choice.model;
+    return base;
   }
 
   function totalCostText(list: CallRecord[]): string {

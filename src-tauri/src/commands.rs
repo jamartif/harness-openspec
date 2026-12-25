@@ -1171,6 +1171,7 @@ mod tests {
                 drafter: harness_agents::ModelChoice {
                     cli: harness_agents::ExecCli::Claude,
                     model: "   ".to_owned(),
+                    effort: None,
                 },
                 ..Models::default()
             }),
@@ -1192,5 +1193,52 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::Invalid);
+    }
+
+    #[tokio::test]
+    async fn proyecto_valida_esfuerzo_y_lo_serializa_cuando_esta_elegido() {
+        let env = TestEnv::new();
+        let added = commands::add_project(&env.manager, env.repo.to_str().unwrap())
+            .await
+            .unwrap();
+        let mut project = added.project;
+
+        project.models.drafter.effort = Some("no vale".to_owned());
+        let err = commands::update_project(&env.manager, project.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(
+            err.fields.unwrap()["models.drafter"],
+            "Elige otro esfuerzo."
+        );
+
+        project.models.drafter.effort = Some("high".to_owned());
+        project.models.implementer.effort = Some("low".to_owned());
+        project.models.escalation = Some(project.models.implementer.clone());
+        let err = commands::update_project(&env.manager, project.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.fields.unwrap()["models.escalation"],
+            "Elige un modelo distinto del que implementa, o el mismo con otro esfuerzo."
+        );
+
+        project.models.escalation.as_mut().unwrap().effort = Some("high".to_owned());
+        let saved = commands::update_project(&env.manager, project)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap()["models"]["implementer"]["effort"],
+            json!("low")
+        );
+        assert_eq!(
+            saved
+                .models
+                .escalation
+                .as_ref()
+                .and_then(|choice| choice.effort.as_deref()),
+            Some("high")
+        );
     }
 }

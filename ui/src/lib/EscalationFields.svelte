@@ -55,6 +55,7 @@
         {errorId}
         cliId={`${idPrefix}-cli-escalation`}
         modelId={`${idPrefix}-model-escalation`}
+        effortId={`${idPrefix}-effort-escalation`}
         {hideLabels}
         {disabled}
         {onChange}

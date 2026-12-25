@@ -1,5 +1,7 @@
-use std::collections::HashSet;
-use std::ffi::OsString;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +33,9 @@ const CLAUDE_INPUT: &str =
     "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n";
 
 const OPENCODE_ARGS: &[&str] = &["models", "--standalone"];
+const OPENCODE_SERVE_ARGS: &[&str] = &["serve", "--hostname", "127.0.0.1", "--port", "0"];
+const OPENCODE_LEVELS_LIMIT: Duration = Duration::from_secs(10);
+const OPENCODE_API_RETRY: Duration = Duration::from_millis(300);
 
 /// Modelo ofrecido por una CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +43,9 @@ const OPENCODE_ARGS: &[&str] = &["models", "--standalone"];
 pub struct ModelOption {
     pub id: String,
     pub name: String,
+    /// `None` si no se sabe; `Some([])` si no admite niveles.
+    pub efforts: Option<Vec<String>>,
+    pub default_effort: Option<String>,
 }
 
 /// Resultado de consultar los modelos de una CLI.
@@ -92,6 +100,19 @@ async fn query_models(
     let program = locate(cli.program(), dirs).ok_or(ModelsProblem::NotInstalled)?;
     let search_path = exec::join_search_path(dirs).map_err(|_| ModelsProblem::Failed)?;
     let work_dir = tempfile::TempDir::new().map_err(|_| ModelsProblem::Failed)?;
+
+    if cli == ExecCli::OpenCode {
+        let config_dir = tempfile::TempDir::new().map_err(|_| ModelsProblem::Failed)?;
+        let env = exec::opencode::build_env(
+            harness_runner::filtered_env(&search_path),
+            config_dir.path(),
+            Access::ReadOnly,
+        );
+        let result = query_opencode(&program, env, work_dir.path(), timeout).await;
+        drop(config_dir);
+        drop(work_dir);
+        return result;
+    }
 
     let mut temp_guards = Vec::new();
     let (program, args, env, stdin) = match cli {
@@ -150,16 +171,7 @@ async fn query_models(
                 Some(input),
             )
         }
-        ExecCli::OpenCode => {
-            let config_dir = tempfile::TempDir::new().map_err(|_| ModelsProblem::Failed)?;
-            let env = exec::opencode::build_env(
-                harness_runner::filtered_env(&search_path),
-                config_dir.path(),
-                Access::ReadOnly,
-            );
-            temp_guards.push(config_dir);
-            (program, os_args(OPENCODE_ARGS), env, None)
-        }
+        ExecCli::OpenCode => unreachable!("OpenCode se consulta aparte"),
     };
 
     let spec = ProcessSpec {
@@ -215,6 +227,268 @@ async fn query_models(
     result
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EffortInfo {
+    efforts: Option<Vec<String>>,
+    default_effort: Option<String>,
+}
+
+fn clean_efforts<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for item in items {
+        if crate::exec::valid_effort(item) && seen.insert(item) {
+            result.push(item.to_owned());
+        }
+    }
+    result
+}
+
+async fn query_opencode(
+    program: &Path,
+    env: Vec<(OsString, OsString)>,
+    work_dir: &Path,
+    timeout: Duration,
+) -> Result<Vec<ModelOption>, ModelsProblem> {
+    let list_spec = ProcessSpec {
+        program: program.to_path_buf(),
+        args: os_args(OPENCODE_ARGS),
+        cwd: work_dir.to_path_buf(),
+        env: env.clone(),
+        stdin: None,
+        timeout,
+        max_output_bytes: MAX_OUTPUT_BYTES,
+        proc_dir: None,
+    };
+    let levels_cancel = CancellationToken::new();
+    let levels_handle = tokio::spawn(query_opencode_levels(
+        program.to_path_buf(),
+        env,
+        work_dir.to_path_buf(),
+        timeout,
+        levels_cancel.clone(),
+    ));
+    let cancel = CancellationToken::new();
+    let output = match harness_runner::run(list_spec, &cancel).await {
+        Ok(output) => output,
+        Err(_) => {
+            levels_cancel.cancel();
+            let _ = levels_handle.await;
+            return Err(ModelsProblem::Failed);
+        }
+    };
+    let result = match output.ending {
+        Ending::TimedOut => Err(ModelsProblem::Timeout),
+        Ending::Cancelled => Err(ModelsProblem::Failed),
+        Ending::Stopped => Err(ModelsProblem::Failed),
+        Ending::Exited(Some(0)) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let models = parse_opencode_models(&stdout);
+            if models.is_empty() {
+                Err(ModelsProblem::Failed)
+            } else {
+                Ok(models)
+            }
+        }
+        Ending::Exited(_) => Err(ModelsProblem::Failed),
+    };
+    match result {
+        Ok(mut models) => {
+            if let Ok(Some(levels)) = levels_handle.await {
+                for model in &mut models {
+                    if let Some(info) = levels.get(&model.id) {
+                        model.efforts = info.efforts.clone();
+                        model.default_effort = info.default_effort.clone();
+                    }
+                }
+            }
+            Ok(models)
+        }
+        Err(problem) => {
+            levels_cancel.cancel();
+            let _ = levels_handle.await;
+            Err(problem)
+        }
+    }
+}
+
+async fn query_opencode_levels(
+    program: PathBuf,
+    env: Vec<(OsString, OsString)>,
+    work_dir: PathBuf,
+    timeout: Duration,
+    cancel: CancellationToken,
+) -> Option<HashMap<String, EffortInfo>> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let budget = timeout.min(OPENCODE_LEVELS_LIMIT);
+    let deadline = tokio::time::Instant::now() + budget;
+    let password = random_password()?;
+    let mut server_env = env;
+    exec::set_env(&mut server_env, "OPENCODE_PASSWORD", OsStr::new(&password));
+    let server_spec = ProcessSpec {
+        program: program.clone(),
+        args: os_args(OPENCODE_SERVE_ARGS),
+        cwd: work_dir.clone(),
+        env: server_env.clone(),
+        stdin: None,
+        timeout: remaining(deadline)?,
+        max_output_bytes: MAX_OUTPUT_BYTES,
+        proc_dir: None,
+    };
+    let server_cancel = CancellationToken::new();
+    let token = server_cancel.clone();
+    let (address_tx, mut address_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let mut server_handle = tokio::spawn(async move {
+        harness_runner::run_until(server_spec, &token, move |line| {
+            let text = String::from_utf8_lossy(line);
+            if let Some(address) = parse_server_address(&text) {
+                let _ = address_tx.send(address);
+            }
+            false
+        })
+        .await
+    });
+
+    let mut server_finished = false;
+    let mut address: Option<String> = None;
+    {
+        let sleep = tokio::time::sleep_until(deadline);
+        tokio::pin!(sleep);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {}
+            _ = &mut sleep => {}
+            line = address_rx.recv() => {
+                address = line;
+            }
+            joined = &mut server_handle => {
+                server_finished = true;
+                let _ = joined;
+            }
+        }
+    }
+
+    let mut levels = None;
+    if let Some(address) = address {
+        loop {
+            if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let Some(left) = remaining(deadline) else {
+                break;
+            };
+            let api_spec = ProcessSpec {
+                program: program.clone(),
+                args: os_args(&["api", "--server", &address, "GET", "/api/model"]),
+                cwd: work_dir.clone(),
+                env: server_env.clone(),
+                stdin: None,
+                timeout: left,
+                max_output_bytes: MAX_OUTPUT_BYTES,
+                proc_dir: None,
+            };
+            let api_cancel = cancel.child_token();
+            if let Ok(output) = harness_runner::run(api_spec, &api_cancel).await {
+                if output.ending == Ending::Exited(Some(0)) {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    if let Some(parsed) = parse_opencode_levels(&stdout) {
+                        levels = Some(parsed);
+                        break;
+                    }
+                }
+            }
+            let Some(left) = remaining(deadline) else {
+                break;
+            };
+            let pause = OPENCODE_API_RETRY.min(left);
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(pause) => {}
+            }
+        }
+    }
+
+    server_cancel.cancel();
+    if !server_finished {
+        let _ = server_handle.await;
+    }
+    levels
+}
+
+fn remaining(deadline: tokio::time::Instant) -> Option<Duration> {
+    let now = tokio::time::Instant::now();
+    (deadline > now).then(|| deadline - now)
+}
+
+fn random_password() -> Option<String> {
+    let mut bytes = [0u8; 32];
+    let mut file = std::fs::File::open("/dev/urandom").ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Extrae la dirección del servidor de la única línea admitida.
+pub(crate) fn parse_server_address(line: &str) -> Option<String> {
+    let line = line.trim_end_matches('\r');
+    let rest = line.strip_prefix("server listening on http://127.0.0.1:")?;
+    if rest.is_empty() || !rest.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = rest.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some(format!("http://127.0.0.1:{port}"))
+}
+
+/// Extrae los niveles de cada modelo de `GET /api/model`.
+pub(crate) fn parse_opencode_levels(stdout: &str) -> Option<HashMap<String, EffortInfo>> {
+    let value: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let data = value.get("data")?.as_array()?;
+    if data.is_empty() {
+        return None;
+    }
+    let mut result = HashMap::new();
+    for item in data {
+        let Some(object) = item.as_object() else {
+            continue;
+        };
+        let Some(provider) = object.get("providerID").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(id) = object.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if provider.is_empty() || id.is_empty() {
+            continue;
+        }
+        let efforts = clean_efforts(
+            object
+                .get("variants")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|variant| variant.get("id").and_then(Value::as_str)),
+        );
+        let default_effort = object
+            .get("experimental")
+            .and_then(|experimental| experimental.get("defaultVariant"))
+            .and_then(Value::as_str)
+            .filter(|candidate| efforts.iter().any(|effort| effort == candidate))
+            .map(str::to_owned);
+        result.insert(
+            format!("{provider}/{id}"),
+            EffortInfo {
+                efforts: Some(efforts),
+                default_effort,
+            },
+        );
+    }
+    Some(result)
+}
+
 /// Acepta solo la respuesta `session/new` (id 2) de Copilot.
 fn copilot_models_done(line: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
@@ -258,7 +532,7 @@ pub(crate) fn parse_claude_models(stdout: &str) -> Option<Vec<ModelOption>> {
 }
 
 fn collect_claude_models(models: &[Value]) -> Vec<ModelOption> {
-    let mut candidates: Vec<(String, String, bool)> = Vec::new();
+    let mut candidates: Vec<(String, String, bool, Option<Vec<String>>)> = Vec::new();
     let mut non_default_ids = HashSet::new();
 
     for item in models {
@@ -268,13 +542,14 @@ fn collect_claude_models(models: &[Value]) -> Vec<ModelOption> {
         let Some(value) = object.get("value").and_then(Value::as_str) else {
             continue;
         };
+        let efforts = claude_efforts(object);
         let resolved = object
             .get("resolvedModel")
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty());
         if value == "default" {
             if let Some(resolved) = resolved {
-                candidates.push((resolved.to_owned(), resolved.to_owned(), true));
+                candidates.push((resolved.to_owned(), resolved.to_owned(), true, efforts));
             }
             continue;
         }
@@ -286,12 +561,12 @@ fn collect_claude_models(models: &[Value]) -> Vec<ModelOption> {
             .map(str::to_owned)
             .unwrap_or_else(|| id.clone());
         non_default_ids.insert(id.clone());
-        candidates.push((id, name, false));
+        candidates.push((id, name, false, efforts));
     }
 
     let mut seen = HashSet::new();
     let mut result = Vec::new();
-    for (id, name, is_default) in candidates {
+    for (id, name, is_default, efforts) in candidates {
         if id.is_empty() || id.starts_with('-') {
             continue;
         }
@@ -301,9 +576,32 @@ fn collect_claude_models(models: &[Value]) -> Vec<ModelOption> {
         if !seen.insert(id.clone()) {
             continue;
         }
-        result.push(ModelOption { id, name });
+        result.push(ModelOption {
+            id,
+            name,
+            efforts,
+            default_effort: None,
+        });
     }
     result
+}
+
+fn claude_efforts(object: &serde_json::Map<String, Value>) -> Option<Vec<String>> {
+    let supports = object
+        .get("supportsEffort")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !supports {
+        return Some(Vec::new());
+    }
+    Some(clean_efforts(
+        object
+            .get("supportedEffortLevels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    ))
 }
 
 /// Extrae los modelos visibles de `codex debug models`.
@@ -332,9 +630,28 @@ pub(crate) fn parse_codex_models(stdout: &str) -> Option<Vec<ModelOption>> {
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty())
             .unwrap_or(slug);
+        let efforts = object
+            .get("supported_reasoning_levels")
+            .and_then(Value::as_array)
+            .map(|levels| {
+                clean_efforts(
+                    levels
+                        .iter()
+                        .filter_map(|level| level.get("effort").and_then(Value::as_str)),
+                )
+            });
+        let default_effort = efforts.as_ref().and_then(|levels| {
+            object
+                .get("default_reasoning_level")
+                .and_then(Value::as_str)
+                .filter(|candidate| levels.iter().any(|effort| effort == candidate))
+                .map(str::to_owned)
+        });
         result.push(ModelOption {
             id: slug.to_owned(),
             name: name.to_owned(),
+            efforts,
+            default_effort,
         });
     }
     Some(result)
@@ -415,6 +732,8 @@ pub(crate) fn parse_copilot_models(stdout: &str) -> Option<Vec<ModelOption>> {
             result.push(ModelOption {
                 id: id.to_owned(),
                 name: name.to_owned(),
+                efforts: None,
+                default_effort: None,
             });
         }
         return Some(result);
@@ -442,6 +761,8 @@ pub(crate) fn parse_opencode_models(stdout: &str) -> Vec<ModelOption> {
         result.push(ModelOption {
             id: line.to_owned(),
             name: line.to_owned(),
+            efforts: None,
+            default_effort: None,
         });
     }
     result
@@ -479,6 +800,8 @@ mod tests {
             [ModelOption {
                 id: "claude-sonnet-5-6".to_owned(),
                 name: "Sonnet 5.6".to_owned(),
+                efforts: Some(Vec::new()),
+                default_effort: None,
             }]
         );
     }
@@ -497,14 +820,20 @@ mod tests {
                 ModelOption {
                     id: "claude-sonnet-5-6".to_owned(),
                     name: "Sonnet".to_owned(),
+                    efforts: Some(Vec::new()),
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "claude-haiku-5-5".to_owned(),
                     name: "Haiku".to_owned(),
+                    efforts: Some(Vec::new()),
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "claude-opus-5-6".to_owned(),
                     name: "claude-opus-5-6".to_owned(),
+                    efforts: Some(Vec::new()),
+                    default_effort: None,
                 },
             ]
         );
@@ -532,10 +861,14 @@ mod tests {
                 ModelOption {
                     id: "claude-opus-5-6".to_owned(),
                     name: "claude-opus-5-6".to_owned(),
+                    efforts: Some(Vec::new()),
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "claude-sonnet-5-6".to_owned(),
                     name: "Sonnet".to_owned(),
+                    efforts: Some(Vec::new()),
+                    default_effort: None,
                 },
             ]
         );
@@ -550,6 +883,8 @@ mod tests {
             [ModelOption {
                 id: "claude-opus-5-6".to_owned(),
                 name: "Opus".to_owned(),
+                efforts: Some(Vec::new()),
+                default_effort: None,
             }]
         );
     }
@@ -571,14 +906,20 @@ mod tests {
                 ModelOption {
                     id: "claude-a".to_owned(),
                     name: "Primero".to_owned(),
+                    efforts: Some(Vec::new()),
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "claude-b".to_owned(),
                     name: "B".to_owned(),
+                    efforts: Some(Vec::new()),
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "claude-c".to_owned(),
                     name: "claude-c".to_owned(),
+                    efforts: Some(Vec::new()),
+                    default_effort: None,
                 },
             ]
         );
@@ -615,10 +956,14 @@ mod tests {
                 ModelOption {
                     id: "opencode-go/deepseek-v4.1-flash".to_owned(),
                     name: "opencode-go/deepseek-v4.1-flash".to_owned(),
+                    efforts: None,
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "otro/proveedor/modelo".to_owned(),
                     name: "otro/proveedor/modelo".to_owned(),
+                    efforts: None,
+                    default_effort: None,
                 },
             ]
         );
@@ -644,14 +989,20 @@ mod tests {
                 ModelOption {
                     id: "gpt-a".to_owned(),
                     name: "GPT A".to_owned(),
+                    efforts: None,
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "gpt-b".to_owned(),
                     name: "gpt-b".to_owned(),
+                    efforts: None,
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "gpt-c".to_owned(),
                     name: "gpt-c".to_owned(),
+                    efforts: None,
+                    default_effort: None,
                 },
             ]
         );
@@ -677,14 +1028,20 @@ mod tests {
                 ModelOption {
                     id: "auto".to_owned(),
                     name: "Auto".to_owned(),
+                    efforts: None,
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "gpt-6".to_owned(),
                     name: "GPT 6".to_owned(),
+                    efforts: None,
+                    default_effort: None,
                 },
                 ModelOption {
                     id: "sin-nombre".to_owned(),
                     name: "sin-nombre".to_owned(),
+                    efforts: None,
+                    default_effort: None,
                 },
             ]
         );
@@ -703,11 +1060,154 @@ mod tests {
             [ModelOption {
                 id: "auto".to_owned(),
                 name: "Automático".to_owned(),
+                efforts: None,
+                default_effort: None,
             }]
         );
 
         let error = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-1,"message":"no"}}"#;
         assert!(parse_copilot_models(error).is_none());
         assert!(parse_copilot_models(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#).is_none());
+    }
+
+    #[test]
+    fn direccion_del_servidor_solo_acepta_la_forma_exacta() {
+        assert_eq!(
+            parse_server_address("server listening on http://127.0.0.1:43210"),
+            Some("http://127.0.0.1:43210".to_owned())
+        );
+        assert_eq!(
+            parse_server_address("server listening on http://127.0.0.1:43210\r"),
+            Some("http://127.0.0.1:43210".to_owned())
+        );
+        for invalid in [
+            "",
+            "server listening on http://localhost:43210",
+            "server listening on http://0.0.0.0:43210",
+            "server listening on http://127.0.0.2:43210",
+            "server listening on https://127.0.0.1:43210",
+            "server listening on http://127.0.0.1:0",
+            "server listening on http://127.0.0.1:43210 extra",
+            "server listening on http://127.0.0.1:",
+            "server listening on http://127.0.0.1:abc",
+            "aviso server listening on http://127.0.0.1:43210",
+        ] {
+            assert_eq!(parse_server_address(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn niveles_de_opencode_salen_de_data_con_variantes_validas_y_su_orden() {
+        let salida = json!({
+            "data": [
+                {
+                    "providerID": "proveedor",
+                    "id": "modelo-a",
+                    "variants": [
+                        {"id": "low"},
+                        {"id": "HIGH"},
+                        {"id": "-malo"},
+                        {"id": "low"},
+                        {"id": "xhigh"}
+                    ],
+                    "experimental": {"defaultVariant": "xhigh"}
+                },
+                {
+                    "providerID": "proveedor",
+                    "id": "modelo-b",
+                    "variants": [{"id": "thinking"}],
+                    "experimental": {"defaultVariant": "no-existe"}
+                }
+            ],
+            "headers": {"x": "secreto"}
+        })
+        .to_string();
+        let parsed = parse_opencode_levels(&salida).unwrap();
+        assert_eq!(
+            parsed.get("proveedor/modelo-a"),
+            Some(&EffortInfo {
+                efforts: Some(vec!["low".to_owned(), "xhigh".to_owned(),]),
+                default_effort: Some("xhigh".to_owned()),
+            })
+        );
+        assert_eq!(
+            parsed.get("proveedor/modelo-b"),
+            Some(&EffortInfo {
+                efforts: Some(vec!["thinking".to_owned()]),
+                default_effort: None,
+            })
+        );
+        assert!(parse_opencode_levels(r#"{"data":[]}"#).is_none());
+        assert!(parse_opencode_levels("no es json").is_none());
+        assert!(parse_opencode_levels(r#"{"data":[]}"#).is_none());
+    }
+
+    #[test]
+    fn claude_lee_supported_effort_levels_solo_si_supports_effort() {
+        let salida = control_response(json!([
+            {
+                "value": "claude-a",
+                "displayName": "A",
+                "supportsEffort": true,
+                "supportedEffortLevels": ["low", "medium", "low", "MALO", "-x", "high"]
+            },
+            {
+                "value": "claude-b",
+                "displayName": "B",
+                "supportsEffort": false,
+                "supportedEffortLevels": ["high"]
+            },
+            {"value": "claude-c", "displayName": "C"}
+        ]));
+        let models = parse_claude_models(&salida).unwrap();
+        assert_eq!(
+            models[0].efforts,
+            Some(vec![
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned()
+            ])
+        );
+        assert_eq!(models[0].default_effort, None);
+        assert_eq!(models[1].efforts, Some(Vec::new()));
+        assert_eq!(models[2].efforts, Some(Vec::new()));
+    }
+
+    #[test]
+    fn codex_lee_niveles_y_default_si_esta_en_la_lista() {
+        let salida = json!({
+            "models": [
+                {
+                    "slug": "gpt-a",
+                    "display_name": "GPT A",
+                    "visibility": "list",
+                    "supported_reasoning_levels": [
+                        {"effort": "low"},
+                        {"effort": "ultra"},
+                        {"effort": "low"},
+                        {"effort": "MAL"}
+                    ],
+                    "default_reasoning_level": "ultra"
+                },
+                {
+                    "slug": "gpt-b",
+                    "visibility": "list",
+                    "supported_reasoning_levels": [{"effort": "medium"}],
+                    "default_reasoning_level": "high"
+                },
+                {"slug": "gpt-c", "visibility": "list"}
+            ]
+        })
+        .to_string();
+        let models = parse_codex_models(&salida).unwrap();
+        assert_eq!(
+            models[0].efforts,
+            Some(vec!["low".to_owned(), "ultra".to_owned()])
+        );
+        assert_eq!(models[0].default_effort.as_deref(), Some("ultra"));
+        assert_eq!(models[1].efforts, Some(vec!["medium".to_owned()]));
+        assert_eq!(models[1].default_effort, None);
+        assert_eq!(models[2].efforts, None);
+        assert_eq!(models[2].default_effort, None);
     }
 }

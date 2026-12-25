@@ -61,6 +61,7 @@
     type ScopeSelection,
   } from './scope';
   import { effectiveEscalation } from './usage';
+  import { choiceText } from './effort';
 
   type Props = {
     runId: string;
@@ -414,7 +415,10 @@
       const choice = escalation ?? run.models[role.role]!;
       const cli = CLI_NAMES[choice.cli] ?? choice.cli;
       // El proveedor que antepone OpenCode no ayuda a reconocer el modelo.
-      modelPart = `${choice.model.split('/').pop()} con ${cli}`;
+      modelPart = `${choiceText({
+        ...choice,
+        model: choice.model.split('/').pop() ?? choice.model,
+      })} con ${cli}`;
     }
     if (modelPart && elapsed) return `${modelPart}, ${elapsed}`;
     return modelPart ?? elapsed ?? undefined;

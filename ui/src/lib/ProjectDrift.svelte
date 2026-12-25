@@ -22,6 +22,7 @@
     setRequestKindDraft,
     type RequestKind,
   } from './drafts';
+  import { choiceText } from './effort';
   import { integer, relativeTime } from './format';
   import { costText, tokensText } from './usage';
 
@@ -307,7 +308,7 @@
       {project.config.baseBranch}. Un agente lee el proyecto; no cambia nada.
     </p>
     <p class="hint">
-      Usa el modelo que revisa ({project.models.reviewer.model}, {CLI_NAMES[
+      Usa el modelo que revisa ({choiceText(project.models.reviewer)}, {CLI_NAMES[
         project.models.reviewer.cli
       ]}). Gasta bastante cuota: una llamada por capacidad, y cada una
       recorre el proyecto.

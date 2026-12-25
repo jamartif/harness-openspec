@@ -46,6 +46,7 @@ fn strong() -> ModelChoice {
     ModelChoice {
         cli: ExecCli::Claude,
         model: "claude-fuerte".to_owned(),
+        effort: None,
     }
 }
 
@@ -156,6 +157,52 @@ async fn el_refuerzo_resuelve_en_el_tercer_intento() {
     let report = usage_report(&[run], &[]);
     let row = &report.implementers[0];
     assert_eq!((row.tasks, row.first_try, row.escalated), (1, 0, 1));
+}
+
+#[tokio::test]
+async fn el_refuerzo_puede_ser_el_mismo_modelo_con_otro_esfuerzo() {
+    let fixture = Fixture::with_config();
+    let implementer = ModelChoice {
+        effort: Some("low".to_owned()),
+        ..Models::default().implementer
+    };
+    let escalation = ModelChoice {
+        effort: Some("high".to_owned()),
+        ..implementer.clone()
+    };
+    let models = Models {
+        implementer: implementer.clone(),
+        escalation: Some(escalation.clone()),
+        ..Models::default()
+    };
+    let id = approved(&fixture, project(&fixture), models, 1).await;
+    fixture.runner.push("implementer", edit(ROTO));
+    fixture.runner.push("implementer", edit(ROTO));
+    fixture.runner.push("implementer", edit(BIEN));
+    fixture.push_happy_diff();
+
+    let run = advance_ok(&fixture.engine, &id).await;
+
+    assert_eq!(run.phase, Phase::AwaitingResult, "help: {:?}", run.help);
+    let requests = fixture.runner.requests_for("implementer");
+    assert_eq!(requests[0].choice, implementer);
+    assert_eq!(requests[1].choice, implementer);
+    assert_eq!(requests[2].choice, escalation);
+    assert_eq!(run.attempts[2].choice, escalation);
+    assert_eq!(run.attempts[2].implementer, implementer);
+    let events = events_text(&fixture.store, &id);
+    assert!(events.contains(&format!(
+        "Implementador: inicio ({}, {}, esfuerzo low)",
+        implementer.cli, implementer.model
+    )));
+    assert!(events.contains(&format!(
+        "La tarea 1 falló en el segundo intento; lo intenta el modelo de refuerzo ({}, {}, esfuerzo high)",
+        escalation.cli, escalation.model
+    )));
+    let report = usage_report(&[run], &[]);
+    assert_eq!(report.mixed_runs, 0);
+    assert_eq!(report.implementers.len(), 1);
+    assert_eq!(report.implementers[0].choice, implementer);
 }
 
 #[tokio::test]

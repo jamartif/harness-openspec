@@ -30,6 +30,7 @@ export type Role = 'drafter' | 'reviewer' | 'implementer';
 export type ModelChoice = {
   cli: ExecCli;
   model: string;
+  effort?: string | null;
 };
 
 export type Models = {
@@ -42,6 +43,8 @@ export type Models = {
 export type ModelOption = {
   id: string;
   name: string;
+  efforts?: string[] | null;
+  defaultEffort?: string | null;
 };
 
 export type ModelsProblem = 'notInstalled' | 'timeout' | 'failed';

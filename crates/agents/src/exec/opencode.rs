@@ -10,7 +10,11 @@ const CONFIG_READ_ONLY: &str = r#"{"permission":{"*":"deny","read":{"*":"allow",
 const CONFIG_EDIT: &str = r#"{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny"},"glob":"allow","grep":"allow","external_directory":"deny","edit":"allow","write":"allow"}}"#;
 
 /// Argumentos exactos de OpenCode.
-pub(crate) fn build_args(model: &str) -> Vec<OsString> {
+pub(crate) fn build_args(model: &str, effort: Option<&str>) -> Vec<OsString> {
+    let model = match effort {
+        Some(effort) => format!("{model}#{effort}"),
+        None => model.to_owned(),
+    };
     vec![
         OsString::from("run"),
         OsString::from("--standalone"),
@@ -225,7 +229,7 @@ mod tests {
 
     #[test]
     fn argumentos_exactos() {
-        let args = args_as_strings(build_args("opencode-go/deepseek-v4.1-flash"));
+        let args = args_as_strings(build_args("opencode-go/deepseek-v4.1-flash", None));
         assert_eq!(
             args,
             [
@@ -235,6 +239,18 @@ mod tests {
                 "json",
                 "-m",
                 "opencode-go/deepseek-v4.1-flash",
+            ]
+        );
+        let args = args_as_strings(build_args("opencode-go/deepseek-v4.1-flash", Some("high")));
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--standalone",
+                "--format",
+                "json",
+                "-m",
+                "opencode-go/deepseek-v4.1-flash#high",
             ]
         );
     }

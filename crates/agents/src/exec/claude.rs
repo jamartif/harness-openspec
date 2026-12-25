@@ -6,8 +6,13 @@ use super::{tail_chars, with_truncated, Access, AgentError, ParsedReply, Usage};
 
 const SETTINGS: &str = r#"{"permissions":{"deny":["Read(**/.env)","Read(**/.env.*)"]}}"#;
 
-/// Argumentos exactos de Claude según el acceso y el esquema opcional.
-pub(crate) fn build_args(access: Access, model: &str, schema: Option<&Value>) -> Vec<OsString> {
+/// Argumentos exactos de Claude según el acceso, el esfuerzo y el esquema opcional.
+pub(crate) fn build_args(
+    access: Access,
+    model: &str,
+    effort: Option<&str>,
+    schema: Option<&Value>,
+) -> Vec<OsString> {
     let tools = match access {
         Access::ReadOnly => "Read,Glob,Grep",
         Access::EditFiles => "Read,Glob,Grep,Edit,Write",
@@ -34,6 +39,10 @@ pub(crate) fn build_args(access: Access, model: &str, schema: Option<&Value>) ->
         OsString::from("--settings"),
         OsString::from(SETTINGS),
     ];
+    if let Some(effort) = effort {
+        args.push(OsString::from("--effort"));
+        args.push(OsString::from(effort));
+    }
     if let Some(schema) = schema {
         // Claude 2.1.358 rechaza cualquier esquema que declare su dialecto.
         let mut schema = schema.clone();
@@ -183,7 +192,7 @@ mod tests {
 
     #[test]
     fn argumentos_exactos_solo_lectura() {
-        let args = args_as_strings(build_args(Access::ReadOnly, "claude-haiku-5-5", None));
+        let args = args_as_strings(build_args(Access::ReadOnly, "claude-haiku-5-5", None, None));
         assert_eq!(
             args,
             [
@@ -213,6 +222,7 @@ mod tests {
         let args = args_as_strings(build_args(
             Access::EditFiles,
             "claude-opus-5-6",
+            None,
             Some(&schema),
         ));
         assert_eq!(
@@ -241,10 +251,24 @@ mod tests {
     }
 
     #[test]
+    fn argumentos_con_esfuerzo_añaden_effort() {
+        let schema = json!({"type": "object"});
+        let args = args_as_strings(build_args(
+            Access::ReadOnly,
+            "claude-opus-5-6",
+            Some("high"),
+            Some(&schema),
+        ));
+        let effort = args.iter().position(|arg| arg == "--effort").unwrap();
+        assert_eq!(args[effort + 1], "high");
+        assert_eq!(args.last().unwrap(), &schema.to_string());
+    }
+
+    #[test]
     fn el_esquema_va_sin_dialecto() {
         let schema =
             json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"});
-        let args = args_as_strings(build_args(Access::ReadOnly, "m", Some(&schema)));
+        let args = args_as_strings(build_args(Access::ReadOnly, "m", None, Some(&schema)));
         assert_eq!(args.last().unwrap(), r#"{"type":"object"}"#);
     }
 
