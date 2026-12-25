@@ -49,7 +49,7 @@ Una ejecución entregada deja `harness/<id>` en el repositorio del usuario; su c
    - `upToDate` falso: se ven, pero en lugar de empezar: «La rama de la pull request tiene otros commits. Si ya subiste una corrección, sigue desde ella. Si no, trae esos commits a harness/<id> en tu repositorio y vuelve a intentarlo.».
    - Aviso junto al botón: «Se enviarán a los modelos del proyecto.».
    - Al empezar, se abre la petición nueva.
-   - En una corrección, la cabecera dice «Corrige la pull request #N de <repo>».
+   - En una corrección, la línea bajo el título empieza por «Corrige la pull request #N de <repo>».
    - Corrección entregada y sin subir: título «¿Subo la corrección a la pull request #N?», nota «Irá a la rama <branch> en <remote>. No se hace merge ni se responde a los comentarios.», botones «Subir a la pull request» y «Subir como rama aparte». Subida: la barra de la *pull request*, con «Corregir comentarios».
    - Un fallo conserva lo elegido y la nota.
 

@@ -288,6 +288,8 @@
   .comments-form textarea {
     max-width: 100%;
     min-width: 0;
+    height: 3.75rem;
+    min-height: 3.75rem;
     max-height: 50vh;
     resize: vertical;
   }

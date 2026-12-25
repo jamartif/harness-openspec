@@ -930,7 +930,7 @@
   .branch-field {
     display: grid;
     flex: 0 1 auto;
-    grid-template-columns: auto minmax(0, 16.5rem);
+    grid-template-columns: auto minmax(0, 14rem);
     align-items: center;
     gap: 6px;
     min-width: 0;
@@ -959,8 +959,8 @@
   }
 
   .cmd-hint {
-    flex: 1;
-    min-width: 0;
+    flex: 1 0 auto;
+    white-space: nowrap;
     color: var(--tenue);
     font-size: 12.5px;
     text-align: right;

@@ -249,7 +249,11 @@
       case 'pushing':
         return 'Subiendo la rama…';
       case 'pushed':
-        if (savedPullRequest) return `Pull request #${savedPullRequest.number}`;
+        if (savedPullRequest) {
+          return correctionOpen
+            ? `Corregir la pull request #${savedPullRequest.number}`
+            : `Pull request #${savedPullRequest.number}`;
+        }
         if (prFormOpen) return 'Crear pull request';
         return 'Rama subida';
       default:
@@ -263,6 +267,11 @@
       case 'correctingPush':
         return `Irá a la rama ${correctionInfo?.branch ?? ''} en ${correctionInfo?.remote ?? ''}. No se hace merge ni se responde a los comentarios.`;
       case 'pushed':
+        if (correctionOpen) {
+          return correctionStartHidden
+            ? undefined
+            : 'Se enviarán a los modelos del proyecto.';
+        }
         if (savedPullRequest) return pullRequestSummary(savedPullRequest);
         if (prFormOpen) return undefined;
         return `harness/${run.id} en ${pushed?.remote ?? ''}`;
@@ -698,7 +707,32 @@
 {/snippet}
 
 {#snippet actionsContent()}
-  {#if stateName === 'correcting' || stateName === 'correctingFailed'}
+  {#if correctionOpen}
+    <button
+      type="button"
+      onclick={() => void openLink('pullRequest')}
+      disabled={opening}
+    >
+      Abrir en GitHub
+    </button>
+    <button
+      type="button"
+      onclick={() => void cancelCorrection()}
+      disabled={startingCorrection}
+    >
+      Cancelar
+    </button>
+    {#if !correctionStartHidden}
+      <button
+        type="button"
+        class="primary"
+        onclick={() => void submitCorrection()}
+        disabled={startingCorrection || commentsLoading || !correctionCanStart}
+      >
+        Empezar corrección
+      </button>
+    {/if}
+  {:else if stateName === 'correcting' || stateName === 'correctingFailed'}
     <button
       type="button"
       class="primary"
@@ -765,32 +799,7 @@
           >
             Actualizar
           </button>
-          {#if correctionOpen}
-            <button
-              type="button"
-              onclick={() => void cancelCorrection()}
-              disabled={startingCorrection}
-            >
-              Cancelar
-            </button>
-            {#if !correctionStartHidden}
-              <button
-                type="button"
-                class="primary"
-                onclick={() => void submitCorrection()}
-                disabled={
-                  startingCorrection ||
-                  commentsLoading ||
-                  !correctionCanStart
-                }
-              >
-                Empezar corrección
-              </button>
-              <span class="correction-hint">
-                Se enviarán a los modelos del proyecto.
-              </span>
-            {/if}
-          {:else if canCorrectComments}
+          {#if canCorrectComments}
             <button
               type="button"
               id={`${uid}-correct`}
@@ -848,7 +857,7 @@
       {/if}
     {/if}
   {/if}
-  {#if copyActions}
+  {#if copyActions && !correctionOpen}
     {@render copyActions()}
   {/if}
 {/snippet}
@@ -888,13 +897,6 @@
   .remote-field select {
     max-width: 100%;
     min-width: 0;
-  }
-
-  .correction-hint {
-    min-width: 0;
-    color: var(--tenue);
-    font-size: 12.5px;
-    overflow-wrap: anywhere;
   }
 
   :global(.decision-heading) {

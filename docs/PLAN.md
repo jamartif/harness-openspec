@@ -470,7 +470,7 @@ Sale de una petición real en Ariadna que se detuvo porque dos líneas no cumpl�
 
 #### 6.12 Siguientes mejoras
 
-1. Traer al harness los comentarios de la revisión de una *pull request* para corregirlos.
+1. Traer también las comprobaciones de GitHub que fallan en una *pull request*, para corregirlas como los comentarios.
 
 ### Fase 7 — Integraciones
 
@@ -504,6 +504,16 @@ Terminado: `add-github-pull-requests`
 - Si `gh` no está instalado o no tiene sesión, sigue disponible la página de GitHub en el navegador.
 
 **Comprobado en la ventana** (25-12-2026) con una *pull request* real en borrador en el repositorio del harness, cerrada después desde GitHub.
+
+#### 7.4 Corregir los comentarios de una pull request
+
+Terminado: `correct-pull-request-comments`
+
+- Desde una petición entregada con su *pull request* abierta, la app lee los hilos sin resolver, los textos de las revisiones y los comentarios generales. El usuario elige cuáles corregir y ve la petición completa antes de enviarla.
+- La corrección es una petición nueva que parte de la rama entregada, con las mismas aprobaciones y comprobaciones. Se sube a la rama de la *pull request*, sin forzar, o como rama aparte.
+- No empieza si la rama de la *pull request* tiene otros commits que la local. La app no responde a los comentarios ni los marca como resueltos.
+
+**Comprobado en la ventana** (25-12-2026) con una *pull request* real en el repositorio del harness: dos comentarios corregidos por un agente y subidos a la misma rama. Cerrada después.
 
 #### Después
 
