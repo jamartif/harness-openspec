@@ -47,7 +47,7 @@ The system SHALL guardar por proyecto la rama de partida, los comandos de prepar
 - **AND** se puede trabajar igualmente
 
 ### Requirement: Quitar un proyecto
-The system SHALL permitir quitar un proyecto de la lista sin borrar su repositorio ni sus ejecuciones guardadas, salvo que haya una trabajando.
+The system SHALL permitir quitar un proyecto de la lista sin borrar su repositorio ni sus ejecuciones guardadas, salvo que haya una trabajando. Al quitarlo o al desconectar una integración externa, SHALL eliminar también del llavero las credenciales asociadas a ese proyecto.
 
 #### Scenario: Volver a añadirlo
 - **WHEN** el usuario quita un proyecto y lo añade otra vez
@@ -60,6 +60,10 @@ The system SHALL permitir quitar un proyecto de la lista sin borrar su repositor
 #### Scenario: Comprobación de especificaciones en marcha
 - **WHEN** se están comprobando las especificaciones del proyecto
 - **THEN** no se quita y se pide cancelar antes la comprobación
+
+#### Scenario: Limpiar credencial al desconectar o quitar
+- **WHEN** el usuario desconecta Azure DevOps o quita el proyecto
+- **THEN** se borra del llavero el token guardado para ese proyecto
 
 ### Requirement: Riesgos a la vista
 The system SHALL avisar, donde se configuran las comprobaciones, de que ejecutan código escrito por agentes con los permisos del usuario, y de que el código del proyecto se envía a los proveedores de los modelos elegidos.

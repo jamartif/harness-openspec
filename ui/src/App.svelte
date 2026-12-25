@@ -538,6 +538,7 @@
             (view = { kind: 'skills', projectId: currentProject.id })}
           onOpenAgents={() =>
             (view = { kind: 'project-agents', projectId: currentProject.id })}
+          onProjectUpdated={handleProjectUpdated}
         />
       {:else if projects.length === 0}
         <section class="screen welcome" aria-labelledby="welcome-title">

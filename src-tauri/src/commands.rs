@@ -3,6 +3,7 @@
 use harness_core::{
     AgentOverride, AgentTemplate, ApprovalView, Depth, Models, Role, RunKind, Snapshot,
 };
+use harness_work_items::WorkItemSummary;
 use harness_workspace::Remote;
 use tauri::State;
 
@@ -16,6 +17,7 @@ use crate::runs::{
     RunManager, ScopeDecisionInput,
 };
 use crate::skills::{ProjectSkill, ProjectSkills, SkillReadVersion};
+use crate::work_items::{AzureDevOpsStatus, ImportedWorkItem};
 
 // ---------------------------------------------------------------------------
 // Capa de comandos sin Tauri (para probar el recorrido completo sin ventana)
@@ -54,6 +56,48 @@ pub async fn check_documents(
 
 pub async fn remove_project(manager: &RunManager, id: &str) -> Result<(), AppError> {
     manager.remove_project(id).await
+}
+
+pub async fn azure_devops_status(
+    manager: &RunManager,
+    project_id: &str,
+) -> Result<AzureDevOpsStatus, AppError> {
+    manager.azure_devops_status(project_id).await
+}
+
+pub async fn save_azure_devops(
+    manager: &RunManager,
+    project_id: &str,
+    url: &str,
+    token: Option<&str>,
+) -> Result<AzureDevOpsStatus, AppError> {
+    manager.save_azure_devops(project_id, url, token).await
+}
+
+pub async fn disconnect_azure_devops(
+    manager: &RunManager,
+    project_id: &str,
+) -> Result<AzureDevOpsStatus, AppError> {
+    manager.disconnect_azure_devops(project_id).await
+}
+
+pub async fn search_azure_work_items(
+    manager: &RunManager,
+    project_id: &str,
+    query: &str,
+    include_closed: bool,
+) -> Result<Vec<WorkItemSummary>, AppError> {
+    manager
+        .search_azure_work_items(project_id, query, include_closed)
+        .await
+}
+
+pub async fn get_azure_work_item(
+    manager: &RunManager,
+    project_id: &str,
+    work_item_id: u64,
+) -> Result<ImportedWorkItem, AppError> {
+    manager.get_azure_work_item(project_id, work_item_id).await
 }
 
 pub async fn list_runs(manager: &RunManager) -> Result<RunList, AppError> {
@@ -516,6 +560,51 @@ pub async fn tauri_delete_agent(
     id: String,
 ) -> Result<Vec<ProjectAgent>, AppError> {
     delete_agent(manager.inner(), &project_id, &id).await
+}
+
+#[tauri::command(rename = "azure_devops_status")]
+pub async fn tauri_azure_devops_status(
+    manager: State<'_, RunManager>,
+    project_id: String,
+) -> Result<AzureDevOpsStatus, AppError> {
+    azure_devops_status(manager.inner(), &project_id).await
+}
+
+#[tauri::command(rename = "save_azure_devops")]
+pub async fn tauri_save_azure_devops(
+    manager: State<'_, RunManager>,
+    project_id: String,
+    url: String,
+    token: Option<String>,
+) -> Result<AzureDevOpsStatus, AppError> {
+    save_azure_devops(manager.inner(), &project_id, &url, token.as_deref()).await
+}
+
+#[tauri::command(rename = "disconnect_azure_devops")]
+pub async fn tauri_disconnect_azure_devops(
+    manager: State<'_, RunManager>,
+    project_id: String,
+) -> Result<AzureDevOpsStatus, AppError> {
+    disconnect_azure_devops(manager.inner(), &project_id).await
+}
+
+#[tauri::command(rename = "search_azure_work_items")]
+pub async fn tauri_search_azure_work_items(
+    manager: State<'_, RunManager>,
+    project_id: String,
+    query: String,
+    include_closed: bool,
+) -> Result<Vec<WorkItemSummary>, AppError> {
+    search_azure_work_items(manager.inner(), &project_id, &query, include_closed).await
+}
+
+#[tauri::command(rename = "get_azure_work_item")]
+pub async fn tauri_get_azure_work_item(
+    manager: State<'_, RunManager>,
+    project_id: String,
+    work_item_id: u64,
+) -> Result<ImportedWorkItem, AppError> {
+    get_azure_work_item(manager.inner(), &project_id, work_item_id).await
 }
 
 #[tauri::command(rename = "project_skills")]

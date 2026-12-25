@@ -13,6 +13,7 @@ use harness_core::{
     new_id, suggest, suggest_wants, Check, Models, ProjectConfig, Store, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 use harness_knowledge::{load, Unreadable};
+use harness_work_items::AzureTarget;
 use harness_workspace::{inspect_source, source_files, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -33,6 +34,9 @@ pub struct Project {
     pub skills: Vec<ActiveSkill>,
     #[serde(default)]
     pub agents: Vec<ProjectAgent>,
+    /// Organización y proyecto de Azure DevOps; el token está en el llavero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azure_devops: Option<AzureTarget>,
 }
 
 /// Resultado de añadir una carpeta como proyecto.
@@ -249,6 +253,7 @@ impl ProjectStore {
             models: Models::default(),
             skills: Vec::new(),
             agents: Vec::new(),
+            azure_devops: None,
         };
         projects.push(project.clone());
         self.save_locked(&projects)?;
@@ -444,6 +449,7 @@ impl ProjectStore {
             models,
             skills: stored.skills.clone(),
             agents: stored.agents.clone(),
+            azure_devops: stored.azure_devops.clone(),
         };
 
         let _guard = self.acquire()?;
@@ -451,15 +457,16 @@ impl ProjectStore {
         let Some(slot) = projects.iter_mut().find(|project| project.id == stored.id) else {
             return Err(AppError::not_found("No se encontró el proyecto indicado."));
         };
-        // Las skills y los agentes pueden haber cambiado mientras se validaban los demás campos.
+        // Las skills, los agentes y Azure DevOps pueden haber cambiado mientras se validaban los demás campos.
         updated.skills = slot.skills.clone();
         updated.agents = slot.agents.clone();
+        updated.azure_devops = slot.azure_devops.clone();
         *slot = updated.clone();
         self.save_locked(&projects)?;
         Ok(updated)
     }
 
-    /// Modifica las skills o los agentes guardados releyendo el proyecto dentro del bloqueo.
+    /// Modifica lo que se guarda aparte del formulario releyendo el proyecto dentro del bloqueo.
     pub fn modify<F>(&self, id: &str, change: F) -> Result<Project, AppError>
     where
         F: FnOnce(&mut Project) -> Result<(), AppError>,

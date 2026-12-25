@@ -24,6 +24,8 @@ En la pantalla «Skills» de cada proyecto eliges qué **skills** acompañan a l
 
 En la pantalla «Agentes» de cada proyecto puedes definir **agentes propios** —o partir de uno instalado en tus CLI, del repositorio o de otro proyecto— con nombre, instrucciones, modelo y las skills que elijas. Pueden implementar las tareas que toquen ciertas rutas en lugar del implementador habitual, o sumar su revisión a la propuesta, al resultado o a ambos, sin sustituir a los revisores de serie ni recibir permisos adicionales. En cada petición puedes dejar fuera alguno y, si falla, cambiar su modelo o seguir sin él.
 
+Puedes conectar un proyecto a **Azure DevOps** con un token de solo lectura («Work Items: Read»), buscar una tarea o un bug y convertirlo en petición. El token se guarda en el llavero de macOS y los agentes nunca lo reciben.
+
 Puedes poner un **límite de tokens** por ejecución (incluidos los que informen las llamadas fallidas): al alcanzarlo se detiene entre tareas y decides si sigue. La pantalla «Uso» de cada proyecto compara los modelos: tareas hechas, cuántas a la primera, tokens y coste.
 
 La pantalla «Especificaciones» de cada proyecto compara, cuando tú lo pides, lo que dicen sus especificaciones con el código. Muestra cada diferencia con su cita y te prepara la petición para corregir el código o la especificación; no cambia nada por su cuenta.
@@ -36,7 +38,7 @@ Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con l
 
 ## Qué está planificado
 
-Lectura de Jira y Azure DevOps. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
+Lectura de Jira y, después, comentarios y estados en Azure DevOps y Jira, siempre con confirmación. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
 
 ## Limitaciones actuales
 
@@ -185,6 +187,7 @@ crates/agents/     detección de agentes y adaptadores de ejecución
 crates/runner/     ejecución de procesos con límite, cancelación y limpieza
 crates/workspace/  copia privada, protección, commits, diff y entrega
 crates/knowledge/  lectura y búsqueda en los documentos del proyecto
+crates/work-items/ tareas y bugs de Azure DevOps en modo lectura
 crates/core/       estado, almacén, OpenSpec, comprobaciones, motor y ejemplo run
 src-tauri/         ventana de la app, proyectos y ejecuciones en marcha
 ui/                Svelte 5, TypeScript y Vite

@@ -11,6 +11,7 @@ use harness_core::{
     DriftProgress, DriftReport, Engine, Event, EventKind, Models, NewRun, Phase, Pushed, Run,
     RunKind, Scope, ScopeChoice, ScopeDecision, Store, UsageReport,
 };
+use harness_work_items::{KeychainSecretStore, SecretStore};
 use harness_workspace::{
     branch_commit, list_remotes, push_branch, strip_credentials, web_links, PushReason, Remote,
     WebLinks,
@@ -260,6 +261,7 @@ struct Inner {
     store: Store,
     projects: ProjectStore,
     home: PathBuf,
+    secrets: Arc<dyn SecretStore>,
     state: Mutex<State>,
     done: Condvar,
     changes: tokio::sync::watch::Sender<u64>,
@@ -561,7 +563,13 @@ impl RunManager {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| root.join("no-home"));
-        Self::with_home(root, runner, dirs, home)
+        Self::with_home(
+            root,
+            runner,
+            dirs,
+            home,
+            Arc::new(KeychainSecretStore::default()),
+        )
     }
 
     pub fn with_home(
@@ -569,6 +577,7 @@ impl RunManager {
         runner: Arc<dyn AgentRunner>,
         dirs: SearchDirs,
         home: impl Into<PathBuf>,
+        secrets: Arc<dyn SecretStore>,
     ) -> Result<Self, AppError> {
         let root = root.as_ref();
         ensure_data_dir(root)?;
@@ -582,6 +591,7 @@ impl RunManager {
                 store,
                 projects,
                 home: home.into(),
+                secrets,
                 state: Mutex::new(State {
                     reservations: HashMap::new(),
                     last_errors: HashMap::new(),
@@ -741,7 +751,74 @@ impl RunManager {
         lock_state(&self.inner).drift_errors.remove(id);
         drop(drift);
         guard.finish_clean(None);
+        if project.azure_devops.is_some() {
+            let _ = crate::work_items::forget_token(&self.inner.secrets, id).await;
+        }
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Azure DevOps
+    // -----------------------------------------------------------------------
+
+    pub async fn azure_devops_status(
+        &self,
+        project_id: &str,
+    ) -> Result<crate::work_items::AzureDevOpsStatus, AppError> {
+        crate::work_items::status(&self.inner.projects, &self.inner.secrets, project_id).await
+    }
+
+    pub async fn save_azure_devops(
+        &self,
+        project_id: &str,
+        url: &str,
+        token: Option<&str>,
+    ) -> Result<crate::work_items::AzureDevOpsStatus, AppError> {
+        crate::work_items::save(
+            &self.inner.projects,
+            &self.inner.secrets,
+            project_id,
+            url,
+            token,
+        )
+        .await
+    }
+
+    pub async fn disconnect_azure_devops(
+        &self,
+        project_id: &str,
+    ) -> Result<crate::work_items::AzureDevOpsStatus, AppError> {
+        crate::work_items::disconnect(&self.inner.projects, &self.inner.secrets, project_id).await
+    }
+
+    pub async fn search_azure_work_items(
+        &self,
+        project_id: &str,
+        query: &str,
+        include_closed: bool,
+    ) -> Result<Vec<harness_work_items::WorkItemSummary>, AppError> {
+        crate::work_items::search(
+            &self.inner.projects,
+            &self.inner.secrets,
+            project_id,
+            query,
+            include_closed,
+        )
+        .await
+    }
+
+    pub async fn get_azure_work_item(
+        &self,
+        project_id: &str,
+        work_item_id: u64,
+    ) -> Result<crate::work_items::ImportedWorkItem, AppError> {
+        crate::work_items::read(
+            &self.inner.projects,
+            &self.inner.secrets,
+            project_id,
+            work_item_id,
+        )
+        .await
     }
 
     // -----------------------------------------------------------------------
@@ -4500,6 +4577,7 @@ mod tests {
             env.runner.clone(),
             env.dirs.clone(),
             env.tmp_path().join("home-otra"),
+            env.secrets.clone(),
         )
         .unwrap();
         manager.push_run(&id, "origin").await.unwrap();

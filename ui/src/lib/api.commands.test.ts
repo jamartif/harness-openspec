@@ -4,12 +4,15 @@ import {
   addProject,
   agentTemplates,
   approvalView,
+  azureDevopsStatus,
   checkDocuments,
   deactivateSkill,
   decideRun,
   deleteAgent,
   deleteOwnSkill,
+  disconnectAzureDevops,
   discardRun,
+  getAzureWorkItem,
   getRun,
   importSkill,
   listProjects,
@@ -29,7 +32,9 @@ import {
   reviseRun,
   runEvents,
   saveAgent,
+  saveAzureDevops,
   saveOwnSkill,
+  searchAzureWorkItems,
   startRun,
   decideScope,
   suggestCommands,
@@ -476,6 +481,119 @@ describe('comandos de la API', () => {
     expect(invokeMock).toHaveBeenNthCalledWith(3, 'delete_agent', {
       projectId: 'p1',
       id: 'g1',
+    });
+  });
+
+  it('pide el estado, guarda, desconecta y consulta tareas de Azure DevOps', async () => {
+    const status = {
+      configured: {
+        organization: 'org',
+        project: 'proyecto',
+        webUrl: 'https://dev.azure.com/org/proyecto',
+      },
+      hasToken: true,
+      suggestedUrl: null,
+    };
+    const disconnected = {
+      configured: null,
+      hasToken: false,
+      suggestedUrl: 'https://dev.azure.com/org/proyecto',
+    };
+    const results = [
+      {
+        id: 42,
+        title: 'El envío falla',
+        itemType: 'Bug',
+        state: 'Active',
+        assignedTo: 'Ana',
+        suggestedKind: 'bug' as const,
+        webUrl: 'https://dev.azure.com/org/proyecto/_workitems/edit/42',
+      },
+    ];
+    const imported = {
+      item: {
+        provider: 'azuredevops' as const,
+        id: 42,
+        title: 'El envío falla',
+        itemType: 'Bug',
+        state: 'Active',
+        assignedTo: 'Ana',
+        suggestedKind: 'bug' as const,
+        description: 'Falla al pagar',
+        reproSteps: '1. Pulsa pagar',
+        acceptanceCriteria: 'Debe pagar',
+        tags: ['envío'],
+        webUrl: 'https://dev.azure.com/org/proyecto/_workitems/edit/42',
+        links: [{ label: 'Foro', url: 'https://example.com/hilo' }],
+        attachments: [{ name: 'captura.png', sizeBytes: 1024 }],
+      },
+      requestText: '#42 (Bug): El envío falla',
+    };
+    invokeMock.mockResolvedValueOnce(status);
+    invokeMock.mockResolvedValueOnce(status);
+    invokeMock.mockResolvedValueOnce(disconnected);
+    invokeMock.mockResolvedValueOnce(results);
+    invokeMock.mockResolvedValueOnce(imported);
+
+    await expect(azureDevopsStatus('p1')).resolves.toEqual(status);
+    await expect(
+      saveAzureDevops('p1', 'https://dev.azure.com/org/proyecto', 'pat'),
+    ).resolves.toEqual(status);
+    await expect(disconnectAzureDevops('p1')).resolves.toEqual(disconnected);
+    await expect(searchAzureWorkItems('p1', '#42', true)).resolves.toEqual(
+      results,
+    );
+    await expect(getAzureWorkItem('p1', 42)).resolves.toEqual(imported);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'azure_devops_status', {
+      projectId: 'p1',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'save_azure_devops', {
+      projectId: 'p1',
+      url: 'https://dev.azure.com/org/proyecto',
+      token: 'pat',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'disconnect_azure_devops', {
+      projectId: 'p1',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, 'search_azure_work_items', {
+      projectId: 'p1',
+      query: '#42',
+      includeClosed: true,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(5, 'get_azure_work_item', {
+      projectId: 'p1',
+      workItemId: 42,
+    });
+  });
+
+  it('guarda Azure DevOps con token nulo y propaga sus errores por campo', async () => {
+    const status = {
+      configured: null,
+      hasToken: false,
+      suggestedUrl: null,
+    };
+    invokeMock.mockResolvedValueOnce(status);
+    await expect(
+      saveAzureDevops('p1', '', null),
+    ).resolves.toEqual(status);
+    expect(invokeMock).toHaveBeenLastCalledWith('save_azure_devops', {
+      projectId: 'p1',
+      url: '',
+      token: null,
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: 'invalid',
+      message: 'Revisa los campos.',
+      fields: { url: 'Escribe la dirección del proyecto en Azure DevOps.' },
+    });
+    await expect(
+      saveAzureDevops('p1', 'https://example.com', 'pat'),
+    ).rejects.toEqual({
+      code: 'invalid',
+      message: 'Revisa los campos.',
+      fields: { url: 'Escribe la dirección del proyecto en Azure DevOps.' },
     });
   });
 
