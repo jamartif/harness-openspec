@@ -10,7 +10,7 @@ use crate::model::{CoreError, EventKind, Phase};
 use super::Engine;
 
 impl Engine {
-    /// Borra `workspace/` y `reviews/` de una ejecución entregada. Es idempotente.
+    /// Borra `workspace/`, `reviews/` y `lectura/` de una ejecución entregada. Es idempotente.
     pub async fn clean(&self, id: &str) -> Result<(), CoreError> {
         let _lock = self.store.lock(id)?;
         let run = self.store.load(id)?;
@@ -24,7 +24,8 @@ impl Engine {
     pub(super) fn remove_copies(&self, id: &str) -> Result<(), CoreError> {
         let workspace = self.store.workspace_dir(id)?;
         let reviews = self.store.reviews_dir(id)?;
-        for dir in [workspace, reviews] {
+        let lectura = self.store.reading_dir(id)?;
+        for dir in [workspace, reviews, lectura] {
             match fs::remove_dir_all(&dir) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -109,7 +110,12 @@ impl Engine {
                         .reviews_dir(&run.id)
                         .map(|path| path.exists())
                         .unwrap_or(false);
-                    if has_workspace || has_reviews {
+                    let has_lectura = self
+                        .store
+                        .reading_dir(&run.id)
+                        .map(|path| path.exists())
+                        .unwrap_or(false);
+                    if has_workspace || has_reviews || has_lectura {
                         delivered.push(run.id);
                     }
                 }

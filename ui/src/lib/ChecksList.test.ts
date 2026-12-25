@@ -94,4 +94,41 @@ describe('ChecksList', () => {
     render(ChecksList, { source: 'result', checks: [] });
     expect(screen.getByText('Sin comprobaciones.')).toBeInTheDocument();
   });
+
+  it('pendiente en marcha dice que se comprueban mientras se prepara la propuesta', () => {
+    const { container } = render(ChecksList, {
+      source: 'baseline',
+      checks: [],
+      pending: true,
+    });
+    expect(screen.getByRole('heading', { name: 'Al empezar' })).toBeInTheDocument();
+    expect(
+      screen.getByText('Se están comprobando mientras se prepara la propuesta.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Sin comprobaciones.')).not.toBeInTheDocument();
+    expect(container.querySelector('ul.checks')).toBeNull();
+  });
+
+  it('pendiente en pausa dice que se comprobarán al continuar', () => {
+    render(ChecksList, {
+      source: 'baseline',
+      checks: [],
+      pending: true,
+      waiting: true,
+    });
+    expect(
+      screen.getByText('Se comprobarán al continuar.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Se están comprobando mientras se prepara la propuesta.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('sin el campo y sin comprobaciones mantiene el texto de siempre', () => {
+    render(ChecksList, { source: 'baseline', checks: [] });
+    expect(screen.getByText('Sin comprobaciones.')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Se están comprobando mientras se prepara la propuesta.'),
+    ).not.toBeInTheDocument();
+  });
 });

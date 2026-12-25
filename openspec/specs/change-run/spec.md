@@ -16,7 +16,7 @@ The system SHALL trabajar en un clon privado creado desde el último commit de l
 - **AND** los archivos del usuario quedan intactos
 
 ### Requirement: Estado de partida
-The system SHALL ejecutar la preparación y las comprobaciones del proyecto antes de redactar, y guardar cuáles fallaban ya.
+The system SHALL ejecutar la preparación del proyecto antes de llamar a ningún agente y las comprobaciones antes de pedir la primera decisión, y guardar cuáles fallaban ya. En un bug, las comprobaciones SHALL terminar antes de redactar; en un cambio SHALL ejecutarse mientras se prepara el alcance o la propuesta.
 
 #### Scenario: Una comprobación ya fallaba
 - **WHEN** una comprobación falla antes de empezar y sigue fallando después de una tarea
@@ -26,6 +26,17 @@ The system SHALL ejecutar la preparación y las comprobaciones del proyecto ante
 #### Scenario: La preparación falla
 - **WHEN** un comando de preparación termina con error
 - **THEN** la ejecución se detiene y pide ayuda con la salida del comando
+- **AND** no se ha llamado a ningún agente
+
+#### Scenario: Redactar mientras se comprueba
+- **WHEN** se pide un cambio en un proyecto con comprobaciones
+- **THEN** el redactor empieza sin esperar a que terminen y lee una copia que ellas no tocan
+- **AND** no se revisa la propuesta hasta tener el resultado
+
+#### Scenario: Pausa durante las comprobaciones
+- **WHEN** el usuario pausa mientras se redacta y se comprueba a la vez
+- **THEN** se terminan los procesos de ambos
+- **AND** al continuar se repiten la redacción y las comprobaciones
 
 ### Requirement: Propuesta validada
 The system SHALL redactar un cambio de OpenSpec con propuesta, requisitos, tareas y, si hace falta, diseño, y SHALL validarlo en modo estricto antes de pedir aprobación. SHALL rechazar antes de revisar un cambio que declare modificado o retirado un requisito cuyo nombre no exista en la especificación vigente de esa capacidad.
@@ -447,3 +458,10 @@ The system SHALL conservar como pendientes los hallazgos anteriores que el revis
 #### Scenario: Hallazgo resuelto
 - **WHEN** el revisor da por resuelto un hallazgo anterior
 - **THEN** deja de contar y se guarda como resuelto con el motivo
+
+### Requirement: Límite de los requisitos en el encargo
+The system SHALL indicar al redactor el tamaño máximo que OpenSpec admite para el texto de un requisito.
+
+#### Scenario: Requisito con muchos casos
+- **WHEN** se pide redactar una propuesta
+- **THEN** el encargo dice el límite de 500 caracteres y que los casos van en escenarios

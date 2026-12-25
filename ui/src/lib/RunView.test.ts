@@ -1453,6 +1453,147 @@ describe('RunView: pestañas', () => {
       ).toHaveAttribute('aria-selected', 'true'),
     );
   });
+
+  it('con baselinePending muestra Comprobaciones aunque no haya resultados', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'drafting' },
+      baseline: [],
+      baselinePending: true,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run,
+        working: true,
+        workingSince: '2026-12-24T10:00:00Z',
+      }),
+    );
+    renderRun();
+    await flushMicrotasks();
+
+    const tab = screen.getByRole('tab', { name: 'Comprobaciones' });
+    fireEvent.click(tab);
+    expect(screen.getByRole('heading', { name: 'Al empezar' })).toBeInTheDocument();
+    expect(
+      screen.getByText('Se están comprobando mientras se prepara la propuesta.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Sin comprobaciones.')).not.toBeInTheDocument();
+  });
+
+  it('con baselinePending en pausa dice que se comprobarán al continuar', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'drafting' },
+      baseline: [],
+      baselinePending: true,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    renderRun();
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Comprobaciones' }));
+    expect(screen.getByText('Se comprobarán al continuar.')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Se están comprobando mientras se prepara la propuesta.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('con baselinePending y ayuda dice que se comprobarán al continuar', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'needsHelp' },
+      baseline: [],
+      baselinePending: true,
+      help: {
+        reason: 'No se pudieron ejecutar las comprobaciones',
+        detail: 'Detalle de la ayuda.',
+        resumePhase: { name: 'drafting' },
+      },
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    renderRun();
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Comprobaciones' }));
+    expect(screen.getByText('Se comprobarán al continuar.')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Se están comprobando mientras se prepara la propuesta.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('con resultado y sin baselinePending muestra la lista de siempre', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'drafting' },
+      baseline: [
+        {
+          name: 'tests',
+          passed: true,
+          failedBefore: false,
+          outputTail: '',
+          durationMs: 10,
+        },
+      ],
+      baselinePending: false,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    renderRun();
+    await flushMicrotasks();
+
+    expect(
+      screen.getByRole('tab', { name: 'Comprobaciones (1)' }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Comprobaciones (1)' }));
+    expect(screen.getByText('tests')).toBeInTheDocument();
+    expect(screen.queryByText('Se están comprobando mientras se prepara la propuesta.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Se comprobarán al continuar.')).not.toBeInTheDocument();
+  });
+
+  it('sin el campo mantiene el contador de la pestaña y no la muestra vacía', async () => {
+    const withChecks = makeRun({
+      id: 'r1',
+      phase: { name: 'drafting' },
+      baseline: [
+        {
+          name: 'tests',
+          passed: true,
+          failedBefore: false,
+          outputTail: '',
+          durationMs: 10,
+        },
+      ],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: withChecks, working: false }),
+    );
+    const first = renderRun();
+    await flushMicrotasks();
+    expect(
+      screen.getByRole('tab', { name: 'Comprobaciones (1)' }),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    const empty = makeRun({
+      id: 'r1',
+      phase: { name: 'drafting' },
+      baseline: [],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: empty, working: false }),
+    );
+    renderRun();
+    await flushMicrotasks();
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Resumen',
+      'Registro',
+    ]);
+  });
 });
 
 describe('RunView: avisos junto a la decisión', () => {

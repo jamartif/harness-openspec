@@ -425,15 +425,21 @@ Al rehacer una propuesta, el revisor de diseño volvía a leerlo todo: en una pe
 
 **Mapa de código, probado y aparcado:** un índice local de archivos y símbolos para el redactor ahorraba un 28 % en la primera redacción, pero cerca de un 7 % por petición.
 
-#### 6.7 Siguientes mejoras
+#### 6.7 Redactar mientras se comprueba
+
+Terminado: `draft-while-checking`
+
+En Ariadna se esperaban unos 3 minutos de comprobaciones antes de que empezara el redactor. En un cambio, ahora van a la vez: las comprobaciones en la copia de trabajo y el agente en una copia de lectura que se borra después. Los bugs no cambian. El encargo del redactor dice además que un requisito no puede pasar de 500 caracteres.
+
+**Comprobado en la ventana** (25-12-2026, con Claude Sonnet y una comprobación de 45 segundos): redacción y comprobaciones a la vez, pausa sin procesos ni copias sueltas, continuación, y un bug que sigue comprobando antes. **Sin medir** todavía en una petición real de Ariadna.
+
+#### 6.8 Siguientes mejoras
 
 Salen de las tres primeras peticiones reales, en este orden:
 
-1. Redactar mientras se comprueba el estado de partida: hoy se esperan unos 3 minutos.
-2. Descartar un hallazgo («No es un problema») para que no vuelva en la siguiente ronda.
-3. Rehacer la propuesta sin revisarla otra vez cuando el cambio es pequeño.
-4. Ver lo gastado y lo que suele costar otra ronda al pedir cambios.
-5. Decir al redactor que un requisito no puede pasar de 500 caracteres: un modelo ligero falló dos veces por eso y la ejecución se detuvo.
+1. Descartar un hallazgo («No es un problema») para que no vuelva en la siguiente ronda.
+2. Rehacer la propuesta sin revisarla otra vez cuando el cambio es pequeño.
+3. Ver lo gastado y lo que suele costar otra ronda al pedir cambios.
 
 ### Fase 7 — Integraciones
 

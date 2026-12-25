@@ -1,6 +1,7 @@
 //! Motor del flujo: ejecución de fases, aprobaciones y reanudación.
 
 mod agents;
+mod baseline;
 mod calls;
 mod deliver;
 mod draft;
@@ -172,6 +173,7 @@ impl Engine {
             head: None,
             archived: false,
             baseline: Vec::new(),
+            baseline_pending: false,
             change: None,
             spec_reviews: Vec::new(),
             diff_reviews: Vec::new(),
@@ -621,7 +623,8 @@ impl Engine {
 
         let workspace = self.store.workspace_dir(id)?;
         let reviews = self.store.reviews_dir(id)?;
-        for dir in [workspace, reviews] {
+        let lectura = self.store.reading_dir(id)?;
+        for dir in [workspace, reviews, lectura] {
             match fs::remove_dir_all(&dir) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}

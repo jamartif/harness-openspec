@@ -104,6 +104,9 @@ pub struct Run {
     pub archived: bool,
     #[serde(default)]
     pub baseline: Vec<CheckResult>,
+    /// Las comprobaciones de partida siguen en marcha mientras se redacta o se prepara el alcance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub baseline_pending: bool,
     #[serde(default)]
     pub change: Option<Change>,
     #[serde(default)]
@@ -206,6 +209,10 @@ pub struct Pushed {
     pub at: String,
     #[serde(default)]
     pub links: Option<WebLinks>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Run {
@@ -749,6 +756,7 @@ mod tests {
                 output_tail: "ok".to_owned(),
                 duration_ms: 120,
             }],
+            baseline_pending: false,
             change: Some(Change {
                 id: "envio-gratis".to_owned(),
                 title: "Envío gratis".to_owned(),
@@ -986,6 +994,20 @@ mod tests {
     }
 
     #[test]
+    fn baseline_pending_se_omite_si_es_falso_y_se_lee_si_falta() {
+        let mut run = sample_run();
+        assert!(!run.baseline_pending);
+        let value = serde_json::to_value(&run).unwrap();
+        assert!(value.get("baselinePending").is_none());
+
+        run.baseline_pending = true;
+        let value = serde_json::to_value(&run).unwrap();
+        assert_eq!(value["baselinePending"], json!(true));
+        let parsed: Run = serde_json::from_value(value).unwrap();
+        assert!(parsed.baseline_pending);
+    }
+
+    #[test]
     fn cada_fase_se_serializa_con_su_etiqueta() {
         let cases = [
             (Phase::Preparing, r#"{"name":"preparing"}"#),
@@ -1129,6 +1151,7 @@ mod tests {
         assert_eq!(run.head, None);
         assert!(!run.archived);
         assert!(run.baseline.is_empty());
+        assert!(!run.baseline_pending);
         assert_eq!(run.change, None);
         assert!(run.spec_reviews.is_empty());
         assert!(run.diff_reviews.is_empty());

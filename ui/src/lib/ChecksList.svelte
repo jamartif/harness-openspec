@@ -5,12 +5,16 @@
   type Props = {
     checks: CheckResult[];
     source: 'baseline' | 'result';
+    pending?: boolean;
+    waiting?: boolean;
     onOpenProjectSettings?: () => void;
   };
 
   let {
     checks,
     source,
+    pending = false,
+    waiting = false,
     onOpenProjectSettings,
   }: Props = $props();
 
@@ -21,7 +25,15 @@
   <h2>{source === 'baseline' ? 'Al empezar' : 'Con el cambio'}</h2>
 
   {#if checks.length === 0}
-    <p class="muted">Sin comprobaciones.</p>
+    {#if pending}
+      <p class="muted">
+        {waiting
+          ? 'Se comprobarán al continuar.'
+          : 'Se están comprobando mientras se prepara la propuesta.'}
+      </p>
+    {:else}
+      <p class="muted">Sin comprobaciones.</p>
+    {/if}
   {:else}
     <ul class="checks">
       {#each checks as check, index (index)}

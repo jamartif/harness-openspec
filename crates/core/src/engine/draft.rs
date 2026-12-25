@@ -33,6 +33,7 @@ use crate::prompts::{
 };
 use crate::spec_changes::check_delta_targets;
 
+use super::baseline::PendingBaseline;
 use super::calls::{agent_help, CallReply};
 use super::skills;
 use super::{Engine, PhaseError, PhaseResult};
@@ -560,6 +561,7 @@ async fn attempt_draft(
     engine: &Engine,
     run: &mut Run,
     ws: &Workspace,
+    baseline: &mut PendingBaseline,
     head: &str,
     openspec: &OpenSpec,
     schema: &serde_json::Value,
@@ -621,10 +623,10 @@ async fn attempt_draft(
         )
     };
 
-    let reply = match call_drafter(
+    let reply = call_drafter(
         engine,
         run,
-        ws,
+        baseline.workspace(ws),
         head,
         "Redactor",
         prompt,
@@ -632,8 +634,9 @@ async fn attempt_draft(
         &skill_names,
         cancel,
     )
-    .await?
-    {
+    .await?;
+    baseline.settle(engine, run, ws, head, cancel).await?;
+    let reply = match reply {
         DrafterReply::Reply(reply) => reply,
         DrafterReply::Invalid(errors) => {
             return Ok(DraftAttempt::Retry(RetryInfo {
@@ -863,70 +866,78 @@ pub(super) async fn drafting(
         )?;
     }
 
-    let openspec = OpenSpec::locate(&engine.dirs)
-        .map_err(|err| PhaseError::help("No se encontró OpenSpec", err.to_string()))?;
-    let has_documents = !run.project.documents.is_empty();
-    if has_documents {
-        let needs_search = match &run.knowledge {
-            None => true,
-            Some(knowledge) => run.spec_feedback.as_ref().is_some_and(|feedback| {
-                knowledge.feedback.as_deref() != Some(feedback.comment.as_str())
-            }),
-        };
-        if needs_search {
-            prepare_knowledge(engine, run, cancel, procs).await?;
+    let mut baseline = PendingBaseline::start(engine, run, &ws, cancel, procs).await?;
+    let id = run.id.clone();
+    let result: PhaseResult<()> = async {
+        let openspec = OpenSpec::locate(&engine.dirs)
+            .map_err(|err| PhaseError::help("No se encontró OpenSpec", err.to_string()))?;
+        let has_documents = !run.project.documents.is_empty();
+        if has_documents {
+            let needs_search = match &run.knowledge {
+                None => true,
+                Some(knowledge) => run.spec_feedback.as_ref().is_some_and(|feedback| {
+                    knowledge.feedback.as_deref() != Some(feedback.comment.as_str())
+                }),
+            };
+            if needs_search {
+                prepare_knowledge(engine, run, cancel, procs).await?;
+            }
         }
-    }
-    let schema = draft_schema(run.kind, has_documents);
-    let rules = draft_rules(run);
+        let schema = draft_schema(run.kind, has_documents);
+        let rules = draft_rules(run);
 
-    let mut retry: Option<(String, String)> = None;
-    let mut need_reset = false;
-    for attempt in 0..=1 {
-        if need_reset {
-            ws.reset(&head)
-                .await
-                .map_err(|err| ws_help("No se pudo limpiar la copia antes de reintentar", err))?;
-        }
-        if cancel.is_cancelled() {
-            return Err(PhaseError::Cancelled);
-        }
-        match attempt_draft(
-            engine,
-            run,
-            &ws,
-            &head,
-            &openspec,
-            &schema,
-            &rules,
-            snapshots,
-            retry.as_ref(),
-            cancel,
-            procs,
-        )
-        .await?
-        {
-            DraftAttempt::Done(done) => {
-                for warning in &done.warnings {
-                    engine.event(&run.id, EventKind::Warning, warning)?;
-                }
-                run.change = Some(done.change);
-                run.head = Some(done.head);
-                run.phase = Phase::ReviewingSpec;
-                run.spec_feedback = None;
-                return Ok(());
+        let mut retry: Option<(String, String)> = None;
+        let mut need_reset = false;
+        for attempt in 0..=1 {
+            if need_reset {
+                ws.reset(&head).await.map_err(|err| {
+                    ws_help("No se pudo limpiar la copia antes de reintentar", err)
+                })?;
             }
-            DraftAttempt::Retry(info) => {
-                if attempt == 1 {
-                    return Err(PhaseError::help(info.reason, info.errors));
+            if cancel.is_cancelled() {
+                return Err(PhaseError::Cancelled);
+            }
+            match attempt_draft(
+                engine,
+                run,
+                &ws,
+                &mut baseline,
+                &head,
+                &openspec,
+                &schema,
+                &rules,
+                snapshots,
+                retry.as_ref(),
+                cancel,
+                procs,
+            )
+            .await?
+            {
+                DraftAttempt::Done(done) => {
+                    for warning in &done.warnings {
+                        engine.event(&run.id, EventKind::Warning, warning)?;
+                    }
+                    run.change = Some(done.change);
+                    run.head = Some(done.head);
+                    run.phase = Phase::ReviewingSpec;
+                    run.spec_feedback = None;
+                    return Ok(());
                 }
-                need_reset = info.wrote;
-                retry = Some((info.errors, info.previous));
+                DraftAttempt::Retry(info) => {
+                    if attempt == 1 {
+                        return Err(PhaseError::help(info.reason, info.errors));
+                    }
+                    need_reset = info.wrote;
+                    retry = Some((info.errors, info.previous));
+                }
             }
         }
+        Err(PhaseError::help(
+            "El borrador no es válido",
+            "se agotaron los reintentos de redacción",
+        ))
     }
-    Err(PhaseError::help(
-        "El borrador no es válido",
-        "se agotaron los reintentos de redacción",
-    ))
+    .await;
+    baseline.cleanup(engine, &id).await;
+    result
 }
