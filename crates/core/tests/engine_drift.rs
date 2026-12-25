@@ -461,6 +461,7 @@ async fn con_codigo_ya_hecho_la_propuesta_sin_tareas_no_vale() {
                 tree,
                 comment: "Ajusta lo especificado".to_owned(),
                 scope: Scope::Spec,
+                skip_review: false,
             },
         )
         .await

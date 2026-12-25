@@ -919,8 +919,17 @@ pub(super) async fn drafting(
                     }
                     run.change = Some(done.change);
                     run.head = Some(done.head);
-                    run.phase = Phase::ReviewingSpec;
                     run.spec_feedback = None;
+                    if run.spec_unreviewed {
+                        run.phase = Phase::AwaitingSpec;
+                        engine.event(
+                            &run.id,
+                            EventKind::Info,
+                            "Propuesta sin revisar, como pediste",
+                        )?;
+                    } else {
+                        run.phase = Phase::ReviewingSpec;
+                    }
                     return Ok(());
                 }
                 DraftAttempt::Retry(info) => {

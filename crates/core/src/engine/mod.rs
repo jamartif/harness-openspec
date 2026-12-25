@@ -91,6 +91,10 @@ pub enum Decision {
         tree: String,
         comment: String,
         scope: Scope,
+        skip_review: bool,
+    },
+    Review {
+        tree: String,
     },
 }
 
@@ -180,6 +184,7 @@ impl Engine {
             diff_reviews: Vec::new(),
             spec_feedback: None,
             redrafted: false,
+            spec_unreviewed: false,
             diff_fixed: false,
             reproduction: None,
             result: None,
@@ -323,13 +328,37 @@ impl Engine {
         let mut run = self.store.load(id)?;
         let awaiting_spec = run.phase == Phase::AwaitingSpec;
         let awaiting_result = run.phase == Phase::AwaitingResult;
-        if !awaiting_spec && !awaiting_result {
-            return Err(CoreError::WrongPhase);
+
+        match &decision {
+            Decision::Approve { .. } => {
+                if !awaiting_spec && !awaiting_result {
+                    return Err(CoreError::WrongPhase);
+                }
+            }
+            Decision::RequestChanges { skip_review, .. } => {
+                if awaiting_result {
+                    if *skip_review {
+                        return Err(CoreError::WrongPhase);
+                    }
+                } else if !awaiting_spec {
+                    return Err(CoreError::WrongPhase);
+                }
+            }
+            Decision::Review { .. } => {
+                if !(awaiting_spec && run.spec_unreviewed) {
+                    return Err(CoreError::WrongPhase);
+                }
+            }
         }
 
         enum Action {
             Approve,
-            RequestChanges { comment: String, scope: Scope },
+            RequestChanges {
+                comment: String,
+                scope: Scope,
+                skip_review: bool,
+            },
+            Review,
         }
         let (tree, action) = match decision {
             Decision::Approve { tree } => (tree, Action::Approve),
@@ -337,7 +366,16 @@ impl Engine {
                 tree,
                 comment,
                 scope,
-            } => (tree, Action::RequestChanges { comment, scope }),
+                skip_review,
+            } => (
+                tree,
+                Action::RequestChanges {
+                    comment,
+                    scope,
+                    skip_review,
+                },
+            ),
+            Decision::Review { tree } => (tree, Action::Review),
         };
 
         let workspace_dir = self.store.workspace_dir(id)?;
@@ -370,18 +408,33 @@ impl Engine {
                     self.store
                         .append_event(id, EventKind::Info, "Propuesta aprobada")?;
                 }
-                Action::RequestChanges { comment, .. } => {
+                Action::RequestChanges {
+                    comment,
+                    skip_review,
+                    ..
+                } => {
                     add_amendment(&mut run, &comment);
                     run.spec_feedback = Some(Feedback {
                         comment,
                         after_code: false,
                     });
                     run.redrafted = false;
+                    run.spec_unreviewed = skip_review;
                     run.phase = Phase::Drafting;
                     self.store.append_event(
                         id,
                         EventKind::Info,
                         "Cambios pedidos sobre la propuesta",
+                    )?;
+                }
+                Action::Review => {
+                    run.spec_unreviewed = false;
+                    run.redrafted = false;
+                    run.phase = Phase::ReviewingSpec;
+                    self.store.append_event(
+                        id,
+                        EventKind::Info,
+                        "Revisión de la propuesta pedida",
                     )?;
                 }
             }
@@ -395,6 +448,7 @@ impl Engine {
                 Action::RequestChanges {
                     comment,
                     scope: Scope::Code,
+                    ..
                 } => {
                     if run.change.is_none() {
                         return Err(CoreError::NotFound(
@@ -438,6 +492,7 @@ impl Engine {
                 Action::RequestChanges {
                     comment,
                     scope: Scope::Spec,
+                    ..
                 } => {
                     add_amendment(&mut run, &comment);
                     run.spec_feedback = Some(Feedback {
@@ -445,6 +500,7 @@ impl Engine {
                         after_code: true,
                     });
                     run.redrafted = false;
+                    run.spec_unreviewed = false;
                     run.diff_fixed = false;
                     run.phase = Phase::Drafting;
                     self.store.append_event(
@@ -453,6 +509,7 @@ impl Engine {
                         "Cambios pedidos sobre lo especificado",
                     )?;
                 }
+                Action::Review => return Err(CoreError::WrongPhase),
             }
         }
         agents::assign_task_agents(&mut run);
@@ -674,6 +731,7 @@ impl Engine {
             after_code: run.result.is_some(),
         });
         run.redrafted = false;
+        run.spec_unreviewed = false;
         run.diff_fixed = false;
         run.help = None;
         run.phase = Phase::Drafting;

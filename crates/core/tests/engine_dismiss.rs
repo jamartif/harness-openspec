@@ -159,6 +159,7 @@ async fn request_changes(fixture: &Fixture, id: &str, scope: Scope, comment: &st
                 tree,
                 comment: comment.to_owned(),
                 scope,
+                skip_review: false,
             },
         )
         .await

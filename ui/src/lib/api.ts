@@ -566,6 +566,7 @@ export type Run = {
   diffReviews: Review[];
   specFeedback: Feedback | null;
   redrafted: boolean;
+  specUnreviewed?: boolean;
   diffFixed: boolean;
   result: ResultSummary | null;
   reproduction?: Reproduction | null;
@@ -742,11 +743,13 @@ export type CommandSuggestion = {
 
 export type Decision =
   | { kind: 'approve'; tree: string }
+  | { kind: 'review'; tree: string }
   | {
       kind: 'requestChanges';
       tree: string;
       comment: string;
       scope: 'code' | 'spec';
+      skipReview?: boolean;
     };
 
 export type ErrorCode =

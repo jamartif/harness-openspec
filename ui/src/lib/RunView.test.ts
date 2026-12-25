@@ -4025,3 +4025,408 @@ describe('RunView: descartar hallazgos', () => {
     expect(screen.queryByRole('button', { name: /Deshacer/ })).toBeNull();
   });
 });
+
+describe('RunView: propuesta sin revisar', () => {
+  function outdatedReview(): Review {
+    return {
+      kind: 'design',
+      round: 1,
+      summary: 'Resumen de la revisión anterior',
+      findings: [
+        {
+          blocking: true,
+          quote: 'cita',
+          problem: 'problema grave',
+          suggestion: '',
+        },
+      ],
+    };
+  }
+
+  it('avisa de que nadie la ha revisado y ofrece Revisarla ahora como botón secundario', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specUnreviewed: true,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    const view = renderRun();
+    const approve = await screen.findByRole('button', {
+      name: 'Aprobar propuesta',
+    });
+
+    const unreviewed = notice(view.container, 'unreviewed');
+    expect(unreviewed).toHaveTextContent(
+      'Nadie ha revisado esta versión de la propuesta.',
+    );
+    expect(unreviewed).toHaveClass('bar-notice', 'warning');
+    expect(unreviewed).toHaveAttribute('role', 'status');
+    const review = screen.getByRole('button', { name: 'Revisarla ahora' });
+    expect(review).not.toHaveClass('turn');
+    expect(approve).toHaveClass('turn');
+  });
+
+  it('sin specUnreviewed no muestra el aviso, el botón ni el aviso de versión anterior', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specReviews: [outdatedReview()],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+
+    expect(view.container.querySelector('[data-notice="unreviewed"]')).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Revisarla ahora' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'Estas revisiones son de una versión anterior de la propuesta.',
+      ),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Revisión (1)' }));
+    expect(
+      screen.queryByText(
+        'Estas revisiones son de una versión anterior de la propuesta.',
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it('con specUnreviewed marca como anteriores las revisiones de la propuesta, también tras aprobar, pero no las del resultado', async () => {
+    const user = userEvent.setup();
+    const specOnly = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specReviews: [outdatedReview()],
+      specUnreviewed: true,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: specOnly, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run: specOnly }));
+    const first = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    await user.click(screen.getByRole('tab', { name: 'Revisión (1)' }));
+    expect(
+      screen.getByText(
+        'Estas revisiones son de una versión anterior de la propuesta.',
+      ),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    const afterApproval = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary(),
+      specReviews: [outdatedReview()],
+      diffReviews: [],
+      specUnreviewed: true,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: afterApproval, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run: afterApproval }));
+    const second = renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    await user.click(screen.getByRole('tab', { name: 'Revisión (1)' }));
+    expect(
+      screen.getByText(
+        'Estas revisiones son de una versión anterior de la propuesta.',
+      ),
+    ).toBeInTheDocument();
+    second.unmount();
+
+    const withDiff = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary(),
+      specReviews: [outdatedReview()],
+      diffReviews: [
+        {
+          kind: 'diff',
+          round: 1,
+          summary: 'Revisión del código',
+          findings: [],
+        },
+      ],
+      specUnreviewed: true,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: withDiff, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run: withDiff }));
+    renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    await user.click(screen.getByRole('tab', { name: /Revisión/ }));
+    expect(screen.getByText('Revisión del código')).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'Estas revisiones son de una versión anterior de la propuesta.',
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it('con specUnreviewed el aviso de bloqueantes de la propuesta usa el final de versión anterior en singular y plural', async () => {
+    const one = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specUnreviewed: true,
+      specReviews: [outdatedReview()],
+    });
+    getRunMock.mockResolvedValueOnce(makeRunDetails({ run: one, working: false }));
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run: one }));
+    const first = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    expect(notice(first.container, 'blocking')).toHaveTextContent(
+      'Hay 1 hallazgo bloqueante sin resolver en la última revisión, que es de una versión anterior.',
+    );
+    first.unmount();
+
+    const twoReview = outdatedReview();
+    twoReview.findings.push({
+      blocking: true,
+      quote: 'cita 2',
+      problem: 'otro grave',
+      suggestion: '',
+    });
+    const two = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specUnreviewed: true,
+      specReviews: [twoReview],
+    });
+    getRunMock.mockResolvedValueOnce(makeRunDetails({ run: two, working: false }));
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run: two }));
+    const second = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    expect(notice(second.container, 'blocking')).toHaveTextContent(
+      'Hay 2 hallazgos bloqueantes sin resolver en la última revisión, que es de una versión anterior.',
+    );
+    second.unmount();
+
+    const result = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary(),
+      specUnreviewed: true,
+      diffReviews: [outdatedReview()],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: result, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run: result }));
+    const third = renderRun();
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    expect(notice(third.container, 'blocking')).toHaveTextContent(
+      'Hay 1 hallazgo bloqueante sin resolver en la última revisión.',
+    );
+    expect(
+      notice(third.container, 'blocking').textContent,
+    ).not.toContain('versión anterior');
+    expect(third.container.querySelector('[data-notice="unreviewed"]')).toBeNull();
+  });
+
+  it('Revisarla ahora llama a decide_run con review y el árbol, y espera desactivando los botones', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<void>();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specUnreviewed: true,
+    });
+    getRunMock
+      .mockResolvedValueOnce(makeRunDetails({ run, working: false }))
+      .mockResolvedValue(
+        makeRunDetails({
+          run: makeRun({ id: 'r1', phase: { name: 'drafting' } }),
+          working: true,
+          workingSince: '2026-12-24T10:00:00Z',
+        }),
+      );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    decideRunMock.mockReturnValueOnce(pending.promise);
+    renderRun();
+    const review = await screen.findByRole('button', {
+      name: 'Revisarla ahora',
+    });
+    await user.click(review);
+
+    expect(decideRunMock).toHaveBeenCalledWith('r1', {
+      kind: 'review',
+      tree: 'arbol-spec',
+    });
+    expect(review).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeDisabled();
+
+    pending.resolve(undefined);
+    await flushMicrotasks();
+    expect(
+      await screen.findByText('Redacta la propuesta'),
+    ).toBeInTheDocument();
+  });
+
+  it('Revisarla ahora con stale recarga la vista, avisa y no repite la petición', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specUnreviewed: true,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    const first = makeSpecView({ tree: 'arbol-viejo', run });
+    const second = makeSpecView({ tree: 'arbol-nuevo', run });
+    approvalViewMock
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second);
+    decideRunMock.mockRejectedValueOnce({
+      code: 'stale',
+      message: 'Cambió la propuesta.',
+    });
+    const view = renderRun();
+    const review = await screen.findByRole('button', {
+      name: 'Revisarla ahora',
+    });
+    fireEvent.click(review);
+    await waitFor(() => expect(approvalViewMock).toHaveBeenCalledTimes(2));
+
+    expect(notice(view.container, 'stale')).toHaveTextContent(
+      'El contenido ha cambiado desde que se mostró. Se ha cargado la versión actual; revísala y vuelve a decidir.',
+    );
+    expect(decideRunMock).toHaveBeenCalledTimes(1);
+    expect(decideRunMock).toHaveBeenCalledWith('r1', {
+      kind: 'review',
+      tree: 'arbol-viejo',
+    });
+    const again = await screen.findByRole('button', {
+      name: 'Revisarla ahora',
+    });
+    expect(again).not.toBeDisabled();
+  });
+
+  it('Revisarla ahora muestra el error de la acción y permite reintentar', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specUnreviewed: true,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    decideRunMock.mockRejectedValueOnce({
+      code: 'busy',
+      message: 'Otra acción está en marcha.',
+    });
+    renderRun();
+    const review = await screen.findByRole('button', {
+      name: 'Revisarla ahora',
+    });
+    await user.click(review);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Otra acción está en marcha.',
+    );
+    expect(review).not.toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeInTheDocument();
+  });
+
+  it('Pedir cambios con la casilla marcada manda skipReview true', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specUnreviewed: true,
+    });
+    getRunMock
+      .mockResolvedValueOnce(makeRunDetails({ run, working: false }))
+      .mockResolvedValue(
+        makeRunDetails({
+          run: makeRun({ id: 'r1', phase: { name: 'drafting' } }),
+          working: true,
+          workingSince: '2026-12-24T10:00:00Z',
+        }),
+      );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.type(
+      screen.getByLabelText('Comentario para pedir cambios'),
+      'Cambia el formato',
+    );
+    await user.click(
+      screen.getByRole('checkbox', { name: 'No volver a revisarla' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    await waitFor(() =>
+      expect(decideRunMock).toHaveBeenCalledWith('r1', {
+        kind: 'requestChanges',
+        tree: 'arbol-spec',
+        comment: 'Cambia el formato',
+        scope: 'spec',
+        skipReview: true,
+      }),
+    );
+  });
+
+  it('Pedir cambios sin la casilla marcada omite skipReview', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      specUnreviewed: true,
+    });
+    getRunMock
+      .mockResolvedValueOnce(makeRunDetails({ run, working: false }))
+      .mockResolvedValue(
+        makeRunDetails({
+          run: makeRun({ id: 'r1', phase: { name: 'drafting' } }),
+          working: true,
+          workingSince: '2026-12-24T10:00:00Z',
+        }),
+      );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.type(
+      screen.getByLabelText('Comentario para pedir cambios'),
+      'Cambia el formato',
+    );
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    await waitFor(() => expect(decideRunMock).toHaveBeenCalledTimes(1));
+    expect(decideRunMock).toHaveBeenCalledWith('r1', {
+      kind: 'requestChanges',
+      tree: 'arbol-spec',
+      comment: 'Cambia el formato',
+      scope: 'spec',
+    });
+    expect(decideRunMock.mock.calls[0][1]).not.toHaveProperty('skipReview');
+  });
+});

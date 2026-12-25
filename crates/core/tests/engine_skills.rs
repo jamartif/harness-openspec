@@ -432,6 +432,7 @@ async fn bug_recibe_bloque_en_sus_dos_etapas_de_redaccion_y_no_incluye_documento
                 tree,
                 comment: "Redacta otra vez.".to_owned(),
                 scope: Scope::Spec,
+                skip_review: false,
             },
         )
         .await

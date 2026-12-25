@@ -313,12 +313,14 @@
     reviews: Review[];
     title: string;
     dismissTarget: 'spec' | 'diff' | null;
+    outdated: boolean;
   } => {
     if (!run) {
       return {
         reviews: [],
         title: 'Revisión de la propuesta',
         dismissTarget: null,
+        outdated: false,
       };
     }
     if (
@@ -329,12 +331,14 @@
         reviews: run.diffReviews,
         title: 'Revisión del resultado',
         dismissTarget: awaitingResult ? 'diff' : null,
+        outdated: false,
       };
     }
     return {
       reviews: run.specReviews ?? [],
       title: 'Revisión de la propuesta',
       dismissTarget: awaitingSpec ? 'spec' : null,
+      outdated: run.specUnreviewed === true,
     };
   });
 
@@ -487,18 +491,31 @@
         });
       }
       if (approval !== null) {
+        if (run.phase.name === 'awaitingSpec' && run.specUnreviewed) {
+          list.push({
+            key: 'unreviewed',
+            tone: 'warning',
+            text: 'Nadie ha revisado esta versión de la propuesta.',
+            role: 'status',
+          });
+        }
         const blocking =
           run.phase.name === 'awaitingSpec'
             ? latestBlockingFindings(run.specReviews ?? [], run.agents ?? [])
             : latestBlockingFindings(run.diffReviews ?? [], run.agents ?? []);
         if (blocking.length > 0) {
+          const outdated =
+            run.phase.name === 'awaitingSpec' && run.specUnreviewed === true;
+          const ending = outdated
+            ? ' en la última revisión, que es de una versión anterior.'
+            : ' en la última revisión.';
           list.push({
             key: 'blocking',
             tone: 'warning',
             text:
               blocking.length === 1
-                ? 'Hay 1 hallazgo bloqueante sin resolver en la última revisión.'
-                : `Hay ${blocking.length} hallazgos bloqueantes sin resolver en la última revisión.`,
+                ? `Hay 1 hallazgo bloqueante sin resolver${ending}`
+                : `Hay ${blocking.length} hallazgos bloqueantes sin resolver${ending}`,
             items: blocking.map((finding) => finding.problem),
             action: { tab: 'revision' },
             role: 'status',
@@ -1200,6 +1217,7 @@
   async function handleRequestChanges(
     scope: 'code' | 'spec',
     comment: string,
+    skipReview = false,
   ): Promise<boolean> {
     if (submitting || !approval) return false;
     const trimmed = comment.trim();
@@ -1217,7 +1235,44 @@
         tree,
         comment: trimmed,
         scope,
+        ...(skipReview ? { skipReview: true } : {}),
       });
+      if (!destroyed && gen === generation && id === currentRunId) {
+        clearApproval();
+        scheduleDecisionFocus(focusCapture);
+        requestCycle(gen, { followUp: true, invalidateCycle: true });
+      }
+      return true;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        const appError = toAppError(error);
+        if (appError.code === 'stale') {
+          staleNotice =
+            'El contenido ha cambiado desde que se mostró. Se ha cargado la versión actual; revísala y vuelve a decidir.';
+          await loadApproval(gen, id);
+        } else {
+          actionError = appError.message;
+        }
+      }
+      return false;
+    } finally {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        submitting = false;
+      }
+    }
+  }
+
+  async function handleReview(): Promise<boolean> {
+    if (submitting || !approval) return false;
+    const gen = generation;
+    const id = currentRunId;
+    const tree = approval.tree;
+    const focusCapture = captureDecisionFocus();
+    submitting = true;
+    actionError = null;
+    staleNotice = null;
+    try {
+      await decideRun(id, { kind: 'review', tree });
       if (!destroyed && gen === generation && id === currentRunId) {
         clearApproval();
         scheduleDecisionFocus(focusCapture);
@@ -1782,6 +1837,7 @@
             reviews={reviewInfo.reviews}
             title={reviewInfo.title}
             agents={run.agents ?? []}
+            outdated={reviewInfo.outdated}
             onDismiss={reviewInfo.dismissTarget
               ? (findings, dismissed) =>
                   handleDismiss(
@@ -1819,8 +1875,9 @@
           notices={barNoticesSnippet}
           noticeCount={barNotices.length}
           onApprove={handleApprove}
-          onRequestChanges={(comment) =>
-            handleRequestChanges('spec', comment)}
+          onRequestChanges={(comment, skipReview) =>
+            handleRequestChanges('spec', comment, skipReview)}
+          onReview={handleReview}
           onAnswersCleared={answersCleared}
           onDismiss={(findings, dismissed) =>
             handleDismiss('spec', findings, dismissed)}

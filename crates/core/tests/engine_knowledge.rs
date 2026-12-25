@@ -453,6 +453,7 @@ async fn comentario_del_usuario_distinto_repite_la_busqueda_y_el_mismo_no() {
                 tree,
                 comment: "Habla también de remotos".to_owned(),
                 scope: Scope::Spec,
+                skip_review: false,
             },
         )
         .await
@@ -486,6 +487,7 @@ async fn comentario_del_usuario_distinto_repite_la_busqueda_y_el_mismo_no() {
                 tree,
                 comment: "Habla también de remotos".to_owned(),
                 scope: Scope::Spec,
+                skip_review: false,
             },
         )
         .await

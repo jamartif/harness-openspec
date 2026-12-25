@@ -127,6 +127,11 @@ pub enum DecisionInput {
         tree: String,
         comment: String,
         scope: ScopeInput,
+        #[serde(default, rename = "skipReview")]
+        skip_review: bool,
+    },
+    Review {
+        tree: String,
     },
 }
 
@@ -142,10 +147,12 @@ impl DecisionInput {
     pub fn into_core(self) -> Result<Decision, AppError> {
         match self {
             DecisionInput::Approve { tree } => Ok(Decision::Approve { tree }),
+            DecisionInput::Review { tree } => Ok(Decision::Review { tree }),
             DecisionInput::RequestChanges {
                 tree,
                 comment,
                 scope,
+                skip_review,
             } => {
                 if comment.trim().is_empty() {
                     return Err(AppError::invalid_simple(BLANK_COMMENT));
@@ -158,6 +165,7 @@ impl DecisionInput {
                     tree,
                     comment,
                     scope,
+                    skip_review,
                 })
             }
         }
@@ -2388,6 +2396,7 @@ mod tests {
                 tree: view.tree.clone(),
                 comment: "   ".to_owned(),
                 scope: ScopeInput::Spec,
+                skip_review: false,
             },
         )
         .await
@@ -3151,6 +3160,7 @@ mod tests {
                 tree: view.tree,
                 comment: "Cambia el alcance".to_owned(),
                 scope: ScopeInput::Spec,
+                skip_review: false,
             },
         )
         .await
@@ -3695,6 +3705,71 @@ mod tests {
         task.await.unwrap().unwrap();
         started.notified().await;
         commands::pause_run(&env.manager, &id).await.unwrap();
+        commands::discard_run(&env.manager, &id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn decide_run_salta_la_revision_y_la_pide_despues() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let draft = |title: &str| {
+            draft_json(
+                "mejora",
+                title,
+                vec![task_json("Aplicar", "Hazla.", &["src/app.js"])],
+            )
+        };
+        env.runner.reply_json("drafter", draft("Mejora"));
+        env.push_happy_reviews();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+        let err =
+            commands::decide_run(&env.manager, &id, DecisionInput::Review { tree: view.tree })
+                .await
+                .unwrap_err();
+        assert_eq!(err.code, ErrorCode::WrongPhase);
+        assert_reservation_free(&env.manager, &env.repo);
+
+        env.runner.reply_json("drafter", draft("Mejora retocada"));
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+        commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::RequestChanges {
+                tree: view.tree,
+                comment: "Cambia el título".to_owned(),
+                scope: ScopeInput::Spec,
+                skip_review: true,
+            },
+        )
+        .await
+        .unwrap();
+        let run = wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        assert_eq!(run.change.as_ref().unwrap().title, "Mejora retocada");
+        assert!(run.spec_unreviewed);
+        assert_eq!(run.spec_reviews.len(), 2);
+
+        env.push_happy_reviews();
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+        commands::decide_run(&env.manager, &id, DecisionInput::Review { tree: view.tree })
+            .await
+            .unwrap();
+        let run = wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        assert!(!run.spec_unreviewed);
+        assert_eq!(run.spec_reviews.len(), 4);
         commands::discard_run(&env.manager, &id).await.unwrap();
     }
 

@@ -117,6 +117,10 @@ pub struct Run {
     pub spec_feedback: Option<Feedback>,
     #[serde(default)]
     pub redrafted: bool,
+    /// En `Drafting`, no revisar la propuesta al terminar; después, que la
+    /// propuesta actual no se ha revisado.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub spec_unreviewed: bool,
     #[serde(default)]
     pub diff_fixed: bool,
     #[serde(default)]
@@ -827,6 +831,7 @@ mod tests {
                 after_code: true,
             }),
             redrafted: true,
+            spec_unreviewed: false,
             diff_fixed: false,
             reproduction: Some(Reproduction {
                 checks: vec![CheckResult {
@@ -1019,6 +1024,20 @@ mod tests {
     }
 
     #[test]
+    fn spec_unreviewed_se_omite_si_es_falso_y_se_lee_si_falta() {
+        let mut run = sample_run();
+        assert!(!run.spec_unreviewed);
+        let value = serde_json::to_value(&run).unwrap();
+        assert!(value.get("specUnreviewed").is_none());
+
+        run.spec_unreviewed = true;
+        let value = serde_json::to_value(&run).unwrap();
+        assert_eq!(value["specUnreviewed"], json!(true));
+        let parsed: Run = serde_json::from_value(value).unwrap();
+        assert!(parsed.spec_unreviewed);
+    }
+
+    #[test]
     fn cada_fase_se_serializa_con_su_etiqueta() {
         let cases = [
             (Phase::Preparing, r#"{"name":"preparing"}"#),
@@ -1168,6 +1187,7 @@ mod tests {
         assert!(run.diff_reviews.is_empty());
         assert_eq!(run.spec_feedback, None);
         assert!(!run.redrafted);
+        assert!(!run.spec_unreviewed);
         assert!(!run.diff_fixed);
         assert_eq!(run.result, None);
         assert_eq!(run.knowledge, None);
