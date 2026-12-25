@@ -458,6 +458,35 @@ describe('Reviews: hallazgos repetidos agrupados', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('hereda el since más bajo del grupo al mostrar el hallazgo pendiente', () => {
+    const grouped: Review[] = [
+      {
+        kind: 'comprehension',
+        round: 3,
+        summary: 'Comprensión',
+        findings: [
+          { blocking: false, quote, problem, suggestion: '', since: 3 },
+        ],
+      },
+      {
+        kind: 'design',
+        round: 3,
+        summary: 'Diseño',
+        findings: [
+          { blocking: false, quote, problem, suggestion: '', since: 1 },
+        ],
+      },
+    ];
+    expect(latestFindings(grouped)[0].since).toBe(1);
+
+    render(Reviews, { title: 'Revisión', reviews: grouped });
+    expect(
+      screen.getByText(
+        'Menor · Comprensión y Diseño · Pendiente desde la ronda 1',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('agrupa también los agentes propios con su nombre y conserva claves estables', () => {
     const agents = [runAgent('g1', 'Seguridad'), runAgent('g2', 'Rendimiento')];
     const custom: Review[] = [
@@ -502,5 +531,127 @@ describe('Reviews: hallazgos repetidos agrupados', () => {
     expect(
       screen.getByText('Bloqueante · Seguridad y Rendimiento'),
     ).toBeInTheDocument();
+  });
+});
+
+describe('Reviews: hallazgos entre rondas', () => {
+  it('indica desde qué ronda está pendiente un hallazgo y no lo hace si falta since', () => {
+    render(Reviews, {
+      title: 'Revisión',
+      reviews: [
+        {
+          kind: 'design',
+          round: 3,
+          summary: 'Diseño ronda 3',
+          findings: [
+            {
+              blocking: true,
+              quote: 'cita A',
+              problem: 'problema A',
+              suggestion: '',
+              since: 1,
+            },
+            {
+              blocking: false,
+              quote: 'cita B',
+              problem: 'problema B',
+              suggestion: '',
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(
+      screen.getByText('Bloqueante · Pendiente desde la ronda 1'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Menor')).toBeInTheDocument();
+    expect(screen.getAllByText(/Pendiente desde la ronda/)).toHaveLength(1);
+  });
+
+  it('muestra los resueltos de la última ronda en un desplegable cerrado', () => {
+    render(Reviews, {
+      title: 'Revisión',
+      reviews: [
+        {
+          kind: 'design',
+          round: 1,
+          summary: 'Diseño ronda 1',
+          findings: [],
+          resolved: [
+            {
+              problem: 'problema viejo resuelto',
+              blocking: false,
+              since: 1,
+              note: 'motivo viejo',
+            },
+          ],
+        },
+        {
+          kind: 'design',
+          round: 3,
+          summary: 'Diseño ronda 3',
+          commit: 'abc123',
+          findings: [],
+          resolved: [
+            {
+              problem: 'falta validar el límite',
+              blocking: true,
+              since: 1,
+              note: 'Ahora se comprueba antes de guardar',
+            },
+            {
+              problem: 'el mensaje no aclara el error',
+              blocking: false,
+              since: 2,
+              note: 'El texto explica qué hacer',
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(screen.getByText('Resueltos en esta ronda (2)')).toBeInTheDocument();
+    expect(
+      screen.queryByText('problema viejo resuelto'),
+    ).not.toBeInTheDocument();
+    const details = document.querySelector<HTMLElement>(
+      'details.resolved-findings',
+    )!;
+    expect(details).not.toHaveAttribute('open');
+    expect(within(details).getByText('falta validar el límite')).toBeInTheDocument();
+    expect(
+      within(details).getByText('Ahora se comprueba antes de guardar'),
+    ).toBeInTheDocument();
+    expect(
+      within(details).getByText('el mensaje no aclara el error'),
+    ).toBeInTheDocument();
+    expect(within(details).getByText('El texto explica qué hacer')).toBeInTheDocument();
+  });
+
+  it('no muestra el desplegable si no hay resueltos y lee datos antiguos sin los campos nuevos', () => {
+    render(Reviews, {
+      title: 'Revisión',
+      reviews: [
+        {
+          kind: 'design',
+          round: 1,
+          summary: 'Diseño antiguo',
+          findings: [
+            {
+              blocking: false,
+              quote: 'cita antigua',
+              problem: 'problema antiguo',
+              suggestion: '',
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(screen.queryByText(/Resueltos en esta ronda/)).not.toBeInTheDocument();
+    expect(document.querySelector('details.resolved-findings')).toBeNull();
+    expect(screen.queryByText(/Pendiente desde la ronda/)).not.toBeInTheDocument();
+    expect(screen.getByText('Menor')).toBeInTheDocument();
   });
 });

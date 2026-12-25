@@ -217,6 +217,36 @@ describe('groupFindings', () => {
     ]);
   });
 
+  it('lleva el since más bajo del grupo sin usarlo en la clave', () => {
+    const sinSince = finding();
+    const sinceOne = finding({ since: 1 });
+    const sinceThree = finding({ since: 3 });
+    expect(findingKey(sinceThree)).toBe(findingKey(sinSince));
+    expect(findingKey(sinceThree)).toBe(findingKey(sinceOne));
+
+    const result = groupFindings([
+      sourced('a:', 'Comprensión', { since: 4 }),
+      sourced('b:', 'Diseño', { since: 2, blocking: true }),
+      sourced('c:', 'Preparación'),
+    ]);
+    expect(result).toHaveLength(1);
+    expect(result[0].since).toBe(2);
+
+    const withOneSince = groupFindings([
+      sourced('a:', 'Comprensión'),
+      sourced('b:', 'Diseño', { since: 3 }),
+    ]);
+    expect(withOneSince).toHaveLength(1);
+    expect(withOneSince[0].since).toBe(3);
+
+    const withoutSince = groupFindings([
+      sourced('a:', 'Comprensión'),
+      sourced('b:', 'Diseño'),
+    ]);
+    expect(withoutSince).toHaveLength(1);
+    expect(withoutSince[0].since).toBeUndefined();
+  });
+
   it('conserva una clave estable para agrupados y sueltos', () => {
     const first = withSource(
       finding({

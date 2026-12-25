@@ -499,9 +499,23 @@ pub struct Review {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     pub round: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     pub summary: String,
     #[serde(default)]
     pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved: Vec<ResolvedFinding>,
+}
+
+/// Hallazgo anterior que el revisor de seguimiento dio por resuelto.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedFinding {
+    pub problem: String,
+    pub blocking: bool,
+    pub since: u8,
+    pub note: String,
 }
 
 /// Tipo de revisión.
@@ -523,6 +537,8 @@ pub struct Finding {
     pub quote: String,
     pub problem: String,
     pub suggestion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u8>,
 }
 
 /// Resumen de lo que produce la implementación.
@@ -767,20 +783,25 @@ mod tests {
                 kind: ReviewKind::Comprehension,
                 agent: None,
                 round: 1,
+                commit: None,
                 summary: "Se entiende".to_owned(),
                 findings: vec![Finding {
                     blocking: true,
                     quote: "total negativo".to_owned(),
                     problem: "Falla".to_owned(),
                     suggestion: "Corrígelo".to_owned(),
+                    since: None,
                 }],
+                resolved: Vec::new(),
             }],
             diff_reviews: vec![Review {
                 kind: ReviewKind::Diff,
                 agent: None,
                 round: 2,
+                commit: None,
                 summary: "Bien".to_owned(),
                 findings: vec![],
+                resolved: Vec::new(),
             }],
             spec_feedback: Some(Feedback {
                 comment: "Más simple".to_owned(),
@@ -1167,6 +1188,24 @@ mod tests {
         .unwrap();
         assert_eq!(review.agent, None);
         assert!(review.findings.is_empty());
+        assert_eq!(review.commit, None);
+        assert!(review.resolved.is_empty());
+
+        let old_review: Review = serde_json::from_value(json!({
+            "kind": "design",
+            "round": 1,
+            "summary": "S",
+            "findings": [{
+                "blocking": true,
+                "quote": "total negativo",
+                "problem": "Falla",
+                "suggestion": "Limita"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(old_review.findings[0].since, None);
+        assert_eq!(old_review.commit, None);
+        assert!(old_review.resolved.is_empty());
 
         let feedback: Feedback = serde_json::from_value(json!({
             "comment": "C"
@@ -1423,6 +1462,75 @@ mod tests {
         }))
         .unwrap();
         assert!(old.unverified.is_empty());
+    }
+
+    #[test]
+    fn review_guarda_commit_resueltos_y_since_de_forma_opcional() {
+        let review = Review {
+            kind: ReviewKind::Design,
+            agent: None,
+            round: 2,
+            commit: Some("abc123".to_owned()),
+            summary: "Sigue un bloqueante.".to_owned(),
+            findings: vec![Finding {
+                blocking: true,
+                quote: "total negativo".to_owned(),
+                problem: "Falla".to_owned(),
+                suggestion: "Limita".to_owned(),
+                since: Some(1),
+            }],
+            resolved: vec![ResolvedFinding {
+                problem: "Otro fallo".to_owned(),
+                blocking: false,
+                since: 1,
+                note: "Ya está corregido.".to_owned(),
+            }],
+        };
+        let value = serde_json::to_value(&review).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "kind": "design",
+                "round": 2,
+                "commit": "abc123",
+                "summary": "Sigue un bloqueante.",
+                "findings": [{
+                    "blocking": true,
+                    "quote": "total negativo",
+                    "problem": "Falla",
+                    "suggestion": "Limita",
+                    "since": 1
+                }],
+                "resolved": [{
+                    "problem": "Otro fallo",
+                    "blocking": false,
+                    "since": 1,
+                    "note": "Ya está corregido."
+                }]
+            })
+        );
+        let parsed: Review = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, review);
+
+        let plain = Review {
+            kind: ReviewKind::Design,
+            agent: None,
+            round: 1,
+            commit: None,
+            summary: "Bien.".to_owned(),
+            findings: vec![Finding {
+                blocking: false,
+                quote: "cita".to_owned(),
+                problem: "P".to_owned(),
+                suggestion: "S".to_owned(),
+                since: None,
+            }],
+            resolved: Vec::new(),
+        };
+        let value = serde_json::to_value(&plain).unwrap();
+        assert!(value.get("commit").is_none());
+        assert!(value.get("resolved").is_none());
+        assert!(value["findings"][0].get("since").is_none());
     }
 
     #[test]

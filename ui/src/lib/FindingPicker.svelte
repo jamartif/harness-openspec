@@ -36,6 +36,9 @@
           {#if (finding.reviewers?.length ?? 0) > 1}
             <span class="finding-reviewers">({joinReviewers(finding.reviewers!)})</span>
           {/if}
+          {#if finding.since !== undefined}
+            <span class="finding-since">Pendiente desde la ronda {finding.since}</span>
+          {/if}
         </span>
       </label>
     {/each}
@@ -81,7 +84,8 @@
     color: var(--ojo);
   }
 
-  .finding-reviewers {
+  .finding-reviewers,
+  .finding-since {
     margin-left: 4px;
     color: var(--tenue);
   }

@@ -156,6 +156,9 @@
 
   const shownReviews = $derived(latestReviews(reviews, agents));
   const findings = $derived(latestFindings(reviews, agents));
+  const resolved = $derived(
+    shownReviews.flatMap((review) => review.resolved ?? []),
+  );
 </script>
 
 <section class="reviews" aria-label={title}>
@@ -186,7 +189,7 @@
               {finding.blocking ? 'Bloqueante' : 'Menor'} · {joinReviewers(finding.reviewers!)}
             {:else}
               {finding.blocking ? 'Bloqueante' : 'Menor'}
-            {/if}
+            {/if}{#if finding.since !== undefined}{` · Pendiente desde la ronda ${finding.since}`}{/if}
           </p>
           <p><span class="label">Cita:</span> <InlineText text={finding.quote} /></p>
           <p><span class="label">Problema:</span> <InlineText text={finding.problem} /></p>
@@ -216,6 +219,18 @@
     </ul>
   {:else if shownReviews.length > 0}
     <p class="muted">Sin hallazgos.</p>
+  {/if}
+
+  {#if resolved.length > 0}
+    <details class="finding-variants resolved-findings">
+      <summary>Resueltos en esta ronda ({resolved.length})</summary>
+      {#each resolved as item, index (index)}
+        <div class="finding-variant">
+          <p><InlineText text={item.problem} /></p>
+          <p class="resolved-note"><InlineText text={item.note} /></p>
+        </div>
+      {/each}
+    </details>
   {/if}
 </section>
 
@@ -317,5 +332,10 @@
     color: var(--tenue);
     font-size: 12.5px;
     font-weight: 600;
+  }
+
+  .resolved-note {
+    color: var(--tenue);
+    font-size: 12.5px;
   }
 </style>

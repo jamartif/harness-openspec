@@ -413,6 +413,28 @@ Terminado: `polish-review-and-limits`
 
 **Comprobado en la ventana** (25-12-2026, con Codex y OpenCode): sobre una ejecución real con tres revisores, los hallazgos repetidos se agruparon mostrando los revisores coincidentes y «Otra redacción (1)»; en una petición que pedía un esquema externo no presente en el repositorio, el redactor separó el dato externo en `unverified` y la ventana lo destacó en «1 dato sin comprobar» y en la barra de decisión, sin desbordes entre 480 y 1000 px. Corregido al verlo: el botón «Ver» del aviso solo aparece cuando no se está ya en la pestaña «Resumen».
 
+#### 6.6 Revisión de seguimiento
+
+Terminado: `add-follow-up-reviews`
+
+Al rehacer una propuesta, el revisor de diseño volvía a leerlo todo: en una petición de Ariadna, las rondas 2 a 5 costaron 8,22 $ de 17,45 $. Desde la segunda ronda recibe lo que ha cambiado y los hallazgos anteriores. La app conserva los que sigan abiertos.
+
+**Medido** (25-12-2026, rondas guardadas de Ariadna): la ronda repetida baja de unos 1,92 $ a 1,19 $. Un primer texto ahorraba un 65 %, pero dejó pasar un bloqueante una de dos veces y se descartó. La muestra es pequeña: hay que vigilarlo en uso real.
+
+**Comprobado en la ventana** (25-12-2026, con Claude Sonnet y Codex): un hallazgo pendiente conserva su ronda y se puede marcar; al corregirlo aparece como resuelto con su motivo. La prueba descubrió que un cambio pequeño en una propuesta corta acababa en revisión entera; ahora se decide por la parte de texto nuevo.
+
+**Mapa de código, probado y aparcado:** un índice local de archivos y símbolos para el redactor ahorraba un 28 % en la primera redacción, pero cerca de un 7 % por petición.
+
+#### 6.7 Siguientes mejoras
+
+Salen de las tres primeras peticiones reales, en este orden:
+
+1. Redactar mientras se comprueba el estado de partida: hoy se esperan unos 3 minutos.
+2. Descartar un hallazgo («No es un problema») para que no vuelva en la siguiente ronda.
+3. Rehacer la propuesta sin revisarla otra vez cuando el cambio es pequeño.
+4. Ver lo gastado y lo que suele costar otra ronda al pedir cambios.
+5. Decir al redactor que un requisito no puede pasar de 500 caracteres: un modelo ligero falló dos veces por eso y la ejecución se detuvo.
+
 ### Fase 7 — Integraciones
 
 #### 7.1 Leer tareas de Azure DevOps

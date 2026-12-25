@@ -19,8 +19,8 @@ pub use drift::{
 };
 pub use engine::{Decision, Engine, NewRun, Scope, ScopeChoice};
 pub use findings::{
-    extended_tests, is_env_file, is_test_path, merge_findings, modified_tests, review_schema,
-    validate_findings, ReviewOutput,
+    apply_follow_up, extended_tests, follow_up_schema, is_env_file, is_test_path, merge_findings,
+    modified_tests, review_schema, validate_findings, PreviousAnswer, ReviewOutput,
 };
 pub use harness_knowledge::{Fragment, Unreadable, UnreadableReason};
 pub use harness_skills::{
@@ -31,9 +31,9 @@ pub use model::{
     is_valid_id, new_id, now_rfc3339, AgentKind, AgentOverride, Alternative, ApprovalView,
     AttemptRecord, CallRecord, Change, Check, CheckResult, CoreError, Depth, Diagnosis, Document,
     Event, EventKind, Feedback, Finding, Help, Knowledge, KnowledgeFragment, Models, Overview,
-    Phase, ProjectConfig, Pushed, Reproduction, ResultSummary, Review, ReviewKind, ReviewStage,
-    Role, Run, RunAgent, RunKind, RunSkill, ScopeDecision, ScopeProposal, ScopeQuestion, Scoping,
-    SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
+    Phase, ProjectConfig, Pushed, Reproduction, ResolvedFinding, ResultSummary, Review, ReviewKind,
+    ReviewStage, Role, Run, RunAgent, RunKind, RunSkill, ScopeDecision, ScopeProposal,
+    ScopeQuestion, Scoping, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
@@ -46,7 +46,8 @@ pub use prompts::{
     draft_with_scope, drift, format_approved_scope, format_base, format_checks, format_documents,
     format_files, format_scope_documents, implement, implement_failure, render, reproduce,
     reproduction_note, review, review_agent_diff, review_agent_spec, review_design_full,
-    review_reproduction, scope, scope_feedback_from_comment, search_documents,
+    review_design_full_follow_up, review_reproduction, review_with_follow_up, scope,
+    scope_feedback_from_comment, search_documents,
 };
 pub use spec_changes::{check_delta_targets, spec_changes, SpecChange, SpecChangeKind};
 pub use store::{RunLock, Store};

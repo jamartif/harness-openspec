@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use harness_agents::{Access, AgentError, AgentReply, ExecCli, ModelChoice, SearchDirs, Usage};
 use harness_core::engine::Limits;
 use harness_core::{
-    Check, CoreError, Decision, DraftOutput, DraftSpec, DraftTask, Engine, NewRun, Overview, Phase,
-    ProjectConfig, ReviewKind, Role, Run, Scope, Store,
+    Check, CoreError, Decision, DraftOutput, DraftSpec, DraftTask, Engine, EventKind, NewRun,
+    Overview, Phase, ProjectConfig, ReviewKind, Role, Run, Scope, Store,
 };
 use harness_workspace::Workspace;
-use serde_json::json;
+use serde_json::{json, Value};
 use tempfile::tempdir;
 use tokio::sync::{Barrier, Notify};
 use tokio_util::sync::CancellationToken;
@@ -2333,6 +2333,645 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
         .lines()
         .any(|line| line.starts_with("openspec/changes/limitar-descuento/")));
     assert!(git_ok(&repo, &["show", &format!("{branch}:src/app.js")]).contains("Math.max"));
+}
+
+fn queue_two_round_design(
+    fixture: &Fixture,
+    first_proposal: &str,
+    second_proposal: &str,
+    first_design: Value,
+    second_design: Value,
+) -> String {
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json_with_proposal(
+            "mejorar-carrito",
+            "Primera",
+            first_proposal,
+            vec![task_json("Uno", "Haz la tarea.", &["src/app.js"])],
+        ),
+    );
+    fixture
+        .runner
+        .reply_json("comprehension", review_json("Se entiende.", vec![]));
+    fixture.runner.reply_json("design", first_design);
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json_with_proposal(
+            "otro-id-ignorado",
+            "Segunda",
+            second_proposal,
+            vec![task_json("Uno", "Haz la tarea.", &["src/app.js"])],
+        ),
+    );
+    fixture
+        .runner
+        .reply_json("comprehension", review_json("Se entiende.", vec![]));
+    fixture.runner.reply_json("design", second_design);
+    id
+}
+
+fn schema_requires_previous(schema: &Value) -> bool {
+    schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|value| value == "previous")
+}
+
+#[tokio::test]
+async fn segunda_ronda_da_seguimiento_al_revisor_de_diseno_y_no_a_los_demas() {
+    let fixture = Fixture::with_config();
+    let first_design = review_json(
+        "Hay dos cosas.",
+        vec![
+            value_finding(
+                true,
+                "El sistema SHALL aplicar una mejora.",
+                "Problema 1",
+                "Detalla el comportamiento",
+            ),
+            value_finding(false, "Haz la tarea.", "Problema 2", "Concreta la tarea"),
+        ],
+    );
+    let mut second_design = review_json(
+        "Queda un detalle menor.",
+        vec![finding_json(false, "Segunda propuesta corregida.")],
+    );
+    second_design["previous"] = json!([
+        {"number": 1, "resolved": true, "note": "Ahora está detallado."},
+        {"number": 2, "resolved": true, "note": "La tarea ya es concreta."}
+    ]);
+    let id = queue_two_round_design(
+        &fixture,
+        "## Why\n\nPrimera propuesta.\n",
+        "## Why\n\nSegunda propuesta corregida.\n",
+        first_design,
+        second_design,
+    );
+
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+
+    let reviews_root = fixture.store.reviews_dir(&id).unwrap();
+    let round1_design = list_files(&reviews_root.join("1-design"));
+    assert!(!round1_design.contains(&"anteriores.md".to_owned()));
+    assert!(!round1_design.contains(&"cambios.diff".to_owned()));
+    let round2_design = list_files(&reviews_root.join("2-design"));
+    assert!(round2_design.contains(&"proposal.md".to_owned()));
+    assert!(round2_design.contains(&"anteriores.md".to_owned()));
+    assert!(round2_design.contains(&"cambios.diff".to_owned()));
+    assert_eq!(
+        fs::read_to_string(reviews_root.join("2-design/anteriores.md")).unwrap(),
+        concat!(
+            "# Hallazgos de la revisión anterior\n\n",
+            "## 1. Bloqueante\n\n",
+            "Cita: «El sistema SHALL aplicar una mejora.»\n\n",
+            "Problema 1\n\n",
+            "Sugerencia: Detalla el comportamiento\n\n",
+            "## 2. No bloqueante\n\n",
+            "Cita: «Haz la tarea.»\n\n",
+            "Problema 2\n\n",
+            "Sugerencia: Concreta la tarea\n"
+        )
+    );
+    let diff = fs::read_to_string(reviews_root.join("2-design/cambios.diff")).unwrap();
+    assert!(
+        diff.contains("diff --git a/proposal.md b/proposal.md"),
+        "{diff}"
+    );
+    assert!(diff.contains("-Primera propuesta."), "{diff}");
+    assert!(diff.contains("+Segunda propuesta corregida."), "{diff}");
+    assert!(
+        !diff.contains("openspec/changes/mejorar-carrito/"),
+        "{diff}"
+    );
+
+    for folder in ["1-comprehension", "2-comprehension"] {
+        let files = list_files(&reviews_root.join(folder));
+        assert!(!files.contains(&"anteriores.md".to_owned()), "{files:?}");
+        assert!(!files.contains(&"cambios.diff".to_owned()), "{files:?}");
+    }
+
+    let design_requests = fixture.runner.requests_for("design");
+    assert_eq!(design_requests.len(), 2);
+    assert_eq!(
+        design_requests[0].prompt,
+        harness_core::review(ReviewKind::Design).unwrap()
+    );
+    assert_eq!(
+        design_requests[1].prompt,
+        harness_core::review_with_follow_up(ReviewKind::Design, true).unwrap()
+    );
+    assert!(!schema_requires_previous(
+        design_requests[0].schema.as_ref().unwrap()
+    ));
+    assert!(schema_requires_previous(
+        design_requests[1].schema.as_ref().unwrap()
+    ));
+    let comprehension_requests = fixture.runner.requests_for("comprehension");
+    assert_eq!(comprehension_requests.len(), 2);
+    for request in &comprehension_requests {
+        assert_eq!(
+            request.prompt,
+            harness_core::review(ReviewKind::Comprehension).unwrap()
+        );
+        assert_eq!(
+            request.schema.as_ref().unwrap(),
+            &harness_core::review_schema()
+        );
+    }
+
+    let round2: Vec<_> = done
+        .spec_reviews
+        .iter()
+        .filter(|review| review.round == 2)
+        .collect();
+    assert_eq!(round2.len(), 2);
+    assert!(done
+        .spec_reviews
+        .iter()
+        .all(|review| review.commit.is_some()));
+    let round2_design_review = round2
+        .iter()
+        .find(|review| review.kind == ReviewKind::Design)
+        .unwrap();
+    assert_eq!(round2_design_review.commit.as_deref(), done.head.as_deref());
+    assert_eq!(round2_design_review.findings.len(), 1);
+    assert_eq!(
+        round2_design_review.findings[0].quote,
+        "Segunda propuesta corregida."
+    );
+    assert_eq!(round2_design_review.findings[0].since, None);
+    assert!(!round2_design_review.findings[0].blocking);
+    assert_eq!(round2_design_review.resolved.len(), 2);
+    assert_eq!(round2_design_review.resolved[0].problem, "Problema 1");
+    assert!(round2_design_review.resolved[0].blocking);
+    assert_eq!(round2_design_review.resolved[0].since, 1);
+    assert_eq!(
+        round2_design_review.resolved[0].note,
+        "Ahora está detallado."
+    );
+    assert_eq!(round2_design_review.resolved[1].problem, "Problema 2");
+    assert!(!round2_design_review.resolved[1].blocking);
+}
+
+fn value_finding(blocking: bool, quote: &str, problem: &str, suggestion: &str) -> Value {
+    json!({
+        "blocking": blocking,
+        "quote": quote,
+        "problem": problem,
+        "suggestion": suggestion,
+    })
+}
+
+#[tokio::test]
+async fn cita_solo_en_anteriores_o_cambios_deja_de_bloquear() {
+    let fixture = Fixture::with_config();
+    let first_design = review_json(
+        "Hay un bloqueante.",
+        vec![value_finding(
+            true,
+            "Primera propuesta",
+            "Problema anterior",
+            "Corrige la propuesta",
+        )],
+    );
+    let mut second_design = review_json(
+        "Hay dos bloqueantes citados.",
+        vec![
+            finding_json(true, "TEXTO-SOLO-EN-LA-DIFERENCIA-VIEJO"),
+            finding_json(true, "Primera propuesta"),
+        ],
+    );
+    second_design["previous"] = json!([
+        {"number": 1, "resolved": true, "note": "Ya se corrigió."}
+    ]);
+    let id = queue_two_round_design(
+        &fixture,
+        "## Why\n\nPrimera propuesta con TEXTO-SOLO-EN-LA-DIFERENCIA-VIEJO.\n",
+        "## Why\n\nSegunda propuesta corregida.\n",
+        first_design,
+        second_design,
+    );
+
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let round2_design = done
+        .spec_reviews
+        .iter()
+        .find(|review| review.round == 2 && review.kind == ReviewKind::Design)
+        .unwrap();
+    assert_eq!(round2_design.findings.len(), 2);
+    assert!(round2_design
+        .findings
+        .iter()
+        .all(|finding| !finding.blocking));
+    assert_eq!(round2_design.resolved.len(), 1);
+}
+
+#[tokio::test]
+async fn ejecucion_anterior_sin_commit_hace_revision_entera() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json(
+            "cambio",
+            "Cambio",
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        ),
+    );
+    fixture.push_happy_reviews();
+    let first = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(first.phase, Phase::AwaitingSpec);
+    assert!(first
+        .spec_reviews
+        .iter()
+        .all(|review| review.commit.is_some()));
+
+    let mut state = fixture.store.load(&id).unwrap();
+    for review in &mut state.spec_reviews {
+        review.commit = None;
+    }
+    state.phase = Phase::ReviewingSpec;
+    fixture.store.save(&state).unwrap();
+    fixture.push_happy_reviews();
+
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let design_requests = fixture.runner.requests_for("design");
+    assert_eq!(design_requests.len(), 2);
+    assert_eq!(
+        design_requests[1].prompt,
+        harness_core::review(ReviewKind::Design).unwrap()
+    );
+    assert!(!schema_requires_previous(
+        design_requests[1].schema.as_ref().unwrap()
+    ));
+    let files = list_files(&fixture.store.reviews_dir(&id).unwrap().join("2-design"));
+    assert!(!files.contains(&"anteriores.md".to_owned()));
+    assert!(!files.contains(&"cambios.diff".to_owned()));
+    let events = events_text(&fixture.store, &id);
+    assert!(
+        !events.contains("No se pudo calcular la diferencia"),
+        "{events}"
+    );
+}
+
+#[tokio::test]
+async fn fallo_al_calcular_la_diferencia_hace_revision_entera_y_avisa() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json(
+            "cambio",
+            "Cambio",
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        ),
+    );
+    fixture.push_happy_reviews();
+    let first = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(first.phase, Phase::AwaitingSpec);
+
+    let mut state = fixture.store.load(&id).unwrap();
+    for review in &mut state.spec_reviews {
+        if review.kind == ReviewKind::Design {
+            review.commit = Some("no-existe-este-commit".to_owned());
+        }
+    }
+    state.phase = Phase::ReviewingSpec;
+    fixture.store.save(&state).unwrap();
+    fixture.push_happy_reviews();
+
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let design_requests = fixture.runner.requests_for("design");
+    assert_eq!(design_requests.len(), 2);
+    assert_eq!(
+        design_requests[1].prompt,
+        harness_core::review(ReviewKind::Design).unwrap()
+    );
+    let files = list_files(&fixture.store.reviews_dir(&id).unwrap().join("2-design"));
+    assert!(!files.contains(&"anteriores.md".to_owned()));
+    assert!(!files.contains(&"cambios.diff".to_owned()));
+    let events = fixture.store.events(&id).unwrap();
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::Info
+                && event
+                    .message
+                    .contains("No se pudo calcular la diferencia con la revisión anterior")
+        }),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn propuesta_reescrita_casi_entera_hace_revision_entera() {
+    let fixture = Fixture::with_config();
+    let large = format!(
+        "## Why\n\n{}\n",
+        "La propuesta nueva lo explica todo de otra manera. ".repeat(200)
+    );
+    let first_design = review_json(
+        "Hay un bloqueante.",
+        vec![finding_json(true, "El sistema SHALL aplicar una mejora.")],
+    );
+    let id = queue_two_round_design(
+        &fixture,
+        "## Why\n\nCorta.\n",
+        &large,
+        first_design,
+        review_json("Bien.", vec![]),
+    );
+
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let design_requests = fixture.runner.requests_for("design");
+    assert_eq!(design_requests.len(), 2);
+    assert_eq!(
+        design_requests[1].prompt,
+        harness_core::review(ReviewKind::Design).unwrap()
+    );
+    assert!(!schema_requires_previous(
+        design_requests[1].schema.as_ref().unwrap()
+    ));
+    let files = list_files(&fixture.store.reviews_dir(&id).unwrap().join("2-design"));
+    assert!(!files.contains(&"anteriores.md".to_owned()));
+    assert!(!files.contains(&"cambios.diff".to_owned()));
+    let round2_design = done
+        .spec_reviews
+        .iter()
+        .find(|review| review.round == 2 && review.kind == ReviewKind::Design)
+        .unwrap();
+    assert!(round2_design.findings.is_empty());
+    assert!(round2_design.resolved.is_empty());
+}
+
+#[tokio::test]
+async fn diferencia_vacia_permite_seguimiento() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json(
+            "cambio",
+            "Cambio",
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        ),
+    );
+    fixture.push_happy_reviews();
+    let first = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(first.phase, Phase::AwaitingSpec);
+
+    let mut state = fixture.store.load(&id).unwrap();
+    state.phase = Phase::ReviewingSpec;
+    fixture.store.save(&state).unwrap();
+    fixture.push_happy_reviews();
+
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let design_requests = fixture.runner.requests_for("design");
+    assert_eq!(design_requests.len(), 2);
+    assert_eq!(
+        design_requests[1].prompt,
+        harness_core::review_with_follow_up(ReviewKind::Design, true).unwrap()
+    );
+    assert!(schema_requires_previous(
+        design_requests[1].schema.as_ref().unwrap()
+    ));
+    let reviews_root = fixture.store.reviews_dir(&id).unwrap();
+    let files = list_files(&reviews_root.join("2-design"));
+    assert!(files.contains(&"anteriores.md".to_owned()));
+    assert!(files.contains(&"cambios.diff".to_owned()));
+    assert_eq!(
+        fs::read_to_string(reviews_root.join("2-design/cambios.diff")).unwrap(),
+        ""
+    );
+    assert_eq!(
+        fs::read_to_string(reviews_root.join("2-design/anteriores.md")).unwrap(),
+        "# Hallazgos de la revisión anterior\n\nLa revisión anterior no dejó hallazgos.\n"
+    );
+}
+
+#[tokio::test]
+async fn propuesta_rehecha_tras_escribir_codigo_hace_revision_entera() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json(
+            "cambio",
+            "Cambio",
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        ),
+    );
+    fixture.push_happy_reviews();
+    let first = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(first.phase, Phase::AwaitingSpec, "help: {:?}", first.help);
+
+    let tree = fixture.engine.approval_tree(&id).await.unwrap();
+    let approved = fixture
+        .engine
+        .decide(&id, Decision::Approve { tree })
+        .await
+        .unwrap();
+    assert_eq!(
+        approved.phase,
+        Phase::Implementing {
+            task: 0,
+            attempt: 1
+        }
+    );
+    fixture.runner.push(
+        "implementer",
+        FakeStep::Act {
+            action: Arc::new(|req| {
+                write_file(&req.cwd, "src/app.js", "export const total = 20;\n");
+            }),
+            reply: Ok(agent_reply_json(json!({"ok": true}))),
+        },
+    );
+    fixture.push_happy_diff();
+    let awaiting = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(
+        awaiting.phase,
+        Phase::AwaitingResult,
+        "help: {:?}",
+        awaiting.help
+    );
+    assert!(awaiting.result.is_some());
+
+    let result_tree = fixture.engine.approval_tree(&id).await.unwrap();
+    let decided = fixture
+        .engine
+        .decide(
+            &id,
+            Decision::RequestChanges {
+                tree: result_tree,
+                comment: "Cambia la propuesta.".to_owned(),
+                scope: Scope::Spec,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(decided.phase, Phase::Drafting);
+    assert!(decided.spec_feedback.as_ref().unwrap().after_code);
+
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json(
+            "cambio",
+            "Cambio corregido",
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        ),
+    );
+    fixture.push_happy_reviews();
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let design_requests = fixture.runner.requests_for("design");
+    assert_eq!(design_requests.len(), 2);
+    assert_eq!(
+        design_requests[1].prompt,
+        harness_core::review(ReviewKind::Design).unwrap()
+    );
+    assert!(!schema_requires_previous(
+        design_requests[1].schema.as_ref().unwrap()
+    ));
+    let files = list_files(&fixture.store.reviews_dir(&id).unwrap().join("2-design"));
+    assert!(!files.contains(&"anteriores.md".to_owned()));
+    assert!(!files.contains(&"cambios.diff".to_owned()));
+}
+
+#[tokio::test]
+async fn propuesta_corregida_tras_una_implementacion_a_medias_hace_revision_entera() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    let draft = |title: &str| {
+        draft_json(
+            "cambio",
+            title,
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        )
+    };
+    fixture.runner.reply_json("drafter", draft("Cambio"));
+    fixture.push_happy_reviews();
+    let mut saved = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(saved.phase, Phase::AwaitingSpec, "help: {:?}", saved.help);
+    saved.phase = Phase::NeedsHelp;
+    saved.help = Some(harness_core::Help {
+        reason: "Falló".to_owned(),
+        detail: "Salida".to_owned(),
+        resume_phase: Phase::Implementing {
+            task: 0,
+            attempt: 2,
+        },
+        token_limit: false,
+    });
+    saved.attempts.push(harness_core::AttemptRecord {
+        choice: saved.models.implementer.clone(),
+        implementer: saved.models.implementer.clone(),
+        attempt: 1,
+        escalated: false,
+        passed: false,
+    });
+    fixture.store.save(&saved).unwrap();
+    fixture.engine.revise(&id, "Corrígelo").await.unwrap();
+
+    fixture.runner.reply_json("drafter", draft("Corregido"));
+    fixture.push_happy_reviews();
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let files = list_files(&fixture.store.reviews_dir(&id).unwrap().join("2-design"));
+    assert!(!files.contains(&"anteriores.md".to_owned()));
+}
+
+#[tokio::test]
+async fn bloqueante_anterior_sin_respuesta_sigue_pendiente_con_su_ronda() {
+    let fixture = Fixture::with_config();
+    let first_design = review_json(
+        "Hay un bloqueante.",
+        vec![value_finding(
+            true,
+            "El sistema SHALL aplicar una mejora.",
+            "Falta precisión",
+            "Detalla",
+        )],
+    );
+    let id = queue_two_round_design(
+        &fixture,
+        "## Why\n\nPrimera propuesta.\n",
+        "## Why\n\nSegunda propuesta corregida.\n",
+        first_design,
+        review_json("No digo nada de lo anterior.", vec![]),
+    );
+
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let round2_design = done
+        .spec_reviews
+        .iter()
+        .find(|review| review.round == 2 && review.kind == ReviewKind::Design)
+        .unwrap();
+    assert_eq!(round2_design.findings.len(), 1);
+    assert!(round2_design.findings[0].blocking);
+    assert_eq!(
+        round2_design.findings[0].quote,
+        "El sistema SHALL aplicar una mejora."
+    );
+    assert_eq!(round2_design.findings[0].problem, "Falta precisión");
+    assert_eq!(round2_design.findings[0].suggestion, "Detalla");
+    assert_eq!(round2_design.findings[0].since, Some(1));
+    assert!(round2_design.resolved.is_empty());
+}
+
+#[tokio::test]
+async fn hallazgo_anterior_resuelto_se_guarda_con_su_motivo() {
+    let fixture = Fixture::with_config();
+    let first_design = review_json(
+        "Hay un bloqueante.",
+        vec![value_finding(
+            true,
+            "El sistema SHALL aplicar una mejora.",
+            "Falta precisión",
+            "Detalla",
+        )],
+    );
+    let mut second_design = review_json("Resuelto.", vec![]);
+    second_design["previous"] = json!([
+        {"number": 1, "resolved": true, "note": "Ahora dice cómo."}
+    ]);
+    let id = queue_two_round_design(
+        &fixture,
+        "## Why\n\nPrimera propuesta.\n",
+        "## Why\n\nSegunda propuesta corregida.\n",
+        first_design,
+        second_design,
+    );
+
+    let done = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let round2_design = done
+        .spec_reviews
+        .iter()
+        .find(|review| review.round == 2 && review.kind == ReviewKind::Design)
+        .unwrap();
+    assert!(round2_design.findings.is_empty());
+    assert_eq!(round2_design.resolved.len(), 1);
+    let resolved = &round2_design.resolved[0];
+    assert_eq!(resolved.problem, "Falta precisión");
+    assert!(resolved.blocking);
+    assert_eq!(resolved.since, 1);
+    assert_eq!(resolved.note, "Ahora dice cómo.");
 }
 
 fn shell_quote(value: &str) -> String {

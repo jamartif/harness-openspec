@@ -23,6 +23,7 @@ const DRAFT_BUG: &str = include_str!("../prompts/draft-bug.md");
 const REVIEW_COMPREHENSION: &str = include_str!("../prompts/review-comprehension.md");
 const REVIEW_DESIGN: &str = include_str!("../prompts/review-design.md");
 const REVIEW_DESIGN_FULL: &str = include_str!("../prompts/review-design-full.md");
+const REVIEW_FOLLOW_UP: &str = include_str!("../prompts/review-follow-up.md");
 const REVIEW_SIMPLICITY: &str = include_str!("../prompts/review-simplicity.md");
 const REVIEW_READINESS: &str = include_str!("../prompts/review-readiness.md");
 const SCOPE: &str = include_str!("../prompts/scope.md");
@@ -453,17 +454,41 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
-/// Prompt de un revisor según el tipo de revisión.
-pub fn review(kind: ReviewKind) -> Result<String, CoreError> {
-    let template = match kind {
+fn render_review(template: &str, follow_up: bool) -> Result<String, CoreError> {
+    let rules = if follow_up {
+        format!(
+            "{}\n\n{}",
+            REVIEW_FOLLOW_UP.trim_end(),
+            REVIEW_RULES.trim_end()
+        )
+    } else {
+        REVIEW_RULES.trim_end().to_owned()
+    };
+    render(template, &[("rules", &rules)])
+}
+
+fn review_template(kind: ReviewKind) -> &'static str {
+    match kind {
         ReviewKind::Comprehension => REVIEW_COMPREHENSION,
         ReviewKind::Design => REVIEW_DESIGN,
         ReviewKind::Diff => REVIEW_DIFF,
         ReviewKind::Simplicity => REVIEW_SIMPLICITY,
         ReviewKind::Readiness => REVIEW_READINESS,
         ReviewKind::Custom => REVIEW_AGENT_SPEC,
-    };
-    render(template, &[("rules", REVIEW_RULES.trim_end())])
+    }
+}
+
+/// Prompt de un revisor según el tipo de revisión.
+pub fn review(kind: ReviewKind) -> Result<String, CoreError> {
+    render_review(review_template(kind), false)
+}
+
+/// Prompt de un revisor; el de diseño antepone el encargo de seguimiento.
+pub fn review_with_follow_up(kind: ReviewKind, follow_up: bool) -> Result<String, CoreError> {
+    render_review(
+        review_template(kind),
+        follow_up && kind == ReviewKind::Design,
+    )
 }
 
 /// Prompt de un revisor propio de la propuesta.
@@ -479,6 +504,11 @@ pub fn review_agent_diff() -> Result<String, CoreError> {
 /// Prompt del revisor de diseño en la revisión completa.
 pub fn review_design_full() -> Result<String, CoreError> {
     render(REVIEW_DESIGN_FULL, &[("rules", REVIEW_RULES.trim_end())])
+}
+
+/// Prompt del revisor de diseño en la revisión completa con seguimiento.
+pub fn review_design_full_follow_up() -> Result<String, CoreError> {
+    render_review(REVIEW_DESIGN_FULL, true)
 }
 
 /// Prompt del revisor de reproducción.
@@ -804,6 +834,7 @@ mod tests {
             quote: "total negativo".to_owned(),
             problem: "Falla con descuentos".to_owned(),
             suggestion: "Limita a cero.".to_owned(),
+            since: None,
         };
         let review_text = draft_feedback_from_findings("envio-gratis", &[finding]);
         assert!(review_text.starts_with(
@@ -1032,6 +1063,7 @@ mod tests {
             REPRODUCE,
             DRIFT,
             SEARCH_DOCUMENTS,
+            REVIEW_FOLLOW_UP,
         ] {
             assert!(!text.contains("EGM"));
             assert!(!text.contains("elephant-goldfish-model"));
@@ -1157,5 +1189,53 @@ mod tests {
         assert!(review.contains("salida.txt"));
         assert!(review.contains("REGLAS DE LOS HALLAZGOS"));
         assert!(!review.contains("{{"));
+    }
+
+    #[test]
+    fn sin_seguimiento_los_prompts_de_diseno_son_identicos_a_los_de_antes() {
+        let old_design = render(REVIEW_DESIGN, &[("rules", REVIEW_RULES.trim_end())]).unwrap();
+        let old_full = render(REVIEW_DESIGN_FULL, &[("rules", REVIEW_RULES.trim_end())]).unwrap();
+        assert_eq!(review(ReviewKind::Design).unwrap(), old_design);
+        assert_eq!(review_design_full().unwrap(), old_full);
+        assert_eq!(
+            review_with_follow_up(ReviewKind::Design, false).unwrap(),
+            old_design
+        );
+        for kind in [
+            ReviewKind::Comprehension,
+            ReviewKind::Diff,
+            ReviewKind::Simplicity,
+            ReviewKind::Readiness,
+            ReviewKind::Custom,
+        ] {
+            assert_eq!(
+                review_with_follow_up(kind, true).unwrap(),
+                review(kind).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn el_encargo_de_seguimiento_va_entre_el_texto_del_revisor_y_las_reglas() {
+        let follow_up = REVIEW_FOLLOW_UP.trim_end();
+        assert!(follow_up.starts_with("ESTA ES UNA NUEVA RONDA\n"));
+        assert!(follow_up.ends_with(
+            "Un bloqueante en una parte que no ha cambiado sigue siendo un bloqueante: si lo ves, inclúyelo."
+        ));
+        for prompt in [
+            review_with_follow_up(ReviewKind::Design, true).unwrap(),
+            review_design_full_follow_up().unwrap(),
+        ] {
+            let block_at = prompt.find(follow_up).unwrap();
+            let rules_at = prompt.find("REGLAS DE LOS HALLAZGOS").unwrap();
+            assert!(block_at < rules_at);
+            let before_block = &prompt[..block_at];
+            let after_block = &prompt[rules_at..];
+            assert!(before_block.ends_with("\n\n"), "{prompt}");
+            assert!(prompt[block_at + follow_up.len()..].starts_with("\n\nREGLAS"));
+            assert!(after_block.starts_with(REVIEW_RULES.trim_end()));
+            assert!(!prompt.contains("{{"));
+            assert_eq!(prompt.matches("ESTA ES UNA NUEVA RONDA").count(), 1);
+        }
     }
 }

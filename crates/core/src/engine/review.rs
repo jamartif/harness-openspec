@@ -7,19 +7,22 @@ use std::path::{Path, PathBuf};
 use futures::future::join_all;
 use harness_skills::Snapshot;
 use harness_workspace::Workspace;
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::findings::validate_findings;
+use crate::findings::{apply_follow_up, follow_up_schema, review_schema, validate_findings};
 use crate::model::{
-    AgentKind, CoreError, Depth, Phase, Review, ReviewKind, ReviewStage, Role, Run, RunAgent,
+    AgentKind, CoreError, Depth, EventKind, Finding, Phase, Review, ReviewKind, ReviewStage, Role,
+    Run, RunAgent,
 };
 use crate::prompts::{
     format_approved_scope, review as review_prompt, review_agent_spec, review_design_full,
+    review_design_full_follow_up, review_with_follow_up,
 };
 
 use super::review_common::{
-    collect_change_files, collect_code_files, prepare_folder, run_reviewer, validation_files,
-    write_review_file,
+    added_bytes, collect_change_files, collect_code_files, filter_change_patch, prepare_folder,
+    previous_findings_markdown, run_reviewer_with_schema, validation_files, write_review_file,
 };
 use super::skills;
 use super::{reset_worktree, ws_help, Engine, PhaseError, PhaseResult};
@@ -29,12 +32,79 @@ struct Reviewer {
     suffix: String,
     label: String,
     prompt: Result<String, CoreError>,
+    schema: Value,
     /// Lo que ve en su carpeta y contra lo que se validan sus citas.
     files: Vec<(PathBuf, Vec<u8>)>,
+    /// Archivos que ve el revisor pero no sirven para validar citas.
+    extra_files: Vec<(PathBuf, Vec<u8>)>,
     /// Si recibe las skills activas para revisar.
     with_skills: bool,
     /// Agente propio que hace esta revisión.
     agent: Option<RunAgent>,
+    follow_up: bool,
+}
+
+/// Con más texto nuevo que esto, la propuesta se considera reescrita.
+const MAX_ADDED_PERCENT: usize = 60;
+
+struct FollowUp {
+    findings: Vec<Finding>,
+    round: u8,
+    patch: String,
+}
+
+async fn follow_up_context(
+    engine: &Engine,
+    run: &Run,
+    ws: &Workspace,
+    change_id: &str,
+    change_files: &[(PathBuf, Vec<u8>)],
+) -> PhaseResult<Option<FollowUp>> {
+    // `draft` limpia `spec_feedback` al terminar. Sin `result`, los intentos delatan
+    // una implementación que se detuvo a medias.
+    let after_code = run.result.is_some()
+        || !run.attempts.is_empty()
+        || run
+            .spec_feedback
+            .as_ref()
+            .is_some_and(|feedback| feedback.after_code);
+    if after_code {
+        return Ok(None);
+    }
+    let Some(previous) = run
+        .spec_reviews
+        .iter()
+        .rev()
+        .find(|review| review.kind == ReviewKind::Design && review.agent.is_none())
+    else {
+        return Ok(None);
+    };
+    let Some(commit) = previous.commit.as_deref() else {
+        return Ok(None);
+    };
+    let diff = match ws.diff(commit).await {
+        Ok(diff) => diff,
+        Err(err) => {
+            engine.event(
+                &run.id,
+                EventKind::Info,
+                &format!(
+                    "No se pudo calcular la diferencia con la revisión anterior; se hace una revisión entera: {err}"
+                ),
+            )?;
+            return Ok(None);
+        }
+    };
+    let patch = filter_change_patch(&diff.patch, change_id);
+    let current_bytes: usize = change_files.iter().map(|(_, bytes)| bytes.len()).sum();
+    if added_bytes(&patch) * 100 > current_bytes * MAX_ADDED_PERCENT {
+        return Ok(None);
+    }
+    Ok(Some(FollowUp {
+        findings: previous.findings.clone(),
+        round: previous.round,
+        patch,
+    }))
 }
 
 pub(super) async fn reviewing_spec(
@@ -83,6 +153,7 @@ pub(super) async fn reviewing_spec(
         .saturating_add(1);
 
     let change_entries = collect_change_files(engine, &run.id, &ws, &base, &change_id).await?;
+    let follow_up = follow_up_context(engine, run, &ws, &change_id, &change_entries).await?;
     let mut capabilities: Vec<String> = change_entries
         .iter()
         .filter_map(|(path, _)| {
@@ -168,25 +239,51 @@ pub(super) async fn reviewing_spec(
         }
         files
     };
+    let design_extra_files = follow_up
+        .as_ref()
+        .map(|follow_up| {
+            vec![
+                (
+                    PathBuf::from("anteriores.md"),
+                    previous_findings_markdown(&follow_up.findings).into_bytes(),
+                ),
+                (
+                    PathBuf::from("cambios.diff"),
+                    follow_up.patch.clone().into_bytes(),
+                ),
+            ]
+        })
+        .unwrap_or_default();
+    let design_schema = if follow_up.is_some() {
+        follow_up_schema()
+    } else {
+        review_schema()
+    };
 
     let mut reviewers = vec![Reviewer {
         kind: ReviewKind::Comprehension,
         suffix: "comprehension".to_owned(),
         label: "Revisor de comprensión".to_owned(),
         prompt: review_prompt(ReviewKind::Comprehension),
+        schema: review_schema(),
         files: comprehension,
+        extra_files: Vec::new(),
         with_skills: false,
         agent: None,
+        follow_up: false,
     }];
     match run.depth {
         Depth::Quick => reviewers.push(Reviewer {
             kind: ReviewKind::Design,
             suffix: "design".to_owned(),
             label: "Revisor de diseño".to_owned(),
-            prompt: review_prompt(ReviewKind::Design),
+            prompt: review_with_follow_up(ReviewKind::Design, follow_up.is_some()),
+            schema: design_schema,
             files: design_files.clone(),
+            extra_files: design_extra_files,
             with_skills: true,
             agent: None,
+            follow_up: follow_up.is_some(),
         }),
         Depth::Full => {
             let mut simplicity = design_files.clone();
@@ -200,27 +297,40 @@ pub(super) async fn reviewing_spec(
                     suffix: "simplicity".to_owned(),
                     label: "Revisor de simplicidad".to_owned(),
                     prompt: review_prompt(ReviewKind::Simplicity),
+                    schema: review_schema(),
                     files: simplicity,
+                    extra_files: Vec::new(),
                     with_skills: false,
                     agent: None,
+                    follow_up: false,
                 },
                 Reviewer {
                     kind: ReviewKind::Design,
                     suffix: "design".to_owned(),
                     label: "Revisor de diseño".to_owned(),
-                    prompt: review_design_full(),
+                    prompt: if follow_up.is_some() {
+                        review_design_full_follow_up()
+                    } else {
+                        review_design_full()
+                    },
+                    schema: design_schema,
                     files: design_files.clone(),
+                    extra_files: design_extra_files,
                     with_skills: true,
                     agent: None,
+                    follow_up: follow_up.is_some(),
                 },
                 Reviewer {
                     kind: ReviewKind::Readiness,
                     suffix: "readiness".to_owned(),
                     label: "Revisor de preparación".to_owned(),
                     prompt: review_prompt(ReviewKind::Readiness),
+                    schema: review_schema(),
                     files: with_code,
+                    extra_files: Vec::new(),
                     with_skills: false,
                     agent: None,
+                    follow_up: false,
                 },
             ]);
         }
@@ -239,9 +349,12 @@ pub(super) async fn reviewing_spec(
             suffix: format!("agente-{}", index + 1),
             label: format!("Agente «{}»", agent.name),
             prompt: review_agent_spec(),
+            schema: review_schema(),
             files: design_files.clone(),
+            extra_files: Vec::new(),
             with_skills: false,
             agent: Some(agent.clone()),
+            follow_up: false,
         });
     }
 
@@ -254,6 +367,9 @@ pub(super) async fn reviewing_spec(
         let folder = reviews_root.join(format!("{round}-{}", reviewer.suffix));
         prepare_folder(&folder)?;
         for (rel, bytes) in &reviewer.files {
+            write_review_file(&folder, rel, bytes)?;
+        }
+        for (rel, bytes) in &reviewer.extra_files {
             write_review_file(&folder, rel, bytes)?;
         }
         let prompt = reviewer.prompt.as_ref().map_err(|err| {
@@ -282,13 +398,14 @@ pub(super) async fn reviewing_spec(
 
     let runs = join_all(reviewers.iter().zip(&prepared).map(
         |(reviewer, (folder, prompt, skill_names, choice))| {
-            run_reviewer(
+            run_reviewer_with_schema(
                 engine,
                 &run.id,
                 &reviewer.label,
                 reviewer.agent.as_ref().map(|agent| agent.name.as_str()),
                 folder,
                 prompt,
+                reviewer.schema.clone(),
                 choice.clone(),
                 skill_names,
                 cancel,
@@ -305,13 +422,25 @@ pub(super) async fn reviewing_spec(
         run.calls.extend(finished.records);
         match finished.outcome {
             Ok(output) => {
-                let findings = validate_findings(&output, &validation_files(&reviewer.files, None));
+                let validation = validation_files(&reviewer.files, None);
+                let new_findings = validate_findings(&output, &validation);
+                let (findings, resolved) = if reviewer.follow_up {
+                    let context = follow_up
+                        .as_ref()
+                        .expect("un revisor de seguimiento tiene contexto anterior");
+                    let answers = output.previous.as_deref().unwrap_or(&[]);
+                    apply_follow_up(&new_findings, &context.findings, context.round, answers)
+                } else {
+                    (new_findings, Vec::new())
+                };
                 reviews.push(Review {
                     kind: reviewer.kind,
                     agent: reviewer.agent.as_ref().map(|agent| agent.id.clone()),
                     round,
+                    commit: Some(head.clone()),
                     summary: output.summary,
                     findings,
+                    resolved,
                 });
             }
             Err(PhaseError::Cancelled) => cancelled = true,

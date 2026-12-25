@@ -9,7 +9,7 @@ use harness_skills::Snapshot;
 use harness_workspace::{ChangeStatus, Workspace};
 use tokio_util::sync::CancellationToken;
 
-use crate::findings::{is_env_file, merge_findings, validate_findings};
+use crate::findings::{is_env_file, merge_findings, review_schema, validate_findings};
 use crate::model::{
     AgentKind, EventKind, Finding, Phase, Review, ReviewKind, ReviewStage, Role, Run, Task,
 };
@@ -17,157 +17,11 @@ use crate::prompts::{review as review_prompt, review_agent_diff};
 
 use super::implement::build_result;
 use super::review_common::{
-    collect_change_files, collect_code_files, prepare_folder, run_reviewer, validation_files,
-    write_review_file,
+    collect_change_files, collect_code_files, prepare_folder, run_reviewer_with_schema,
+    section_paths, validation_files, write_review_file,
 };
 use super::skills;
 use super::{files_outside_openspec, restore_copy, ws_help, Engine, PhaseError, PhaseResult};
-
-fn unescape_git_path(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('"') => out.push('"'),
-            Some('\\') => out.push('\\'),
-            Some(digit @ '0'..='7') => {
-                let mut digits = String::new();
-                digits.push(digit);
-                for _ in 0..2 {
-                    if let Some(next) = chars.clone().next() {
-                        if ('0'..='7').contains(&next) {
-                            chars.next();
-                            digits.push(next);
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                if let Ok(byte) = u8::from_str_radix(&digits, 8) {
-                    out.push(byte as char);
-                } else {
-                    out.push_str(&digits);
-                }
-            }
-            Some(other) => out.push(other),
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
-fn git_path(raw: &str) -> String {
-    let trimmed = raw.trim_end();
-    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
-        unescape_git_path(&trimmed[1..trimmed.len() - 1])
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-fn split_git_header(rest: &str) -> Option<(&str, &str)> {
-    if rest.starts_with('"') {
-        let mut escaped = false;
-        let mut end = None;
-        for (index, ch) in rest.char_indices().skip(1) {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                end = Some(index);
-                break;
-            }
-        }
-        let end = end?;
-        let first = &rest[..=end];
-        let remainder = rest[end + 1..].trim_start();
-        if remainder.is_empty() {
-            return None;
-        }
-        let second = if remainder.starts_with('"') {
-            let mut escaped = false;
-            let mut second_end = None;
-            for (index, ch) in remainder.char_indices().skip(1) {
-                if escaped {
-                    escaped = false;
-                    continue;
-                }
-                if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    second_end = Some(index);
-                    break;
-                }
-            }
-            &remainder[..=second_end?]
-        } else {
-            remainder
-        };
-        return Some((first, second));
-    }
-    let index = rest.find(" b/")?;
-    Some((&rest[..index], &rest[index + 1..]))
-}
-
-fn add_prefixed_path(out: &mut Vec<String>, raw: &str, prefix: &str) {
-    let value = git_path(raw);
-    if value == "/dev/null" {
-        return;
-    }
-    if let Some(stripped) = value.strip_prefix(prefix) {
-        out.push(stripped.to_owned());
-    } else {
-        out.push(value);
-    }
-}
-
-fn section_paths(section: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in section.lines() {
-        let line = line.trim_end_matches('\r');
-        // Desde aquí es contenido: una línea borrada «-- x» parecería una cabecera.
-        if line.starts_with("@@ ") {
-            break;
-        }
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            if let Some((first, second)) = split_git_header(rest) {
-                add_prefixed_path(&mut out, first, "a/");
-                let value = git_path(second);
-                if let Some(stripped) = value.strip_prefix("b/") {
-                    out.push(stripped.to_owned());
-                } else if value != "/dev/null" {
-                    out.push(value);
-                }
-            }
-        } else if let Some(rest) = line.strip_prefix("--- ") {
-            add_prefixed_path(&mut out, rest, "a/");
-        } else if let Some(rest) = line.strip_prefix("+++ ") {
-            let value = git_path(rest);
-            if value != "/dev/null" {
-                if let Some(stripped) = value.strip_prefix("b/") {
-                    out.push(stripped.to_owned());
-                } else {
-                    out.push(value);
-                }
-            }
-        } else if let Some(rest) = line.strip_prefix("rename from ") {
-            out.push(git_path(rest));
-        } else if let Some(rest) = line.strip_prefix("rename to ") {
-            out.push(git_path(rest));
-        }
-    }
-    out
-}
 
 pub(super) fn strip_env_sections(patch: &str) -> String {
     let mut kept = String::new();
@@ -362,13 +216,14 @@ pub(super) async fn reviewing_diff(
     }
 
     let runs = join_all(jobs.iter().map(|job| {
-        run_reviewer(
+        run_reviewer_with_schema(
             engine,
             &run.id,
             &job.label,
             job.agent_name.as_deref(),
             &job.folder,
             &job.prompt,
+            review_schema(),
             job.choice.clone(),
             &job.skill_names,
             cancel,
@@ -394,8 +249,10 @@ pub(super) async fn reviewing_diff(
                     },
                     agent: job.agent_id.clone(),
                     round,
+                    commit: Some(head.clone()),
                     summary: output.summary,
                     findings,
+                    resolved: Vec::new(),
                 });
             }
             Err(PhaseError::Cancelled) => cancelled = true,
