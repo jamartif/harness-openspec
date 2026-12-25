@@ -126,7 +126,7 @@ check_salida_contiene() {
   local descripcion="$2"
   case "$OUTPUT" in
     *"$texto"*) pass "$descripcion" ;;
-    *) fail "$descripcion (no aparece «$texto» en: $OUTPUT)" ;;
+    *) fail "$descripcion (no aparece «${texto}» en: $OUTPUT)" ;;
   esac
 }
 
@@ -161,7 +161,7 @@ check_marca() {
   if [ "$marca" = "$esperada" ]; then
     pass "$descripcion"
   else
-    fail "$descripcion (marca «$marca»; se esperaba «$esperada»)"
+    fail "$descripcion (marca «${marca}»; se esperaba «${esperada}»)"
   fi
 }
 
@@ -296,12 +296,14 @@ reset_fake "id mala"
 export FAKE_ID="org.example.otro"
 run_package --destino "$DEST5"
 check_fallo "identificador distinto: termina con error"
+check_salida_contiene "«org.example.otro»" "identificador distinto: el mensaje dice cuál es"
 check_marca "$DEST5/Harness OpenSpec.app" "identidad buena" "identificador distinto: la app no cambia"
 
 reset_fake "version mala"
 export FAKE_VERSION="9.9.9"
 run_package --destino "$DEST5"
 check_fallo "versión distinta: termina con error"
+check_salida_contiene "«9.9.9»" "versión distinta: el mensaje dice cuál es"
 check_marca "$DEST5/Harness OpenSpec.app" "identidad buena" "versión distinta: la app no cambia"
 check_no_existe "$DEST5/Harness OpenSpec (anterior).app" "identidad: no deja versión anterior"
 check_sin_temporales "$DEST5" "identidad: sin carpetas temporales"

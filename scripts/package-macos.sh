@@ -110,7 +110,7 @@ else
   fi
   for orden in cargo npm; do
     if ! command -v "$orden" >/dev/null 2>&1; then
-      echo "Error: no se encuentra «$orden». Instálalo o añádelo al PATH (requisitos en README.md)." >&2
+      echo "Error: no se encuentra «${orden}». Instálalo o añádelo al PATH (requisitos en README.md)." >&2
       exit 1
     fi
   done
@@ -141,7 +141,7 @@ verificar_paquete() {
   app_id="$(plutil -extract CFBundleIdentifier raw "$info" 2>/dev/null || true)"
   app_version="$(plutil -extract CFBundleShortVersionString raw "$info" 2>/dev/null || true)"
   if [ "$app_id" != "$expected_id" ] || [ "$app_version" != "$expected_version" ]; then
-    echo "Error: el paquete tiene identificador «$app_id» y versión «$app_version»; se esperaban «$expected_id» y «$expected_version»." >&2
+    echo "Error: el paquete tiene identificador «${app_id}» y versión «${app_version}»; se esperaban «${expected_id}» y «${expected_version}»." >&2
     return 1
   fi
   return 0
