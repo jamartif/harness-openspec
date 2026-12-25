@@ -2,126 +2,147 @@
 
 # Harness OpenSpec
 
-Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el equipo y OpenSpec para llevar un cambio o un bug desde el contrato hasta una rama revisada. El plan completo está en [docs/PLAN.md](docs/PLAN.md).
+A macOS desktop app that uses the agent CLIs installed on your machine and OpenSpec to take a change or a bug from its contract to a reviewed branch. The full plan is in [docs/PLAN.md](docs/PLAN.md) (in Spanish).
 
-## Qué hace hoy
+The app's interface is in Spanish. This document quotes its labels as they appear on screen, with a translation.
 
-1. Añades una carpeta con un repositorio git. La app lee sus manifiestos y su integración continua y propone los comandos de preparación y las comprobaciones (por ejemplo, `npm test`); los revisas y guardas, junto con la rama de partida y el modelo de cada función, que eliges entre los que ofrece cada CLI instalada. Si el modelo admite varios niveles de esfuerzo, también eliges cuánto razona.
-2. Si quieres, indicas carpetas de **documentos** del proyecto (Markdown, texto, PDF con texto y DOCX). La app busca en ellas antes de redactar, la propuesta cita en qué se apoya y te avisa si un documento contradice al código. Los originales no se modifican.
-3. Eliges «Cambio» o «Bug» y lo escribes con tus palabras. Parte de la rama de la configuración, salvo que elijas otra en «Partir de» para esa petición. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación. En un cambio, tus comprobaciones se ejecutan mientras tanto sobre el código de partida, para saber qué fallaba ya. Para un cambio grande, elige la revisión «Completa»: primero apruebas el alcance y después revisan cuatro agentes (comprensión, simplicidad, diseño y preparación).
-4. Apruebas la propuesta o pides cambios, con un comentario o marcando hallazgos de la revisión (si varios revisores señalan lo mismo, aparecen agrupados). Si la propuesta se rehace, el revisor de diseño se centra en lo que ha cambiado, y cada hallazgo pendiente dice desde qué ronda lo está. Si un hallazgo no te importa, márcalo como «No es un problema»: deja de contar y los revisores no lo repiten; puedes deshacerlo. Para un retoque puedes marcar «No volver a revisarla»; la app te recuerda que nadie ha revisado esa versión y puedes pedir la revisión después. Al pedir cambios ves lo que llevas gastado y lo que costó la última ronda. Si el agente ha supuesto algo, puedes responder a cada duda y la propuesta se rehace con tus respuestas; si da por bueno algún dato externo sin haberlo podido comprobar, lo destaca aparte y junto al botón de aprobar. Si el cambio modifica una especificación, ves qué líneas se quitan y cuáles se añaden.
-5. Otro agente la implementa en una copia aparte, la app ejecuta tus comprobaciones y un revisor lee el diff. Una comprobación puede llevar una orden que la arregle, como `cargo fmt --all` para el formato: se ejecuta antes de comprobar, sin gastar otro intento del agente. Si una tarea falla dos veces, «Reintentar» conserva lo hecho y lo vuelve a comprobar antes de llamar al agente.
-6. Ves el diff completo y decides. Al aprobar se crea la rama `harness/<id>` en tu repositorio, sin merge y sin tocar la rama activa ni tus archivos.
-7. Si quieres, subes esa rama al remoto que elijas con tu sesión de git. La app nunca sube nada sin que lo pidas ni fuerza. En GitHub, la app crea además la *pull request* con tu sesión de `gh`: propone el título y la descripción, tú los revisas y confirmas, y después ves su estado, sus comprobaciones y sus revisiones. Si alguien la comenta o falla una comprobación en GitHub, «Corregir» te deja elegir qué arreglar, con el final del registro a la vista, y empieza una petición que parte de esa rama; al terminar, la subes a la misma *pull request*. En GitLab y Azure DevOps abre la página para crearla.
+## What it does today
 
-Con un **bug**, la propuesta lleva además el diagnóstico (qué se espera, qué ocurre y la causa). Después de aprobarla, lo primero que se escribe es un test que lo reproduce: la app comprueba que falla con el código actual y otro agente revisa que falle por ese motivo. El arreglo no puede cambiar ese test. Si no se puede automatizar, la propuesta explica por qué y tú decides.
+1. You add a folder that contains a git repository. The app reads its manifests and continuous integration setup, and suggests the setup commands and the checks (for example, `npm test`). You review and save them, along with the base branch and the model for each role, chosen from those each installed CLI offers. If a model supports several effort levels, you also choose how much it reasons.
+2. If you want, you point to folders of project **documents** (Markdown, text, PDFs with text and DOCX). The app searches them before drafting, the proposal cites what it relies on, and you get a warning if a document contradicts the code. The originals are never modified.
+3. You choose «Cambio» (change) or «Bug» and describe it in your own words. It starts from the configured branch unless you pick another one for that request in «Partir de» (start from). One agent drafts the proposal with OpenSpec and two others review it without knowing the conversation. For a change, your checks run meanwhile on the starting code, to find out what was already failing. For a large change, choose the «Completa» (full) review: you approve the scope first, and then four agents review it (comprehension, simplicity, design and readiness).
+4. You approve the proposal or request changes, with a comment or by selecting review findings.
+   - If several reviewers point out the same thing, their findings are grouped. If the proposal is redone, the design reviewer focuses on what changed, and each open finding shows the round it dates from.
+   - If a finding doesn't matter to you, mark it «No es un problema» (not a problem): it stops counting and reviewers don't repeat it. You can undo this.
+   - For a small tweak you can tick «No volver a revisarla» (don't review it again). The app reminds you that nobody has reviewed that version, and you can request the review later.
+   - When you request changes, you see what you have spent so far and what the last round cost.
+   - If the agent made assumptions, you can answer each question and the proposal is redone with your answers. If it relied on an external fact it couldn't check, that is highlighted separately and next to the approve button.
+   - If the change modifies a specification, you see which lines are removed and which are added.
+5. Another agent implements it in a separate copy, the app runs your checks and a reviewer reads the diff. A check can have a command that fixes it, such as `cargo fmt --all` for formatting: it runs before the check, without using up another agent attempt. If a task fails twice, «Reintentar» (retry) keeps the work done and checks it again before calling the agent.
+6. You see the complete diff and decide. Approving creates the `harness/<id>` branch in your repository, with no merge and without touching the active branch or your files.
+7. If you want, you push that branch to the remote you choose, using your git session. The app never pushes anything unless you ask, and never forces a push.
+   - On GitHub, the app also creates the pull request with your `gh` session: it suggests the title and description, you review and confirm them, and afterwards you see its state, checks and reviews.
+   - If someone comments on it or a check fails on GitHub, «Corregir» (fix) lets you choose what to fix, with the end of the log in view, and starts a request based on that branch. When it finishes, you push it to the same pull request.
+   - On GitLab and Azure DevOps, the app opens the page for creating the pull or merge request.
 
-Si una tarea falla dos veces y has elegido un **modelo de refuerzo**, ese modelo la intenta una vez más. Puede ser el mismo que implementa con más esfuerzo. Si no, o si también falla, la app se detiene y te deja reintentar, cambiar de modelo, corregir la propuesta o descartar.
+For a **bug**, the proposal also includes the diagnosis: what is expected, what happens and why. Once you approve it, the first thing written is a test that reproduces the bug. The app checks that it fails with the current code, and another agent reviews that it fails for that reason. The fix cannot change that test. If the bug can't be reproduced automatically, the proposal explains why and you decide.
 
-El color rosa señala siempre lo que espera tu decisión, y el icono del Dock muestra cuántas ejecuciones te esperan.
+If a task fails twice and you have chosen an **escalation model**, that model tries once more. It can be the same model that implements, with more effort. Without one, or if it also fails, the app stops and lets you retry, switch models, correct the proposal or discard the run.
 
-En la pantalla «Skills» de cada proyecto eliges qué **skills** acompañan a los agentes: las que ya tienes en Claude (también de sus plugins), Codex, Copilot u OpenCode, las del repositorio y las que crees o importes. Ninguna se activa sola: ves su contenido, su origen y lo que ocupa, y eliges si es para redactar, implementar o revisar (o sin función, reservada para los agentes propios que la elijan). La app entrega el texto, así que la misma sirve con cualquier CLI y no da permisos nuevos; sus scripts no se ejecutan. Se usa la copia que activaste hasta que decidas actualizarla.
+Pink always marks what is waiting for your decision, and the Dock icon shows how many runs are waiting for you.
 
-En la pantalla «Agentes» de cada proyecto puedes definir **agentes propios** —o partir de uno instalado en tus CLI, del repositorio o de otro proyecto— con nombre, instrucciones, modelo y las skills que elijas. Pueden implementar las tareas que toquen ciertas rutas en lugar del implementador habitual, o sumar su revisión a la propuesta, al resultado o a ambos, sin sustituir a los revisores de serie ni recibir permisos adicionales. En cada petición puedes dejar fuera alguno y, si falla, cambiar su modelo o seguir sin él.
+### Skills
 
-Puedes conectar un proyecto a **Azure DevOps** (token de solo lectura «Work Items: Read») o a **Jira Cloud** (correo de la cuenta y token de API; si lleva permisos, basta con «read:jira-work»), buscar una tarea o un bug y convertirlo en petición. Los tokens se guardan en el llavero de macOS y los agentes nunca los reciben.
+On each project's «Skills» screen you choose which **skills** accompany the agents: those you already have in Claude (including its plugins), Codex, Copilot or OpenCode, those in the repository, and those you create or import. None is enabled on its own. You see its content, origin and size, and choose whether it is for drafting, implementing or reviewing (or has no role, reserved for the custom agents that select it). The app supplies the text, so the same skill works with any CLI and grants no new permissions; its scripts are not run. The copy you enabled is used until you decide to update it.
 
-Puedes poner un **límite de tokens** por ejecución (incluidos los que informen las llamadas fallidas): al alcanzarlo se detiene entre tareas y decides si sigue. La pantalla «Uso» de cada proyecto compara los modelos: tareas hechas, cuántas a la primera, tokens y coste.
+### Custom agents
 
-La pantalla «Especificaciones» de cada proyecto compara, cuando tú lo pides, lo que dicen sus especificaciones con el código. Muestra cada diferencia con su cita y te prepara la petición para corregir el código o la especificación; no cambia nada por su cuenta.
+On each project's «Agentes» (agents) screen you can define **custom agents**, or start from one installed in your CLIs, in the repository or in another project. Each has a name, instructions, a model and the skills you choose. They can implement the tasks that touch certain paths instead of the usual implementer, or add their review to the proposal, the result or both, without replacing the built-in reviewers or getting extra permissions. For each request you can leave any of them out and, if one fails, change its model or continue without it.
 
-Puedes pausar o cerrar la app a mitad: al volver, «Continuar» repite solo el paso interrumpido. Los datos se guardan en `~/Library/Application Support/es.javiermartinez.harness-openspec`.
+### Azure DevOps and Jira
 
-Para ejecutar cambios necesitas `git`, `openspec` 2.4.x y las CLI elegidas con la sesión iniciada: **Claude**, **Codex**, **GitHub Copilot** y **OpenCode**. Puedes usar una distinta para redactar, revisar e implementar. Cada cambio gasta cuota de tus cuentas. Para crear *pull requests* en GitHub necesitas también `gh` con la sesión iniciada.
+You can connect a project to **Azure DevOps** (a read-only «Work Items: Read» token) or **Jira Cloud** (account email and API token; if the token has scopes, `read:jira-work` is enough), search for a task or a bug and turn it into a request. Tokens are stored in the macOS keychain and agents never receive them.
 
-**Riesgo:** las comprobaciones ejecutan código escrito por agentes con tus permisos, sin sandbox, y el código del proyecto se envía a los proveedores de los modelos elegidos.
+### Limits, usage and specifications
 
-## Qué está planificado
+You can set a **token limit** per run, which includes the tokens reported by failed calls. When a run reaches it, it stops between tasks and you decide whether it continues. Each project's «Uso» (usage) screen compares the models: tasks completed, how many at the first attempt, tokens and cost.
 
-Publicar comentarios y estados en Azure DevOps y Jira, siempre con confirmación. Consulta [docs/PLAN.md](docs/PLAN.md) para el alcance y las fases.
+Each project's «Especificaciones» (specifications) screen compares what its specifications say with the code, when you ask it to. It shows each difference with its quote and prepares the request to correct the code or the specification; it changes nothing on its own.
 
-## Limitaciones actuales
+### Pausing, data and requirements for running changes
 
-- Una comprobación que ya falla antes de empezar no detecta errores nuevos; la app lo avisa al aprobar la propuesta.
-- Los PDF escaneados no se leen: se señalan como no legibles.
-- Los fragmentos de documentos relacionados con la petición se envían al proveedor del modelo que redacta.
-- Codex y GitHub Copilot no informan del coste; el resumen muestra sus tokens.
-- Los modelos de GitHub Copilot dependen de la cuenta: algunas solo ofrecen `auto`. En ese caso, el resumen dice qué modelo respondió. Copilot no publica qué niveles de esfuerzo admite cada modelo, así que ahí no se puede elegir.
-- La sesión de GitHub Copilot siempre aparece como desconocida, porque su CLI no ofrece consulta de sesión.
-- «Sesión no iniciada» significa que no hay una sesión guardada visible para la app. Si la CLI usa una credencial externa, la app no lo puede saber.
-- Las CLI instaladas con un gestor de versiones de Node pueden no encontrarse si quedan fuera de las carpetas de búsqueda conocidas.
+You can pause or close the app midway: when you return, «Continuar» (continue) repeats only the interrupted step. Data is stored in `~/Library/Application Support/es.javiermartinez.harness-openspec`.
 
-## Requisitos
+To run changes you need `git`, `openspec` 2.4.x and the CLIs you choose, signed in: **Claude**, **Codex**, **GitHub Copilot** and **OpenCode**. You can use a different one for drafting, reviewing and implementing. Every change uses quota from your accounts. To create pull requests on GitHub you also need `gh`, signed in.
+
+**Risk:** the checks run agent-written code with your permissions, without a sandbox, and the project's code is sent to the providers of the models you choose.
+
+## What is planned
+
+Publishing comments and states to Azure DevOps and Jira, always with confirmation. See [docs/PLAN.md](docs/PLAN.md) for the scope and phases.
+
+## Current limitations
+
+- A check that already fails before starting can't detect new errors; the app warns you when you approve the proposal.
+- Scanned PDFs are not read: they are marked as unreadable.
+- Document fragments related to the request are sent to the provider of the drafting model.
+- Codex and GitHub Copilot don't report cost; the summary shows their tokens.
+- GitHub Copilot's models depend on the account: some only offer `auto`. In that case, the summary says which model answered. Copilot doesn't publish which effort levels each model supports, so you can't choose one there.
+- The GitHub Copilot session always appears as unknown, because its CLI has no way to query it.
+- «Sesión no iniciada» (not signed in) means there is no saved session visible to the app. If the CLI uses an external credential, the app can't know.
+- CLIs installed with a Node version manager may not be found if they are outside the known search folders.
+
+## Requirements
 
 - macOS.
-- Node 22.12 o posterior.
-- Rust con `rustup` (canal `stable` con `clippy` y `rustfmt`).
+- Node 22.12 or later.
+- Rust with `rustup` (`stable` channel with `clippy` and `rustfmt`).
 
-Si `cargo` no está en tu `PATH` porque está en `~/.cargo/bin`, añádelo en la terminal antes de ejecutar los comandos de Rust:
+If `cargo` is in `~/.cargo/bin` and that folder isn't in your `PATH`, add it in the terminal before running the Rust commands:
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 ```
 
-## Preparar
+## Setup
 
-Desde la raíz del repositorio:
+From the repository root:
 
 ```sh
 npm ci
 npm --prefix ui ci
 ```
 
-Esto instala la CLI de Tauri en la raíz y las dependencias de la interfaz en `ui/`.
+This installs the Tauri CLI at the root and the interface's dependencies in `ui/`.
 
-### Herramientas opcionales para OpenSpec y EGM
+### Optional tools for OpenSpec and EGM
 
-`scripts/setup-dev.sh` solo hace falta si vas a trabajar con OpenSpec y EGM en este repositorio. No es necesario para ejecutar ni construir la app.
+You only need `scripts/setup-dev.sh` if you are going to work with OpenSpec and EGM (Elephant-Goldfish Model) in this repository. It isn't needed to run or build the app.
 
-El script:
+The script:
 
-- instala OpenSpec 2.4.2 de forma global con `npm`;
-- clona EGM en `~/.local/share/harness-openspec/egm` en un commit fijado y le aplica `patches/egm-openspec-2.patch`;
-- registra el marketplace de EGM en Claude Code e instala el plugin `egm@egm` con alcance local.
+- installs OpenSpec 2.4.2 globally with `npm`;
+- clones EGM into `~/.local/share/harness-openspec/egm` at a pinned commit and applies `patches/egm-openspec-2.patch`;
+- registers the EGM marketplace in Claude Code and installs the `egm@egm` plugin with local scope.
 
-## Ejecutar en desarrollo
+## Run in development
 
-Desde la raíz:
+From the root:
 
 ```sh
 npm run tauri dev
 ```
 
-Vite sirve la interfaz en `http://localhost:5183` y Tauri abre la ventana de la app.
+Vite serves the interface at `http://localhost:5183` and Tauri opens the app window.
 
-## Construir
+## Build
 
-La interfaz se construye antes de compilar Rust porque Tauri lee `ui/dist` al compilar `src-tauri`; sin ese resultado el build de Rust no tiene la interfaz que empaquetar. Tauri ejecuta `npm run build` en `ui/` antes de compilar, y en la integración continua se construye la interfaz antes de los comandos de Rust.
+The interface is built before compiling Rust because Tauri reads `ui/dist` when it compiles `src-tauri`; without it, the Rust build has no interface to package. Tauri runs `npm run build` in `ui/` before compiling, and continuous integration builds the interface before the Rust commands.
 
-Desde la raíz:
+From the root:
 
 ```sh
 npm --prefix ui run build
 npm run tauri build -- --debug
 ```
 
-El resultado de desarrollo queda en `target/debug/bundle/macos/Harness OpenSpec.app`.
+The development build is left in `target/debug/bundle/macos/Harness OpenSpec.app`.
 
-### Empaquetar o actualizar la app
+### Package or update the app
 
 ```sh
 scripts/package-macos.sh
 ```
 
-Construye la versión final, comprueba su firma y la deja en `target/release/bundle/macos/Harness OpenSpec.app`. Si ya había una, la guarda como `Harness OpenSpec (anterior).app`; solo se conserva una. Si algo falla o la app está abierta, no cambia nada. Tus proyectos y ejecuciones no se tocan.
+This builds the release version, checks its signature and leaves it in `target/release/bundle/macos/Harness OpenSpec.app`. If there was already one, it is kept as `Harness OpenSpec (anterior).app` («anterior» means previous); only one is kept. If something fails or the app is open, nothing changes. Your projects and runs are not touched.
 
-Para tenerla en otra carpeta: `scripts/package-macos.sh --destino /Applications`.
+To put it in another folder: `scripts/package-macos.sh --destino /Applications`.
 
-La firma es local (ad hoc): sirve para tu Mac, no para repartir la app. macOS puede volver a pedir permiso para tus carpetas después de cada actualización. Para distribuirla harían falta una cuenta de desarrollador de Apple, firma con Developer ID y notarización.
+The signature is local (ad hoc): it works for your Mac, not for distributing the app. macOS may ask again for permission to access your folders after each update. Distributing it would require an Apple Developer account, Developer ID signing and notarization.
 
-## Probar y comprobar
+## Test and check
 
-Los mismos comandos que ejecuta la integración continua, en el mismo orden, más el build de Tauri. Desde la raíz:
+These are the same commands continuous integration runs, in the same order, plus the Tauri build. From the root:
 
 ```sh
 npm --prefix ui ci
@@ -135,13 +156,13 @@ cargo test --locked --workspace
 npm run tauri build -- --debug --no-bundle
 ```
 
-Los tests de Rust usan CLI falsas en una carpeta temporal y los de la interfaz sustituyen la llamada a Tauri, así que no necesitan cuentas ni CLI reales.
+The Rust tests use fake CLIs in a temporary folder and the interface tests replace the call to Tauri, so they need no real accounts or CLIs.
 
-## Probar el motor desde la terminal
+## Try the engine from the terminal
 
-El ejemplo `crates/core/examples/run.rs` ejecuta el motor completo sin interfaz. Es un programa de terminal para probar el motor y gasta cuota real de tus cuentas en las CLI que elijas.
+The `crates/core/examples/run.rs` example runs the whole engine without the interface. It is a terminal program for testing the engine, and it uses real quota from your accounts in the CLIs you choose. Its messages are in Spanish.
 
-Necesita `git`, `openspec` 2.4.x y las CLI de los agentes instaladas y con sesión iniciada. Para probar la mejora de la demo desde la raíz del repositorio:
+It needs `git`, `openspec` 2.4.x and the agents' CLIs, installed and signed in. To try the demo improvement from the repository root:
 
 ```sh
 tmp=$(mktemp -d)
@@ -150,50 +171,58 @@ cp -R fixtures/demo "$tmp/demo"
   cd "$tmp/demo"
   git init -q -b main
   git add -A
-  git -c user.name=Harness -c user.email=harness@localhost commit -q -m inicial
+  git -c user.name=Harness -c user.email=harness@localhost commit -q -m initial
 )
 cargo run --locked -p harness-core --example run -- \
   "$tmp/demo" main \
-  "Añade envío gratis cuando el importe del carrito tras aplicar el descuento sea de 50 € o más. Mantén el envío de 4,95 € por debajo de ese importe y añade tests que cubran el límite." \
+  "Add free shipping when the cart total after the discount is 50 € or more. Keep the 4.95 € shipping fee below that amount and add tests that cover the threshold." \
   --check "tests=node --test"
 ```
 
-Con `--bug`, la petición describe un bug y sigue el flujo de reproducción. Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer`, `--implementer` y `--escalation` (`cli:modelo` o `cli:modelo#esfuerzo`, con `claude`, `codex`, `copilot` u `opencode`) añadir documentos con `--docs CARPETA`, limitar los tokens con `--token-limit N` y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
+With `--bug`, the request describes a bug and follows the reproduction flow. The other options are:
 
-Durante la ejecución se ven los eventos con su hora y tipo. Cuando el motor espera aprobación muestra la propuesta o el resultado y admite estas órdenes por la entrada estándar:
+- `--setup "COMMAND"` and `--check "NAME=COMMAND"`, which can be repeated;
+- `--drafter`, `--reviewer`, `--implementer` and `--escalation` to choose models (`cli:model` or `cli:model#effort`, with `claude`, `codex`, `copilot` or `opencode`);
+- `--docs FOLDER` to add documents;
+- `--token-limit N` to limit the tokens;
+- `--data FOLDER` to change the data folder. Without it, data is stored in `~/Library/Application Support/harness-openspec-cli`.
 
-- `a`: aprobar lo mostrado.
-- `c <comentario>`: pedir cambios en la propuesta o en el código (según la fase).
-- `e <comentario>`: pedir cambios en lo especificado, solo al ver el resultado.
-- `r`: reintentar cuando el motor necesita ayuda.
-- `p [comentario]`: corregir la propuesta cuando la implementación necesita ayuda.
-- `d`: descartar cuando necesita ayuda (pide confirmación escribiendo el id).
-- `q`: salir sin aprobar ni descartar; el fin de la entrada equivale a `q`.
+The delivered branch is called `harness/<id>`; the active branch and the repository's files don't change.
 
-Al empezar, el programa imprime el id, la carpeta de datos y la orden exacta para reanudar, por ejemplo:
+During the run you see the events with their time and type. When the engine is waiting for approval, it shows the proposal or the result and accepts these commands on standard input:
+
+- `a`: approve what is shown.
+- `c <comment>`: request changes to the proposal or the code (depending on the phase).
+- `e <comment>`: request changes to what was specified, only when viewing the result.
+- `r`: retry when the engine needs help.
+- `p [comment]`: correct the proposal when the implementation needs help.
+- `d`: discard when it needs help (asks you to confirm by typing the id).
+- `q`: quit without approving or discarding; end of input is equivalent to `q`.
+
+When it starts, the program prints the id, the data folder and the exact command to resume, for example:
 
 ```sh
-cargo run --locked -p harness-core --example run -- --resume <id> --data <carpeta>
+cargo run --locked -p harness-core --example run -- --resume <id> --data <folder>
 ```
 
-El ejemplo imprime esa orden con la ruta del ejecutable compilado. Al reanudar se pueden indicar modelos; se aplican al reintentar y los no indicados conservan el valor guardado. `Ctrl-C` o `SIGTERM` cancelan los procesos en marcha y dejan la ejecución lista para reanudar.
+The example prints that command with the path of the compiled executable. You can specify models when resuming: they apply when retrying, and those you leave out keep their saved value. `Ctrl-C` or `SIGTERM` cancels the running processes and leaves the run ready to resume.
 
-**Riesgo:** las comprobaciones ejecutan código escrito por el agente con los permisos del usuario, sin sandbox. El entorno no lleva secretos y se ejecutan los comandos que elijas, pero es el mismo riesgo que ejecutar los tests de otra rama. Los agentes tampoco son reales en los tests automáticos: las pruebas usan CLI falsas.
+**Risk:** the checks run agent-written code with the user's permissions, without a sandbox. The environment carries no secrets and only the commands you choose are run, but the risk is the same as running the tests of someone else's branch. The automated tests don't cover real agents: they use fake CLIs.
 
-## Estructura
+## Structure
 
 ```text
-crates/agents/     detección de agentes y adaptadores de ejecución
-crates/runner/     ejecución de procesos con límite, cancelación y limpieza
-crates/workspace/  copia privada, protección, commits, diff y entrega
-crates/knowledge/  lectura y búsqueda en los documentos del proyecto
-crates/work-items/ tareas y bugs de Azure DevOps y Jira en modo lectura
-crates/core/       estado, almacén, OpenSpec, comprobaciones, motor y ejemplo run
-src-tauri/         ventana de la app, proyectos y ejecuciones en marcha
-ui/                Svelte 5, TypeScript y Vite
-fixtures/demo/     proyecto de demostración sin .git
-fixtures/README.md tareas conocidas de la demo
-openspec/          cambios y especificaciones
-docs/PLAN.md       plan de la aplicación
-scripts/           script de preparación para OpenSpec y EGM
+crates/agents/     agent detection and execution adapters
+crates/runner/     process execution with limits, cancellation and cleanup
+crates/workspace/  private copy, protection, commits, diff and delivery
+crates/knowledge/  reading and searching the project's documents
+crates/work-items/ Azure DevOps and Jira tasks and bugs, read-only
+crates/core/       state, store, OpenSpec, checks, engine and run example
+src-tauri/         app window, projects and active runs
+ui/                Svelte 5, TypeScript and Vite
+fixtures/demo/     demo project without .git
+fixtures/README.md known tasks for the demo (in Spanish)
+openspec/          changes and specifications (in Spanish)
+docs/PLAN.md       application plan (in Spanish)
+scripts/           OpenSpec and EGM setup, and app packaging
 ```
