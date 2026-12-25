@@ -261,6 +261,16 @@ pub(super) fn previous_findings_markdown(findings: &[Finding]) -> String {
     out
 }
 
+pub(super) fn dismissed_findings_markdown(findings: &[Finding]) -> String {
+    let mut out = String::from("# Hallazgos descartados\n");
+    for finding in findings {
+        out.push_str(&format!("\nCita: «{}»\n\n", finding.quote));
+        out.push_str(&format!("{}\n\n", finding.problem));
+        out.push_str(&format!("Sugerencia: {}\n", finding.suggestion));
+    }
+    out
+}
+
 pub(super) fn safe_relative(raw: &str) -> Option<PathBuf> {
     if raw.is_empty() {
         return None;
@@ -675,6 +685,43 @@ mod tests {
             "+++ suma\n",
         );
         assert_eq!(added_bytes(patch), "nuevo\n".len() + "++ suma\n".len());
+    }
+
+    #[test]
+    fn descartados_van_sin_numero_ni_bloqueo() {
+        let findings = vec![
+            Finding {
+                blocking: true,
+                quote: "total negativo".to_owned(),
+                problem: "Falla".to_owned(),
+                suggestion: "Limita".to_owned(),
+                since: Some(1),
+                dismissed: true,
+            },
+            Finding {
+                blocking: false,
+                quote: "precio raro".to_owned(),
+                problem: "Valida".to_owned(),
+                suggestion: "Comprueba".to_owned(),
+                since: None,
+                dismissed: true,
+            },
+        ];
+        assert_eq!(
+            dismissed_findings_markdown(&findings),
+            concat!(
+                "# Hallazgos descartados\n",
+                "\nCita: «total negativo»\n\n",
+                "Falla\n\n",
+                "Sugerencia: Limita\n",
+                "\nCita: «precio raro»\n\n",
+                "Valida\n\n",
+                "Sugerencia: Comprueba\n"
+            )
+        );
+        let text = dismissed_findings_markdown(&findings);
+        assert!(!text.contains("Bloqueante"));
+        assert!(!text.contains("## 1"));
     }
 
     #[test]

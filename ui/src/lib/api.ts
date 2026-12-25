@@ -398,12 +398,18 @@ export type Reproduction = {
   files: string[];
 };
 
+export type FindingRef = {
+  quote: string;
+  problem: string;
+};
+
 export type Finding = {
   blocking: boolean;
   quote: string;
   problem: string;
   suggestion: string;
   since?: number;
+  dismissed?: boolean;
 };
 
 export type ResolvedFinding = {
@@ -937,6 +943,15 @@ export async function retryRun(
 
 export async function reviseRun(id: string, comment: string): Promise<void> {
   return call<void>('revise_run', { id, comment });
+}
+
+export async function dismissFindings(
+  id: string,
+  target: ReviewStage,
+  findings: FindingRef[],
+  dismissed: boolean,
+): Promise<void> {
+  return call<void>('dismiss_findings', { id, target, findings, dismissed });
 }
 
 export async function discardRun(id: string): Promise<void> {

@@ -6,6 +6,7 @@
     decideRun,
     decideScope,
     discardRun,
+    dismissFindings,
     getRun,
     openPushed,
     pauseRun,
@@ -18,10 +19,12 @@
     toAppError,
     type AgentOverride,
     type ApprovalView,
+    type FindingRef,
     type Models,
     type Phase,
     type PushedLinkTarget,
     type Remote,
+    type Review,
     type Run,
     type RunDetails,
     type RunEvent,
@@ -122,6 +125,7 @@
   let resuming = $state(false);
   let retrying = $state(false);
   let revising = $state(false);
+  let dismissing = $state(false);
   let submitting = $state(false);
   let discarding = $state(false);
   let confirmDiscard = $state(false);
@@ -305,9 +309,17 @@
 
   const checksWaiting = $derived(pausedNow || needsHelp);
 
-  const reviewInfo = $derived.by(() => {
+  const reviewInfo = $derived.by((): {
+    reviews: Review[];
+    title: string;
+    dismissTarget: 'spec' | 'diff' | null;
+  } => {
     if (!run) {
-      return { reviews: [], title: 'Revisión de la propuesta' };
+      return {
+        reviews: [],
+        title: 'Revisión de la propuesta',
+        dismissTarget: null,
+      };
     }
     if (
       afterSpec(effectivePhase) &&
@@ -316,11 +328,13 @@
       return {
         reviews: run.diffReviews,
         title: 'Revisión del resultado',
+        dismissTarget: awaitingResult ? 'diff' : null,
       };
     }
     return {
       reviews: run.specReviews ?? [],
       title: 'Revisión de la propuesta',
+      dismissTarget: awaitingSpec ? 'spec' : null,
     };
   });
 
@@ -664,11 +678,15 @@
     approvalError = null;
   }
 
-  async function loadApproval(gen: number, id: string) {
+  async function loadApproval(
+    gen: number,
+    id: string,
+    keep = false,
+  ) {
     const requestId = ++approvalRequestId;
     approvalLoading = true;
     approvalError = null;
-    approval = null;
+    if (!keep) approval = null;
     try {
       const view = await approvalView(id);
       if (
@@ -1032,6 +1050,7 @@
     resuming = false;
     retrying = false;
     revising = false;
+    dismissing = false;
     submitting = false;
     discarding = false;
     confirmDiscard = false;
@@ -1338,6 +1357,41 @@
     } finally {
       if (!destroyed && gen === generation && id === currentRunId) {
         revising = false;
+      }
+    }
+  }
+
+  async function handleDismiss(
+    target: 'spec' | 'diff',
+    findings: FindingRef[],
+    dismissed: boolean,
+  ): Promise<void> {
+    if (dismissing || !run) return;
+    const phase = run.phase.name;
+    if (phase !== 'awaitingSpec' && phase !== 'awaitingResult') return;
+    if (phase === 'awaitingSpec' && target !== 'spec') return;
+    if (phase === 'awaitingResult' && target !== 'diff') return;
+    if (findings.length === 0) return;
+    const gen = generation;
+    const id = currentRunId;
+    dismissing = true;
+    actionError = null;
+    try {
+      await dismissFindings(id, target, findings, dismissed);
+      if (!destroyed && gen === generation && id === currentRunId) {
+        await loadApproval(gen, id, true);
+        if (!destroyed && gen === generation && id === currentRunId) {
+          requestCycle(gen, { followUp: true, invalidateCycle: true });
+        }
+      }
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        actionError = toAppError(error).message;
+      }
+      throw error;
+    } finally {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        dismissing = false;
       }
     }
   }
@@ -1649,6 +1703,7 @@
             onclick={openDiscard}
             disabled={
               submitting ||
+              dismissing ||
               discarding ||
               retrying ||
               revising ||
@@ -1727,6 +1782,14 @@
             reviews={reviewInfo.reviews}
             title={reviewInfo.title}
             agents={run.agents ?? []}
+            onDismiss={reviewInfo.dismissTarget
+              ? (findings, dismissed) =>
+                  handleDismiss(
+                    reviewInfo.dismissTarget!,
+                    findings,
+                    dismissed,
+                  )
+              : undefined}
           />
         {:else if activeTab === 'registro'}
           <section class="log-panel">
@@ -1752,22 +1815,26 @@
         <SpecDecision
           view={approval}
           answers={specAnswers}
-          busy={submitting}
+          busy={submitting || dismissing}
           notices={barNoticesSnippet}
           noticeCount={barNotices.length}
           onApprove={handleApprove}
           onRequestChanges={(comment) =>
             handleRequestChanges('spec', comment)}
           onAnswersCleared={answersCleared}
+          onDismiss={(findings, dismissed) =>
+            handleDismiss('spec', findings, dismissed)}
         />
       {:else}
         <ResultDecision
           view={approval}
-          busy={submitting}
+          busy={submitting || dismissing}
           notices={barNoticesSnippet}
           noticeCount={barNotices.length}
           onApprove={handleApprove}
           onRequestChanges={handleRequestChanges}
+          onDismiss={(findings, dismissed) =>
+            handleDismiss('diff', findings, dismissed)}
         />
       {/if}
     {:else if awaitingScope}

@@ -439,6 +439,136 @@ describe('SpecDecision: hallazgos marcados', () => {
   });
 });
 
+describe('SpecDecision: hallazgos descartados', () => {
+  function viewWithDismissed(dismissed: { a?: boolean; b?: boolean } = {}) {
+    const view = makeView();
+    view.run.specReviews = [
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Resumen',
+        findings: [
+          {
+            blocking: false,
+            quote: 'cita A',
+            problem: 'problema A',
+            suggestion: 'haz A',
+            ...(dismissed.a ? { dismissed: true } : {}),
+          },
+          {
+            blocking: true,
+            quote: 'cita B',
+            problem: 'problema B',
+            suggestion: '',
+            ...(dismissed.b ? { dismissed: true } : {}),
+          },
+        ],
+      },
+    ];
+    return view;
+  }
+
+  it('descarta desde Pedir cambios sin marcar la casilla y conserva comentario y demás casillas', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const onDismiss = vi.fn().mockResolvedValue(undefined);
+    const view = viewWithDismissed();
+    const rendered = render(SpecDecision, {
+      view,
+      onApprove: vi.fn(),
+      onRequestChanges,
+      onDismiss,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.type(
+      screen.getByLabelText('Comentario para pedir cambios'),
+      'Cambia esto',
+    );
+    await user.click(screen.getByRole('checkbox', { name: /problema B/ }));
+    const buttonA = screen.getByRole('button', {
+      name: 'No es un problema: problema A',
+    });
+    await user.click(buttonA);
+
+    expect(onDismiss).toHaveBeenCalledWith(
+      [{ quote: 'cita A', problem: 'problema A' }],
+      true,
+    );
+    expect(screen.getByRole('checkbox', { name: 'problema A' })).not.toBeChecked();
+
+    const props = {
+      onApprove: vi.fn(),
+      onRequestChanges,
+      onDismiss,
+    };
+    await rendered.rerender({
+      view: viewWithDismissed({ a: true }),
+      ...props,
+    });
+    expect(
+      screen.getByLabelText('Comentario para pedir cambios'),
+    ).toHaveValue('Cambia esto');
+    expect(screen.queryByRole('checkbox', { name: 'problema A' })).toBeNull();
+    expect(
+      screen.getByRole('checkbox', { name: /Bloqueante problema B/ }),
+    ).toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    expect(onRequestChanges).toHaveBeenCalledWith(
+      'Cambia esto\n\nCorrige también estos hallazgos de la revisión:\n- Cita: «cita B». Problema: problema B',
+    );
+  });
+
+  it('un hallazgo marcado que se descarta no se envía y al recuperarlo no vuelve marcado', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const onDismiss = vi.fn().mockResolvedValue(undefined);
+    const view = viewWithDismissed();
+    const props = {
+      onApprove: vi.fn(),
+      onRequestChanges,
+      onDismiss,
+    };
+    const rendered = render(SpecDecision, { view, ...props });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.type(
+      screen.getByLabelText('Comentario para pedir cambios'),
+      'Cambia esto',
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'problema A' }));
+    await user.click(
+      screen.getByRole('button', { name: 'No es un problema: problema A' }),
+    );
+    await rendered.rerender({
+      view: viewWithDismissed({ a: true }),
+      ...props,
+    });
+    expect(screen.queryByRole('checkbox', { name: 'problema A' })).toBeNull();
+    expect(
+      screen.getByLabelText('Comentario para pedir cambios'),
+    ).toHaveValue('Cambia esto');
+
+    await rendered.rerender({ view: viewWithDismissed(), ...props });
+    expect(screen.getByRole('checkbox', { name: 'problema A' })).not.toBeChecked();
+    expect(
+      screen.getByLabelText('Comentario para pedir cambios'),
+    ).toHaveValue('Cambia esto');
+
+    await user.click(screen.getByRole('checkbox', { name: 'problema A' }));
+    await user.click(
+      screen.getByRole('button', { name: 'No es un problema: problema A' }),
+    );
+    await rendered.rerender({
+      view: viewWithDismissed({ a: true }),
+      ...props,
+    });
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    expect(onRequestChanges).toHaveBeenCalledWith('Cambia esto');
+  });
+});
+
 describe('SpecDecision: respuestas a las dudas', () => {
   it('con una respuesta sustituye Aprobar propuesta por Enviar respuestas y al borrarla vuelve', async () => {
     const questions = ['¿Desde qué importe?', '¿Qué países?'];

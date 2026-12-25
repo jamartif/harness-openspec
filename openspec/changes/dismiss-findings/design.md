@@ -13,7 +13,7 @@
    El archivo no vale para citas. Sin nada descartado, los encargos y las carpetas quedan idénticos a los de hoy. La revisión de la reproducción de un bug no cambia.
 6. **Repetidos.** Tras validar una revisión, un hallazgo equivalente a uno descartado nace con `dismissed = true`, salvo que el nuevo bloquee y ninguno de los descartados equivalentes bloqueara.
 7. **Seguimiento.** Los descartados no van en `anteriores.md` ni se conservan como pendientes ni como resueltos. La numeración es la de los que sí van.
-8. **Dejan de contar** en: el freno por bloqueantes, la corrección automática, lo que se manda corregir y `merge_findings`.
+8. **Dejan de contar** en: el freno por bloqueantes, la corrección automática, lo que se manda corregir, `merge_findings` y los bloqueantes del uso del proyecto.
 9. **Comando** `dismiss_findings { id, target, findings, dismissed }`, sin valor de vuelta; avisa del cambio como los demás comandos que modifican una ejecución.
 10. **Ventana.** `latestFindings` deja fuera los descartados, así que recuentos, avisos y selección salen bien sin más cambios; `latestDismissed` da los descartados. El botón «No es un problema» está en cada hallazgo de «Revisión» y en la lista de «Pedir cambios». Los descartados van en un desplegable «Descartados (N)» con «Deshacer». Los botones solo aparecen mientras se espera esa decisión. Un hallazgo agrupado descarta todas sus redacciones.
 

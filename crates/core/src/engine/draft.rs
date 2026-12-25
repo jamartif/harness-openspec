@@ -383,7 +383,7 @@ fn base_feedback(run: &Run) -> String {
                 .zip(reviews.iter().map(|review| review.findings.as_slice())),
         )
         .into_iter()
-        .filter(|finding| finding.blocking)
+        .filter(|finding| finding.blocking && !finding.dismissed)
         .collect();
         if !findings.is_empty() {
             return draft_feedback_from_findings(&change.id, &findings);
@@ -940,4 +940,50 @@ pub(super) async fn drafting(
     .await;
     baseline.cleanup(engine, &id).await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Models;
+
+    #[test]
+    fn base_feedback_no_manda_los_bloqueantes_descartados() {
+        let run: Run = serde_json::from_value(serde_json::json!({
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": Models::default(),
+            "phase": {"name": "awaitingSpec"},
+            "change": {"id": "cambio", "title": "Cambio"},
+            "redrafted": true,
+            "specReviews": [{
+                "kind": "design",
+                "round": 1,
+                "summary": "Bien",
+                "findings": [
+                    {
+                        "blocking": true,
+                        "quote": "cita uno",
+                        "problem": "Activo",
+                        "suggestion": "Arréglalo"
+                    },
+                    {
+                        "blocking": true,
+                        "quote": "cita dos",
+                        "problem": "Descartado",
+                        "suggestion": "No",
+                        "dismissed": true
+                    }
+                ]
+            }]
+        }))
+        .unwrap();
+        let feedback = base_feedback(&run);
+        assert!(feedback.contains("cita uno"));
+        assert!(feedback.contains("Activo"));
+        assert!(!feedback.contains("cita dos"));
+        assert!(!feedback.contains("Descartado"));
+    }
 }

@@ -9,16 +9,19 @@ use harness_skills::Snapshot;
 use harness_workspace::{ChangeStatus, Workspace};
 use tokio_util::sync::CancellationToken;
 
-use crate::findings::{is_env_file, merge_findings, review_schema, validate_findings};
+use crate::findings::{
+    dismissed_findings, is_env_file, mark_dismissed_repeats, merge_findings, review_schema,
+    validate_findings,
+};
 use crate::model::{
     AgentKind, EventKind, Finding, Phase, Review, ReviewKind, ReviewStage, Role, Run, Task,
 };
-use crate::prompts::{review as review_prompt, review_agent_diff};
+use crate::prompts::{review_agent_diff_with_context, review_with_context};
 
 use super::implement::build_result;
 use super::review_common::{
-    collect_change_files, collect_code_files, prepare_folder, run_reviewer_with_schema,
-    section_paths, validation_files, write_review_file,
+    collect_change_files, collect_code_files, dismissed_findings_markdown, prepare_folder,
+    run_reviewer_with_schema, section_paths, validation_files, write_review_file,
 };
 use super::skills;
 use super::{files_outside_openspec, restore_copy, ws_help, Engine, PhaseError, PhaseResult};
@@ -49,6 +52,9 @@ pub(super) fn strip_env_sections(patch: &str) -> String {
 fn correction_instructions(blockers: &[Finding]) -> String {
     let mut text = String::new();
     for finding in blockers {
+        if finding.dismissed {
+            continue;
+        }
         if !text.is_empty() {
             text.push_str("\n\n");
         }
@@ -110,6 +116,11 @@ pub(super) async fn reviewing_diff(
         .max()
         .unwrap_or(0)
         .saturating_add(1);
+    let stage_dismissed =
+        dismissed_findings(run.diff_reviews.iter().flat_map(|review| &review.findings));
+    let has_dismissed = !stage_dismissed.is_empty();
+    let dismissed_bytes =
+        has_dismissed.then(|| dismissed_findings_markdown(&stage_dismissed).into_bytes());
 
     let change_entries = collect_change_files(engine, &run.id, &ws, &base, &change_id).await?;
     let diff = ws
@@ -155,6 +166,9 @@ pub(super) async fn reviewing_diff(
                 reproduction_patch.as_bytes(),
             )?;
         }
+        if let Some(bytes) = &dismissed_bytes {
+            write_review_file(folder, Path::new("descartados.md"), bytes)?;
+        }
         Ok(())
     };
 
@@ -165,7 +179,7 @@ pub(super) async fn reviewing_diff(
     }
     validation.extend(validation_files(&code_entries, Some("codigo")));
 
-    let prompt = review_prompt(ReviewKind::Diff).map_err(|err| {
+    let prompt = review_with_context(ReviewKind::Diff, false, has_dismissed).map_err(|err| {
         PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
     })?;
     let (prompt, skill_names) = {
@@ -194,7 +208,7 @@ pub(super) async fn reviewing_diff(
         })
         .enumerate()
     {
-        let base = review_agent_diff().map_err(|err| {
+        let base = review_agent_diff_with_context(has_dismissed).map_err(|err| {
             PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
         })?;
         let (prompt, skill_names) = skills::apply_agent(base, run, snapshots, agent)?;
@@ -240,7 +254,8 @@ pub(super) async fn reviewing_diff(
         run.calls.extend(finished.records);
         match finished.outcome {
             Ok(output) => {
-                let findings = validate_findings(&output, &validation);
+                let mut findings = validate_findings(&output, &validation);
+                mark_dismissed_repeats(&mut findings, &stage_dismissed);
                 reviews.push(Review {
                     kind: if job.agent_id.is_some() {
                         ReviewKind::Custom
@@ -294,7 +309,7 @@ pub(super) async fn reviewing_diff(
             .zip(reviews.iter().map(|review| review.findings.as_slice())),
     )
     .into_iter()
-    .filter(|finding| finding.blocking)
+    .filter(|finding| finding.blocking && !finding.dismissed)
     .collect();
     let blocking = !blockers.is_empty();
     run.diff_reviews.extend(reviews);
@@ -349,7 +364,29 @@ pub(super) async fn reviewing_diff(
 
 #[cfg(test)]
 mod tests {
-    use super::strip_env_sections;
+    use super::{correction_instructions, strip_env_sections};
+    use crate::model::Finding;
+
+    fn finding(dismissed: bool, quote: &str) -> Finding {
+        Finding {
+            blocking: true,
+            quote: quote.to_owned(),
+            problem: "Problema".to_owned(),
+            suggestion: "Arreglo".to_owned(),
+            since: None,
+            dismissed,
+        }
+    }
+
+    #[test]
+    fn correction_instructions_ignora_descartados() {
+        let text = correction_instructions(&[
+            finding(false, "cita activa"),
+            finding(true, "cita descartada"),
+        ]);
+        assert!(text.contains("cita activa"));
+        assert!(!text.contains("cita descartada"));
+    }
 
     #[test]
     fn quita_solo_las_secciones_de_archivos_env() {

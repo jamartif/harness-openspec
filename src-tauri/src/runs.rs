@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_core::{
     now_rfc3339, usage_report, AgentOverride, ApprovalView, CoreError, Decision, Depth,
-    DriftProgress, DriftReport, Engine, Event, EventKind, Models, NewRun, Phase, Pushed, Run,
-    RunKind, Scope, ScopeChoice, ScopeDecision, Store, UsageReport,
+    DriftProgress, DriftReport, Engine, Event, EventKind, FindingRef, Models, NewRun, Phase,
+    Pushed, ReviewStage, Run, RunKind, Scope, ScopeChoice, ScopeDecision, Store, UsageReport,
 };
 use harness_workspace::{
     branch_commit, list_remotes, push_branch, strip_credentials, web_links, PushReason, Remote,
@@ -1560,6 +1560,23 @@ impl RunManager {
             Ok(())
         })
         .await
+    }
+
+    /// Descarta o recupera hallazgos. No reserva el proyecto: no lanza trabajo, y otra ejecución
+    /// del mismo repositorio puede seguir en marcha; el motor protege la ejecución con su cerrojo.
+    pub async fn dismiss_findings(
+        &self,
+        id: &str,
+        target: ReviewStage,
+        findings: &[FindingRef],
+        dismissed: bool,
+    ) -> Result<(), AppError> {
+        self.inner
+            .engine
+            .dismiss(id, target, findings, dismissed)
+            .await?;
+        bump_changes(&self.inner);
+        Ok(())
     }
 
     pub async fn discard_run(&self, id: &str) -> Result<(), AppError> {
@@ -3678,6 +3695,101 @@ mod tests {
         task.await.unwrap().unwrap();
         started.notified().await;
         commands::pause_run(&env.manager, &id).await.unwrap();
+        commands::discard_run(&env.manager, &id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dismiss_findings_avisa_y_funciona_con_otra_ejecucion_en_marcha() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        env.runner.reply_json(
+            "drafter",
+            draft_json(
+                "mejora",
+                "Mejora",
+                vec![task_json("Aplicar", "Hazla.", &["src/app.js"])],
+            ),
+        );
+        env.runner
+            .reply_json("comprehension", review_json("Se entiende.", vec![]));
+        env.runner.reply_json(
+            "design",
+            review_json(
+                "Falta algo.",
+                vec![json!({
+                    "blocking": false,
+                    "quote": "src/app.js",
+                    "problem": "Falta un caso",
+                    "suggestion": "Añádelo"
+                })],
+            ),
+        );
+        let start = |request: &'static str| {
+            commands::start_run(
+                &env.manager,
+                &project.id,
+                request,
+                RunKind::Change,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let id = start("Primera").await.unwrap();
+        let run = wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        let finding = run
+            .spec_reviews
+            .iter()
+            .flat_map(|review| &review.findings)
+            .next()
+            .expect("la revisión deja un hallazgo");
+        let refs = [FindingRef {
+            quote: finding.quote.clone(),
+            problem: finding.problem.clone(),
+        }];
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let other = start("Segunda").await.unwrap();
+        started.notified().await;
+
+        let is_dismissed = || {
+            env.store
+                .load(&id)
+                .unwrap()
+                .spec_reviews
+                .iter()
+                .flat_map(|review| &review.findings)
+                .any(|finding| finding.dismissed)
+        };
+        for dismissed in [true, false] {
+            let mut changes = env.manager.subscribe_changes();
+            commands::dismiss_findings(&env.manager, &id, ReviewStage::Spec, &refs, dismissed)
+                .await
+                .unwrap();
+            assert!(changes.has_changed().unwrap());
+            changes.mark_unchanged();
+            assert_eq!(is_dismissed(), dismissed);
+        }
+
+        let path = env.store.run_dir(&id).unwrap().join("run.json");
+        let before = fs::read(&path).unwrap();
+        let changes = env.manager.subscribe_changes();
+        let err = commands::dismiss_findings(&env.manager, &id, ReviewStage::Diff, &refs, true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::WrongPhase);
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        commands::pause_run(&env.manager, &other).await.unwrap();
+        commands::discard_run(&env.manager, &other).await.unwrap();
         commands::discard_run(&env.manager, &id).await.unwrap();
     }
 

@@ -1,7 +1,8 @@
 //! Comandos de Tauri: capa fina sobre `RunManager` y el selector de carpetas nativo.
 
 use harness_core::{
-    AgentOverride, AgentTemplate, ApprovalView, Depth, Models, Role, RunKind, Snapshot,
+    AgentOverride, AgentTemplate, ApprovalView, Depth, FindingRef, Models, ReviewStage, Role,
+    RunKind, Snapshot,
 };
 use harness_work_items::{Provider, WorkItemSummary};
 use harness_workspace::Remote;
@@ -203,6 +204,18 @@ pub async fn retry_run(
 
 pub async fn revise_run(manager: &RunManager, id: &str, comment: &str) -> Result<(), AppError> {
     manager.revise_run(id, comment).await
+}
+
+pub async fn dismiss_findings(
+    manager: &RunManager,
+    id: &str,
+    target: ReviewStage,
+    findings: &[FindingRef],
+    dismissed: bool,
+) -> Result<(), AppError> {
+    manager
+        .dismiss_findings(id, target, findings, dismissed)
+        .await
 }
 
 pub async fn discard_run(manager: &RunManager, id: &str) -> Result<(), AppError> {
@@ -511,6 +524,17 @@ pub async fn tauri_revise_run(
     comment: String,
 ) -> Result<(), AppError> {
     revise_run(manager.inner(), &id, &comment).await
+}
+
+#[tauri::command(rename = "dismiss_findings")]
+pub async fn tauri_dismiss_findings(
+    manager: State<'_, RunManager>,
+    id: String,
+    target: ReviewStage,
+    findings: Vec<FindingRef>,
+    dismissed: bool,
+) -> Result<(), AppError> {
+    dismiss_findings(manager.inner(), &id, target, &findings, dismissed).await
 }
 
 #[tauri::command(rename = "discard_run")]

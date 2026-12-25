@@ -546,6 +546,16 @@ pub struct Finding {
     pub suggestion: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u8>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dismissed: bool,
+}
+
+/// Referencia exacta a un hallazgo de la última revisión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FindingRef {
+    pub quote: String,
+    pub problem: String,
 }
 
 /// Resumen de lo que produce la implementación.
@@ -799,6 +809,7 @@ mod tests {
                     problem: "Falla".to_owned(),
                     suggestion: "Corrígelo".to_owned(),
                     since: None,
+                    dismissed: false,
                 }],
                 resolved: Vec::new(),
             }],
@@ -1501,6 +1512,7 @@ mod tests {
                 problem: "Falla".to_owned(),
                 suggestion: "Limita".to_owned(),
                 since: Some(1),
+                dismissed: false,
             }],
             resolved: vec![ResolvedFinding {
                 problem: "Otro fallo".to_owned(),
@@ -1547,6 +1559,7 @@ mod tests {
                 problem: "P".to_owned(),
                 suggestion: "S".to_owned(),
                 since: None,
+                dismissed: false,
             }],
             resolved: Vec::new(),
         };
@@ -1554,6 +1567,57 @@ mod tests {
         assert!(value.get("commit").is_none());
         assert!(value.get("resolved").is_none());
         assert!(value["findings"][0].get("since").is_none());
+        assert!(value["findings"][0].get("dismissed").is_none());
+    }
+
+    #[test]
+    fn dismissed_se_omite_si_es_falso_y_se_lee_si_falta() {
+        let old: Finding = serde_json::from_value(json!({
+            "blocking": true,
+            "quote": "total negativo",
+            "problem": "Falla",
+            "suggestion": "Limita"
+        }))
+        .unwrap();
+        assert!(!old.dismissed);
+
+        let dismissed = Finding {
+            dismissed: true,
+            ..old.clone()
+        };
+        let value = serde_json::to_value(&dismissed).unwrap();
+        assert_eq!(value["dismissed"], json!(true));
+        let parsed: Finding = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, dismissed);
+        assert_eq!(
+            serde_json::to_value(Finding {
+                dismissed: false,
+                ..old
+            })
+            .unwrap()
+            .get("dismissed"),
+            None
+        );
+    }
+
+    #[test]
+    fn finding_ref_rechaza_campos_desconocidos() {
+        let reference: FindingRef = serde_json::from_value(json!({
+            "quote": "total negativo",
+            "problem": "Falla"
+        }))
+        .unwrap();
+        assert_eq!(reference.quote, "total negativo");
+        assert_eq!(
+            serde_json::to_value(&reference).unwrap(),
+            json!({"quote": "total negativo", "problem": "Falla"})
+        );
+        assert!(serde_json::from_value::<FindingRef>(json!({
+            "quote": "total negativo",
+            "problem": "Falla",
+            "blocking": true
+        }))
+        .is_err());
     }
 
     #[test]

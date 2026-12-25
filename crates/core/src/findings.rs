@@ -97,6 +97,7 @@ pub fn validate_findings(output: &ReviewOutput, files: &[(String, String)]) -> V
         .map(|finding| {
             let mut validated = finding.clone();
             validated.since = None;
+            validated.dismissed = false;
             if validated.blocking && !quote_is_valid(&validated.quote, &normalized_files) {
                 validated.blocking = false;
             }
@@ -112,16 +113,20 @@ pub fn apply_follow_up(
     previous_round: u8,
     previous: &[PreviousAnswer],
 ) -> (Vec<Finding>, Vec<ResolvedFinding>) {
+    let previous_active: Vec<&Finding> = previous_findings
+        .iter()
+        .filter(|finding| !finding.dismissed)
+        .collect();
     let mut answers: HashMap<usize, Vec<&PreviousAnswer>> = HashMap::new();
     for answer in previous {
-        if answer.number >= 1 && answer.number <= previous_findings.len() {
+        if answer.number >= 1 && answer.number <= previous_active.len() {
             answers.entry(answer.number).or_default().push(answer);
         }
     }
 
     let mut resolved = Vec::new();
     let mut open: Vec<&Finding> = Vec::new();
-    for (index, finding) in previous_findings.iter().enumerate() {
+    for (index, finding) in previous_active.into_iter().enumerate() {
         let Some(items) = answers.get(&(index + 1)) else {
             open.push(finding);
             continue;
@@ -356,7 +361,7 @@ fn keywords(text: &str) -> HashSet<String> {
         .collect()
 }
 
-fn same_finding(a: &Finding, b: &Finding) -> bool {
+pub(crate) fn same_finding(a: &Finding, b: &Finding) -> bool {
     let qa = norm_quote(&a.quote);
     let qb = norm_quote(&b.quote);
     let pa = keywords(&a.problem);
@@ -385,6 +390,9 @@ pub fn merge_findings<'a>(
     let mut groups: Vec<FindingGroup<'a>> = Vec::new();
     for (source_id, findings) in reviews {
         for finding in findings {
+            if finding.dismissed {
+                continue;
+            }
             if let Some(group) = groups.iter_mut().find(|group| {
                 !group.source_ids.contains(&source_id)
                     && group
@@ -446,6 +454,39 @@ pub fn merge_findings<'a>(
             .map(|(_, finding)| finding.clone()),
     );
     ordered
+}
+
+/// Hallazgos descartados sin repetir equivalentes, en el orden en que aparecen.
+pub fn dismissed_findings<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::new();
+    for finding in findings {
+        if !finding.dismissed {
+            continue;
+        }
+        if out.iter().any(|kept| same_finding(kept, finding)) {
+            continue;
+        }
+        out.push(finding.clone());
+    }
+    out
+}
+
+/// Marca como descartados los hallazgos equivalentes a uno descartado, salvo que
+/// el nuevo bloquee y ninguno de los descartados equivalentes bloqueara.
+pub fn mark_dismissed_repeats(findings: &mut [Finding], dismissed: &[Finding]) {
+    for finding in findings {
+        let equivalents: Vec<&Finding> = dismissed
+            .iter()
+            .filter(|item| same_finding(item, finding))
+            .collect();
+        if equivalents.is_empty() {
+            continue;
+        }
+        let any_blocking = equivalents.iter().any(|item| item.blocking);
+        if !(finding.blocking && !any_blocking) {
+            finding.dismissed = true;
+        }
+    }
 }
 
 /// Archivos de test existentes modificados, borrados o renombrados.
@@ -539,6 +580,7 @@ mod tests {
             problem: "Problema".to_owned(),
             suggestion: "Arreglo".to_owned(),
             since: None,
+            dismissed: false,
         }
     }
 
@@ -643,6 +685,7 @@ mod tests {
         )];
         let mut item = finding(true, "un texto suficientemente");
         item.since = Some(3);
+        item.dismissed = true;
         let output = ReviewOutput {
             summary: "s".to_owned(),
             findings: vec![item],
@@ -650,6 +693,7 @@ mod tests {
         };
         let validated = validate_findings(&output, &files);
         assert_eq!(validated[0].since, None);
+        assert!(!validated[0].dismissed);
         assert!(validated[0].blocking);
     }
 
@@ -778,6 +822,53 @@ mod tests {
     }
 
     #[test]
+    fn apply_follow_up_ignora_descartados_y_numera_solo_los_que_van() {
+        let dismissed = full_finding(
+            true,
+            "El total queda en negativo",
+            "Falta limitar el total",
+            "Limita a cero",
+        );
+        let dismissed = Finding {
+            dismissed: true,
+            ..dismissed
+        };
+        let active = full_finding(
+            false,
+            "La variable precio no se valida",
+            "Validar la entrada del precio",
+            "Valida",
+        );
+        let previous = vec![dismissed.clone(), active.clone()];
+
+        let (findings, resolved) = apply_follow_up(&[], &previous, 3, &[]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].problem, active.problem);
+        assert_eq!(findings[0].since, Some(3));
+        assert!(!findings[0].dismissed);
+        assert!(resolved.is_empty());
+
+        let (findings, resolved) = apply_follow_up(
+            &[],
+            &previous,
+            3,
+            &[PreviousAnswer {
+                number: 1,
+                resolved: true,
+                note: "Ya se valida".to_owned(),
+            }],
+        );
+        assert!(findings.is_empty());
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].problem, active.problem);
+
+        let (findings, _) = apply_follow_up(&[], &previous, 3, &[]);
+        assert!(!findings
+            .iter()
+            .any(|finding| finding.problem == dismissed.problem));
+    }
+
+    #[test]
     fn apply_follow_up_quita_duplicados_con_el_nuevo_y_conserva_lo_anterior_abierto() {
         let previous_blocking = full_finding(
             true,
@@ -871,6 +962,7 @@ mod tests {
             problem: problem.to_owned(),
             suggestion: suggestion.to_owned(),
             since: None,
+            dismissed: false,
         }
     }
 
@@ -979,6 +1071,131 @@ mod tests {
             .len(),
             2
         );
+    }
+
+    #[test]
+    fn merge_findings_ignora_descartados() {
+        let dismissed = Finding {
+            dismissed: true,
+            ..full_finding(
+                true,
+                "El total queda en negativo",
+                "Falta limitar el total",
+                "Limita a cero",
+            )
+        };
+        let active = full_finding(
+            false,
+            "when el total queda en negativo.",
+            "Falta limitar el total",
+            "Aplica un máximo",
+        );
+        let merged = merge_findings([
+            ("comp", &[dismissed.clone()][..]),
+            ("design", &[active.clone()][..]),
+        ]);
+        assert_eq!(merged, vec![active]);
+        assert!(merge_findings([("comp", &[dismissed][..])]).is_empty());
+    }
+
+    #[test]
+    fn dismissed_findings_reune_sin_repetir_equivalentes() {
+        let uno = Finding {
+            dismissed: true,
+            ..full_finding(
+                true,
+                "El total queda en negativo",
+                "Falta limitar el total",
+                "Limita a cero",
+            )
+        };
+        let equivalente = Finding {
+            dismissed: true,
+            ..full_finding(
+                false,
+                "when el total queda en negativo.",
+                "Falta limitar el total",
+                "Aplica un máximo",
+            )
+        };
+        let otro = Finding {
+            dismissed: true,
+            ..full_finding(
+                false,
+                "La variable precio no se valida",
+                "Validar la entrada del precio",
+                "Valida",
+            )
+        };
+        let activo = full_finding(
+            false,
+            "El envío se cobra dos veces",
+            "Cobro doble",
+            "Cobra una vez",
+        );
+        let reunidos = dismissed_findings([&uno, &activo, &equivalente, &otro]);
+        assert_eq!(reunidos.len(), 2);
+        assert_eq!(reunidos[0].problem, uno.problem);
+        assert_eq!(reunidos[1].problem, otro.problem);
+    }
+
+    #[test]
+    fn mark_dismissed_repeats_aplica_la_excepcion_del_bloqueante_nuevo() {
+        let dismissed_minor = Finding {
+            dismissed: true,
+            ..full_finding(
+                false,
+                "La variable precio no se valida",
+                "Validar la entrada del precio",
+                "Valida",
+            )
+        };
+        let dismissed_blocking = Finding {
+            dismissed: true,
+            ..full_finding(
+                true,
+                "El total queda en negativo",
+                "Falta limitar el total",
+                "Limita a cero",
+            )
+        };
+
+        let nuevo_bloqueante = full_finding(
+            true,
+            "La variable precio no se valida",
+            "Validar la entrada del precio",
+            "Valida",
+        );
+        let mut findings = vec![nuevo_bloqueante];
+        mark_dismissed_repeats(&mut findings, std::slice::from_ref(&dismissed_minor));
+        assert!(!findings[0].dismissed, "el aviso menor vuelve bloqueante");
+
+        let mut findings = vec![full_finding(
+            false,
+            "La variable precio no se valida",
+            "Validar la entrada del precio",
+            "Valida",
+        )];
+        mark_dismissed_repeats(&mut findings, std::slice::from_ref(&dismissed_minor));
+        assert!(findings[0].dismissed);
+
+        let mut findings = vec![full_finding(
+            true,
+            "El total queda en negativo",
+            "Falta limitar el total",
+            "Limita a cero",
+        )];
+        mark_dismissed_repeats(&mut findings, &[dismissed_blocking]);
+        assert!(findings[0].dismissed, "ya era bloqueante al descartarlo");
+
+        let mut findings = vec![full_finding(
+            false,
+            "El envío se cobra dos veces",
+            "Cobro doble",
+            "Cobra una vez",
+        )];
+        mark_dismissed_repeats(&mut findings, &[dismissed_minor]);
+        assert!(!findings[0].dismissed);
     }
 
     #[test]
