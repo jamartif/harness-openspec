@@ -449,12 +449,19 @@ Al pedir cambios en la propuesta se puede marcar «No volver a revisarla», pens
 
 **Comprobado en la ventana** (25-12-2026, con Claude Sonnet y OpenCode): un retoque en el README llegó sin revisar y se revisó después. En esa prueba, rehacer costó 0,11 $ y 24 segundos, y la revisión posterior otros 0,11 $ (sin contar el agente de OpenCode, que no informa del coste) y 22 segundos. Es una sola medida en un proyecto pequeño.
 
-#### 6.10 Siguientes mejoras
+#### 6.10 Gasto al pedir cambios
+
+Terminado: `show-round-cost`
+
+Al pedir cambios se ve lo gastado en la petición y, en la propuesta, lo que costó la última vez redactarla y revisarla. Si alguna llamada no informa de su coste, el importe se da como un mínimo. En la petición de Ariadna de cinco rondas, cada ronda desde la segunda costó unos 3 USD: 1 al redactar y 2 al revisar.
+
+**Comprobado en la ventana** (25-12-2026) sobre tres peticiones de prueba, con costes completos y parciales.
+
+#### 6.11 Siguientes mejoras
 
 Salen de las tres primeras peticiones reales, en este orden:
 
-1. Ver lo gastado y lo que suele costar otra ronda al pedir cambios.
-2. Crear la pull request desde la app después del push, con confirmación.
+1. Crear la pull request desde la app después del push, con confirmación.
 
 ### Fase 7 — Integraciones
 
