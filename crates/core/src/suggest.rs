@@ -198,6 +198,7 @@ impl Builder<'_> {
         self.checks.push(Check {
             name: chosen,
             command,
+            fix: None,
         });
     }
 

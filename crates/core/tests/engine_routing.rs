@@ -62,6 +62,7 @@ fn project(fixture: &Fixture) -> ProjectConfig {
     project.checks = vec![Check {
         name: "sin-roto".to_owned(),
         command: "! grep -q roto src/app.js".to_owned(),
+        fix: None,
     }];
     project
 }

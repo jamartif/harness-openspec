@@ -123,6 +123,9 @@ pub struct Run {
     pub spec_unreviewed: bool,
     #[serde(default)]
     pub diff_fixed: bool,
+    /// El reintento conserva lo editado y prueba primero a arreglarlo y comprobarlo.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retry_edits: bool,
     #[serde(default)]
     pub reproduction: Option<Reproduction>,
     #[serde(default)]
@@ -326,6 +329,9 @@ impl Default for ProjectConfig {
 pub struct Check {
     pub name: String,
     pub command: String,
+    /// Orden opcional que arregla lo que esta comprobación detecta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
 }
 
 /// Modelos elegidos para cada función.
@@ -760,6 +766,7 @@ mod tests {
                 checks: vec![Check {
                     name: "tests".to_owned(),
                     command: "node --test".to_owned(),
+                    fix: None,
                 }],
                 check_timeout_secs: 900,
                 documents: Vec::new(),
@@ -846,6 +853,7 @@ mod tests {
             redrafted: true,
             spec_unreviewed: false,
             diff_fixed: false,
+            retry_edits: false,
             reproduction: Some(Reproduction {
                 checks: vec![CheckResult {
                     name: "tests".to_owned(),
@@ -1038,6 +1046,25 @@ mod tests {
     }
 
     #[test]
+    fn check_fix_y_retry_edits_se_omiten_si_faltan_y_se_leen() {
+        let mut run = sample_run();
+        let value = serde_json::to_value(&run).unwrap();
+        assert!(value["project"]["checks"][0].get("fix").is_none());
+        assert!(value.get("retryEdits").is_none());
+
+        run.project.checks[0].fix = Some("cargo fmt --all".to_owned());
+        run.retry_edits = true;
+        let value = serde_json::to_value(&run).unwrap();
+        assert_eq!(
+            value["project"]["checks"][0]["fix"],
+            json!("cargo fmt --all")
+        );
+        assert_eq!(value["retryEdits"], json!(true));
+        let parsed: Run = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, run);
+    }
+
+    #[test]
     fn spec_unreviewed_se_omite_si_es_falso_y_se_lee_si_falta() {
         let mut run = sample_run();
         assert!(!run.spec_unreviewed);
@@ -1196,6 +1223,7 @@ mod tests {
         assert!(!run.archived);
         assert!(run.baseline.is_empty());
         assert!(!run.baseline_pending);
+        assert!(!run.retry_edits);
         assert_eq!(run.change, None);
         assert!(run.spec_reviews.is_empty());
         assert!(run.diff_reviews.is_empty());

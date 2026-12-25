@@ -140,6 +140,7 @@ fn project_with_check(fixture: &Fixture) -> ProjectConfig {
     project.checks = vec![Check {
         name: "sin-roto".to_owned(),
         command: "! grep -q roto src/app.js".to_owned(),
+        fix: None,
     }];
     project
 }
@@ -994,6 +995,7 @@ async fn retry_quita_un_agente_y_la_tarea_pendiente_pasa_al_implementador() {
     project.checks = vec![Check {
         name: "sin-roto".to_owned(),
         command: "! grep -q roto ui/dos.svelte".to_owned(),
+        fix: None,
     }];
     fixture.runner.reply_json(
         "drafter",
@@ -1219,6 +1221,7 @@ async fn revisor_propio_de_las_dos_cosas_no_revisa_la_reproduccion() {
     project.checks = vec![Check {
         name: "tests".to_owned(),
         command: HAPPY_CHECK.to_owned(),
+        fix: None,
     }];
     fixture.runner.reply_json("drafter", bug_draft());
     push_happy_spec(&fixture);

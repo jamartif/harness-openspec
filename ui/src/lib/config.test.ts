@@ -1,7 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CONFIG_DRAFT_FIELD, formFromProject, parseForm, readConfigDraft, tokenLimitValue } from './config';
+import {
+  CONFIG_DRAFT_FIELD,
+  cloneChecks,
+  formFromProject,
+  formSignature,
+  parseForm,
+  projectSignature,
+  readConfigDraft,
+  tokenLimitValue,
+} from './config';
 import { getProjectDraft, setProjectDraft } from './drafts';
-import { makeProject } from '../test/fixtures';
+import { makeConfig, makeProject } from '../test/fixtures';
 import type { Models } from './api';
 
 beforeEach(() => {
@@ -109,6 +118,90 @@ describe('configuración de modelos', () => {
 
     expect(readConfigDraft(project.id)).toBeNull();
     expect(getProjectDraft(project.id, CONFIG_DRAFT_FIELD)).toBe('');
+  });
+});
+
+describe('orden de arreglo en comprobaciones', () => {
+  it('conserva el arreglo al copiar y omite los que están en blanco', () => {
+    expect(
+      cloneChecks([
+        { name: 'formato', command: 'cargo fmt --all --check', fix: 'cargo fmt --all' },
+        { name: 'tests', command: 'cargo test', fix: '   ' },
+        { name: 'lint', command: 'npm run lint' },
+      ]),
+    ).toEqual([
+      {
+        name: 'formato',
+        command: 'cargo fmt --all --check',
+        fix: 'cargo fmt --all',
+      },
+      { name: 'tests', command: 'cargo test' },
+      { name: 'lint', command: 'npm run lint' },
+    ]);
+  });
+
+  it('lee el arreglo de un borrador y mantiene los borradores antiguos', () => {
+    const form = formFromProject(
+      makeProject({
+        config: makeConfig({
+          checks: [
+            {
+              name: 'formato',
+              command: 'cargo fmt --all --check',
+              fix: 'cargo fmt --all',
+            },
+          ],
+        }),
+      }),
+    );
+    setProjectDraft('p1', CONFIG_DRAFT_FIELD, JSON.stringify(form));
+
+    expect(readConfigDraft('p1')?.checks).toEqual([
+      {
+        name: 'formato',
+        command: 'cargo fmt --all --check',
+        fix: 'cargo fmt --all',
+      },
+    ]);
+    expect(
+      parseForm({
+        name: 'Proyecto',
+        baseBranch: 'main',
+        setup: [],
+        checks: [{ name: 'tests', command: 'npm test' }],
+        timeoutMinutes: '30',
+        models: allModels,
+      })?.checks,
+    ).toEqual([{ name: 'tests', command: 'npm test' }]);
+  });
+
+  it('el arreglo cuenta como cambio sin guardar y un vacío equivale a ausente', () => {
+    const project = makeProject({
+      config: makeConfig({
+        checks: [{ name: 'formato', command: 'cargo fmt --all --check' }],
+      }),
+    });
+    const form = formFromProject(project);
+    expect(formSignature(form)).toBe(projectSignature(project));
+
+    form.checks[0].fix = 'cargo fmt --all';
+    expect(formSignature(form)).not.toBe(projectSignature(project));
+
+    const saved = makeProject({
+      config: makeConfig({
+        checks: [
+          {
+            name: 'formato',
+            command: 'cargo fmt --all --check',
+            fix: 'cargo fmt --all',
+          },
+        ],
+      }),
+    });
+    expect(formSignature(form)).toBe(projectSignature(saved));
+
+    form.checks[0].fix = '   ';
+    expect(formSignature(form)).toBe(projectSignature(project));
   });
 });
 

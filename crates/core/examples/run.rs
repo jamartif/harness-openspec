@@ -282,6 +282,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
                 checks.push(Check {
                     name: name.to_owned(),
                     command: command.to_owned(),
+                    fix: None,
                 });
             }
             "--drafter" => {

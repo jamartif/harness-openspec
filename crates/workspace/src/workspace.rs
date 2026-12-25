@@ -585,6 +585,18 @@ impl Workspace {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
+    /// Árbol de git con el contenido actual de la copia, también lo no seguido.
+    pub async fn work_tree(&self) -> Result<String, WorkspaceError> {
+        let git = self.git();
+        let index_path = temp_index_path(&git);
+        let _guard = RemoveOnDrop(index_path.clone());
+        snapshot_index(&git, &index_path).await?;
+        let out = git
+            .copy_with_index(&index_path, &[], &[OsString::from("write-tree")])
+            .await?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
     pub async fn head_commit(&self) -> Result<String, WorkspaceError> {
         self.git().rev_parse_head().await
     }

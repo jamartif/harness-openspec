@@ -296,6 +296,7 @@ mod tests {
         Check {
             name: name.to_owned(),
             command: command.to_owned(),
+            fix: None,
         }
     }
 

@@ -108,6 +108,38 @@ describe('comandos de la API', () => {
     expect(invokeMock).toHaveBeenCalledWith('suggest_commands', { id: 'p1' });
   });
 
+  it('completa el arreglo de los formateadores propuestos sin pisar el existente', async () => {
+    invokeMock.mockResolvedValueOnce({
+      setup: [],
+      checks: [
+        { name: 'formato', command: 'cargo fmt --all --check' },
+        {
+          name: 'estilo',
+          command: 'black --check .',
+          fix: 'black --quiet .',
+        },
+        { name: 'tests', command: 'npm test' },
+      ],
+    });
+
+    await expect(suggestCommands('p1')).resolves.toEqual({
+      setup: [],
+      checks: [
+        {
+          name: 'formato',
+          command: 'cargo fmt --all --check',
+          fix: 'cargo fmt --all',
+        },
+        {
+          name: 'estilo',
+          command: 'black --check .',
+          fix: 'black --quiet .',
+        },
+        { name: 'tests', command: 'npm test' },
+      ],
+    });
+  });
+
   it('comprueba los documentos con carpetas y exclusiones', async () => {
     const report = {
       files: 2,

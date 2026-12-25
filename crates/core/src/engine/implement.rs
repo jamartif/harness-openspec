@@ -10,7 +10,9 @@ use harness_skills::Snapshot;
 use harness_workspace::{ChangeStatus, Workspace};
 use tokio_util::sync::CancellationToken;
 
-use crate::checks::{failure_text, regressions, run_checks, tail_chars, OUTPUT_TAIL_CHARS};
+use crate::checks::{
+    failure_text, regressions, run_checks, run_command, tail_chars, OUTPUT_TAIL_CHARS,
+};
 use crate::findings::{extended_tests, is_test_path, modified_tests};
 use crate::model::{
     AttemptRecord, CheckResult, CoreError, EventKind, Finding, Phase, Reproduction, ResultSummary,
@@ -220,20 +222,24 @@ async fn review_reproduction(
     }
 }
 
+enum AgentCallOutcome {
+    Edited,
+    Failed(String),
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn attempt_task(
+async fn call_agent(
     engine: &Engine,
     run: &mut Run,
     ws: &Workspace,
     task_index: usize,
-    attempt: u8,
     agent: Option<&RunAgent>,
     label: &str,
     choice: ModelChoice,
     cancel: &CancellationToken,
-    procs: &Path,
     snapshots: &BTreeMap<String, Snapshot>,
-) -> PhaseResult<AttemptOutcome> {
+    failure: Option<&str>,
+) -> PhaseResult<AgentCallOutcome> {
     task_failure(run, task_index)?;
     let change = run.change.as_ref().ok_or_else(|| {
         PhaseError::help("Falta el cambio redactado", "la ejecución no tiene cambio")
@@ -242,11 +248,6 @@ async fn attempt_task(
         change.tasks.get(task_index).cloned().ok_or_else(|| {
             PhaseError::help("Falta la tarea a implementar", "índice fuera de rango")
         })?;
-    let failure = if attempt >= 2 {
-        task.last_failure.as_deref()
-    } else {
-        None
-    };
     let is_reproduction = !task.reproduces.is_empty();
     let prompt = if is_reproduction {
         reproduce(change, &task, &run.project.checks, failure)
@@ -342,9 +343,118 @@ async fn attempt_task(
         .await
         .map_err(|err| ws_help("No se pudo comprobar la copia tras el implementador", err))?;
     if changed.is_empty() {
-        return Ok(AttemptOutcome::Failed(
+        return Ok(AgentCallOutcome::Failed(
             "El agente no modificó ningún archivo de la copia.".to_owned(),
         ));
+    }
+    Ok(AgentCallOutcome::Edited)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_fixes(
+    engine: &Engine,
+    run: &Run,
+    ws: &Workspace,
+    timeout: std::time::Duration,
+    search_path: &std::ffi::OsStr,
+    cancel: &CancellationToken,
+    procs: &Path,
+) -> PhaseResult<()> {
+    let mut ran = false;
+    let mut fixed = Vec::new();
+    for check in &run.project.checks {
+        let Some(fix) = check.fix.as_deref() else {
+            continue;
+        };
+        let failed_before = run
+            .baseline
+            .iter()
+            .find(|result| result.name == check.name)
+            .is_some_and(|result| !result.passed);
+        if failed_before {
+            continue;
+        }
+        ran = true;
+        if cancel.is_cancelled() {
+            return Err(PhaseError::Cancelled);
+        }
+        let before = ws
+            .work_tree()
+            .await
+            .map_err(|err| ws_help("No se pudo comprobar la copia antes de arreglarla", err))?;
+        let outcome =
+            match run_command(&ws.work(), fix, timeout, search_path, cancel, Some(procs)).await {
+                Ok(outcome) => outcome,
+                Err(CoreError::Cancelled) => return Err(PhaseError::Cancelled),
+                Err(_) => {
+                    engine.event(
+                        &run.id,
+                        EventKind::Warning,
+                        &format!("No se pudo arreglar «{}» automáticamente", check.name),
+                    )?;
+                    continue;
+                }
+            };
+        let after = ws
+            .work_tree()
+            .await
+            .map_err(|err| ws_help("No se pudo comprobar la copia después de arreglarla", err))?;
+        if !outcome.passed || outcome.timed_out {
+            engine.event(
+                &run.id,
+                EventKind::Warning,
+                &format!("No se pudo arreglar «{}» automáticamente", check.name),
+            )?;
+            continue;
+        }
+        if after != before {
+            fixed.push(check.name.clone());
+        }
+    }
+    if !fixed.is_empty() {
+        engine.event(
+            &run.id,
+            EventKind::Info,
+            &format!("Arreglado automáticamente: {}", fixed.join(", ")),
+        )?;
+    }
+    if ran {
+        let warnings = ws
+            .sanitize_edits()
+            .await
+            .map_err(|err| ws_help("No se pudieron sanear las ediciones del arreglo", err))?;
+        for warning in warnings {
+            engine.event(&run.id, EventKind::Warning, &warning)?;
+        }
+        if cancel.is_cancelled() {
+            return Err(PhaseError::Cancelled);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_attempt(
+    engine: &Engine,
+    run: &mut Run,
+    ws: &Workspace,
+    task_index: usize,
+    cancel: &CancellationToken,
+    procs: &Path,
+) -> PhaseResult<AttemptOutcome> {
+    task_failure(run, task_index)?;
+    let task = run
+        .change
+        .as_ref()
+        .and_then(|change| change.tasks.get(task_index))
+        .cloned()
+        .ok_or_else(|| PhaseError::help("Falta la tarea a implementar", "índice fuera de rango"))?;
+    let is_reproduction = !task.reproduces.is_empty();
+    let timeout = std::time::Duration::from_secs(run.project.check_timeout_secs);
+    let search_path = engine.search_path()?;
+    apply_fixes(engine, run, ws, timeout, &search_path, cancel, procs).await?;
+    if cancel.is_cancelled() {
+        return Err(PhaseError::Cancelled);
     }
 
     ws.stage_all()
@@ -394,8 +504,6 @@ async fn attempt_task(
         }
     }
 
-    let timeout = std::time::Duration::from_secs(run.project.check_timeout_secs);
-    let search_path = engine.search_path()?;
     let results = match run_checks(
         &ws.work(),
         &run.project.checks,
@@ -543,6 +651,32 @@ async fn attempt_task(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn attempt_with_agent(
+    engine: &Engine,
+    run: &mut Run,
+    ws: &Workspace,
+    task_index: usize,
+    agent: Option<&RunAgent>,
+    label: &str,
+    choice: ModelChoice,
+    cancel: &CancellationToken,
+    procs: &Path,
+    snapshots: &BTreeMap<String, Snapshot>,
+    failure: Option<&str>,
+) -> PhaseResult<AttemptOutcome> {
+    match call_agent(
+        engine, run, ws, task_index, agent, label, choice, cancel, snapshots, failure,
+    )
+    .await?
+    {
+        AgentCallOutcome::Failed(text) => Ok(AttemptOutcome::Failed(text)),
+        AgentCallOutcome::Edited => {
+            finish_attempt(engine, run, ws, task_index, cancel, procs).await
+        }
+    }
+}
+
 pub(super) async fn implementing(
     engine: &Engine,
     run: &mut Run,
@@ -558,6 +692,7 @@ pub(super) async fn implementing(
     let task_index = *task;
     let attempt = *attempt;
     let preserve_edits = std::mem::take(keep_edits);
+    let retry_edits = run.retry_edits;
 
     let Some(head) = run.head.clone() else {
         return Err(PhaseError::help(
@@ -572,9 +707,26 @@ pub(super) async fn implementing(
     let ws = Workspace::open(workspace_dir);
     ws.unshield()
         .map_err(|err| ws_help("No se pudo restaurar la copia privada", err))?;
-    if !preserve_edits {
-        reset_worktree(engine, &run.id, &ws, &head).await?;
-    }
+
+    let precheck = if retry_edits {
+        let changed = ws
+            .changed_files()
+            .await
+            .map_err(|err| ws_help("No se pudo comprobar la copia antes de reintentar", err))?;
+        if changed.is_empty() {
+            run.retry_edits = false;
+            engine.store.save(run).map_err(PhaseError::Store)?;
+            reset_worktree(engine, &run.id, &ws, &head).await?;
+            false
+        } else {
+            true
+        }
+    } else {
+        if !preserve_edits {
+            reset_worktree(engine, &run.id, &ws, &head).await?;
+        }
+        false
+    };
 
     let Some(task) = run
         .change
@@ -609,27 +761,111 @@ pub(super) async fn implementing(
         (None, true) => "Implementador de refuerzo".to_owned(),
     };
 
-    let outcome = attempt_task(
-        engine,
-        run,
-        &ws,
-        task_index,
-        attempt,
-        agent.as_ref(),
-        &label,
-        choice.clone(),
-        cancel,
-        procs,
-        snapshots,
-    )
-    .await?;
-    run.attempts.push(AttemptRecord {
-        choice,
-        implementer: implementer.clone(),
-        attempt,
-        escalated,
-        passed: matches!(outcome, AttemptOutcome::Success { .. }),
-    });
+    let outcome = if precheck {
+        match finish_attempt(engine, run, &ws, task_index, cancel, procs).await? {
+            AttemptOutcome::Success {
+                commit,
+                checks,
+                reproduction,
+            } => {
+                run.retry_edits = false;
+                run.attempts.push(AttemptRecord {
+                    choice: choice.clone(),
+                    implementer: implementer.clone(),
+                    attempt,
+                    escalated,
+                    passed: true,
+                });
+                engine.event(
+                    &run.id,
+                    EventKind::Info,
+                    &format!(
+                        "Tarea {}: lo que había ya pasa las comprobaciones",
+                        task_index + 1
+                    ),
+                )?;
+                AttemptOutcome::Success {
+                    commit,
+                    checks,
+                    reproduction,
+                }
+            }
+            AttemptOutcome::Failed(text) => {
+                let text = tail_chars(&text, OUTPUT_TAIL_CHARS);
+                {
+                    let Some(change) = run.change.as_mut() else {
+                        return Err(PhaseError::help(
+                            "Falta el cambio redactado",
+                            "la ejecución no tiene cambio",
+                        ));
+                    };
+                    let Some(task) = change.tasks.get_mut(task_index) else {
+                        return Err(PhaseError::help(
+                            "Falta la tarea a implementar",
+                            "índice fuera de rango",
+                        ));
+                    };
+                    task.last_failure = Some(text.clone());
+                }
+                run.retry_edits = false;
+                engine.store.save(run).map_err(PhaseError::Store)?;
+                let outcome = attempt_with_agent(
+                    engine,
+                    run,
+                    &ws,
+                    task_index,
+                    agent.as_ref(),
+                    &label,
+                    choice.clone(),
+                    cancel,
+                    procs,
+                    snapshots,
+                    Some(&text),
+                )
+                .await?;
+                run.attempts.push(AttemptRecord {
+                    choice: choice.clone(),
+                    implementer: implementer.clone(),
+                    attempt,
+                    escalated,
+                    passed: matches!(outcome, AttemptOutcome::Success { .. }),
+                });
+                outcome
+            }
+        }
+    } else {
+        let failure = if attempt >= 2 {
+            run.change
+                .as_ref()
+                .and_then(|change| change.tasks.get(task_index))
+                .and_then(|task| task.last_failure.clone())
+        } else {
+            None
+        };
+        let outcome = attempt_with_agent(
+            engine,
+            run,
+            &ws,
+            task_index,
+            agent.as_ref(),
+            &label,
+            choice.clone(),
+            cancel,
+            procs,
+            snapshots,
+            failure.as_deref(),
+        )
+        .await?;
+        run.attempts.push(AttemptRecord {
+            choice: choice.clone(),
+            implementer: implementer.clone(),
+            attempt,
+            escalated,
+            passed: matches!(outcome, AttemptOutcome::Success { .. }),
+        });
+        outcome
+    };
+
     match outcome {
         AttemptOutcome::Success {
             commit,
@@ -660,6 +896,7 @@ pub(super) async fn implementing(
                 task.commit = Some(commit.clone());
                 task.last_failure = None;
             }
+            run.retry_edits = false;
             run.head = Some(commit);
             run.result = Some(result);
             if let Some(reproduction) = reproduction {
