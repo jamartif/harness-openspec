@@ -554,6 +554,7 @@ export type Run = {
   head: string | null;
   archived: boolean;
   baseline: CheckResult[];
+  baselinePending?: boolean;
   change: Change | null;
   specReviews: Review[];
   diffReviews: Review[];

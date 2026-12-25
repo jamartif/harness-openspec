@@ -1128,10 +1128,14 @@ mod tests {
             .unwrap()
             .contains("vigente/"));
         let sentence = "Cambia solo lo que pide la petición: no resumas ni reescribas el resto.";
-        assert!(draft("Petición", "").unwrap().contains(sentence));
-        assert!(draft_bug("Petición", &[], DraftStage::Fresh, "")
-            .unwrap()
-            .contains(sentence));
+        let limit = "El texto de cada requisito, sin contar los escenarios, no puede pasar de 500 caracteres: lleva los casos a escenarios o divide el requisito.";
+        for prompt in [
+            draft("Petición", "").unwrap(),
+            draft_bug("Petición", &[], DraftStage::Fresh, "").unwrap(),
+        ] {
+            assert!(prompt.contains(sentence));
+            assert!(prompt.contains(limit));
+        }
     }
 
     #[test]

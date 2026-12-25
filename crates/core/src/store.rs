@@ -58,6 +58,11 @@ impl Store {
         Ok(self.run_dir(id)?.join("workspace"))
     }
 
+    /// Copia de solo lectura que usa el redactor mientras se comprueba el estado de partida.
+    pub fn reading_dir(&self, id: &str) -> Result<PathBuf, CoreError> {
+        Ok(self.run_dir(id)?.join("lectura"))
+    }
+
     /// Carpeta de las revisiones de una ejecución.
     pub fn reviews_dir(&self, id: &str) -> Result<PathBuf, CoreError> {
         Ok(self.run_dir(id)?.join("reviews"))
@@ -464,6 +469,7 @@ mod tests {
             head: None,
             archived: false,
             baseline: Vec::new(),
+            baseline_pending: false,
             change: None,
             spec_reviews: Vec::new(),
             diff_reviews: Vec::new(),
@@ -506,6 +512,10 @@ mod tests {
             store.run_dir(&run.id).unwrap().join("workspace")
         );
         assert_eq!(
+            store.reading_dir(&run.id).unwrap(),
+            store.run_dir(&run.id).unwrap().join("lectura")
+        );
+        assert_eq!(
             store.reviews_dir(&run.id).unwrap(),
             store.run_dir(&run.id).unwrap().join("reviews")
         );
@@ -544,6 +554,7 @@ mod tests {
             assert!(store.load(bad).is_err(), "{bad}");
             assert!(store.run_dir(bad).is_err(), "{bad}");
             assert!(store.workspace_dir(bad).is_err(), "{bad}");
+            assert!(store.reading_dir(bad).is_err(), "{bad}");
             assert!(store.reviews_dir(bad).is_err(), "{bad}");
             assert!(store.procs_dir(bad).is_err(), "{bad}");
             assert!(store.lock_path(bad).is_err(), "{bad}");
@@ -787,6 +798,7 @@ mod tests {
         fs::write(run_dir.join("run.json"), literal).unwrap();
         let run = store.load(id).unwrap();
         assert_eq!(run.kind, crate::model::RunKind::Change);
+        assert!(!run.baseline_pending);
         assert!(run.reproduction.is_none());
         assert!(run.knowledge.is_none());
         assert!(run.skills.is_empty());

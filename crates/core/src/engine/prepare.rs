@@ -8,7 +8,7 @@ use harness_workspace::{Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
 use crate::checks::{run_checks, run_command};
-use crate::model::{CoreError, Depth, EventKind, Phase, Run};
+use crate::model::{CoreError, Depth, EventKind, Phase, Run, RunKind};
 use crate::openspec::OpenSpec;
 
 use super::{Engine, PhaseError, PhaseResult};
@@ -51,6 +51,7 @@ pub(super) async fn prepare(
     cancel: &CancellationToken,
     procs: &Path,
 ) -> PhaseResult<()> {
+    run.baseline_pending = false;
     let run_dir = engine.store.run_dir(&run.id).map_err(PhaseError::Store)?;
     let openspec = OpenSpec::locate(&engine.dirs)
         .map_err(|err| PhaseError::help("No se encontró OpenSpec", err.to_string()))?;
@@ -133,13 +134,14 @@ pub(super) async fn prepare(
     )
     .await?;
 
+    let checks_pending = run.kind == RunKind::Change && !run.project.checks.is_empty();
     if run.project.checks.is_empty() {
         engine.event(
             &run.id,
             EventKind::Warning,
             "El proyecto no define comprobaciones; no se verificará nada",
         )?;
-    } else {
+    } else if !checks_pending {
         let results = run_checks(
             &ws.work(),
             &run.project.checks,
@@ -167,14 +169,16 @@ pub(super) async fn prepare(
         }
     }
 
-    reset_with_warning(
-        engine,
-        &run.id,
-        &ws,
-        &base_commit,
-        "Las comprobaciones generaron archivos que se descartan",
-    )
-    .await?;
+    if !checks_pending {
+        reset_with_warning(
+            engine,
+            &run.id,
+            &ws,
+            &base_commit,
+            "Las comprobaciones generaron archivos que se descartan",
+        )
+        .await?;
+    }
 
     let config_path = ws.work().join("openspec/config.yaml");
     let needs_init = fs::symlink_metadata(&config_path).is_err();
@@ -206,6 +210,7 @@ pub(super) async fn prepare(
 
     run.base_commit = Some(base_commit);
     run.head = Some(head);
+    run.baseline_pending = checks_pending;
     run.phase = match run.depth {
         Depth::Full => Phase::Scoping,
         Depth::Quick => Phase::Drafting,

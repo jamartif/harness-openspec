@@ -12,6 +12,7 @@ use crate::prompts::{
     scope_feedback_from_comment,
 };
 
+use super::baseline::PendingBaseline;
 use super::draft::{call_drafter, parse_json_reply, prepare_knowledge, DrafterReply};
 use super::{restore_copy, Engine, PhaseError, PhaseResult};
 
@@ -107,74 +108,82 @@ pub(super) async fn scoping(
     let ws = Workspace::open(workspace_dir);
     restore_copy(engine, &run.id, &ws, &head).await?;
 
-    let has_documents = !run.project.documents.is_empty();
-    if has_documents && run.knowledge.is_none() {
-        prepare_knowledge(engine, run, cancel, procs).await?;
-    }
-    let prompt_help = |err: crate::model::CoreError| {
-        PhaseError::help("No se pudo preparar el prompt del alcance", err.to_string())
-    };
-    let documents = match &run.knowledge {
-        Some(knowledge) if has_documents => {
-            format_scope_documents(&knowledge.fragments).map_err(prompt_help)?
+    let mut baseline = PendingBaseline::start(engine, run, &ws, cancel, procs).await?;
+    let id = run.id.clone();
+    let result: PhaseResult<()> = async {
+        let has_documents = !run.project.documents.is_empty();
+        if has_documents && run.knowledge.is_none() {
+            prepare_knowledge(engine, run, cancel, procs).await?;
         }
-        _ => String::new(),
-    };
-    let previous_feedback = run
-        .scoping
-        .as_ref()
-        .and_then(|scoping| {
-            let comment = scoping.feedback.as_deref()?;
-            Some(scope_feedback_from_comment(scoping, comment))
-        })
-        .unwrap_or_default();
-    let schema = scope_schema();
-
-    let mut feedback = previous_feedback.clone();
-    let mut errors = String::new();
-    let base = format_base(&run.project.base_branch, run.base_commit.as_deref());
-    for _ in 0..=1 {
-        let prompt =
-            scope_prompt(&run.request, &feedback, &documents, &base).map_err(prompt_help)?;
-        let reply = call_drafter(
-            engine,
-            run,
-            &ws,
-            &head,
-            "Analista del alcance",
-            prompt,
-            &schema,
-            &[],
-            cancel,
-        )
-        .await?;
-        let previous;
-        (errors, previous) = match reply {
-            DrafterReply::Invalid(message) => (message, String::new()),
-            DrafterReply::Reply(reply) => match parse_json_reply::<ScopeProposal>(&reply) {
-                Err(message) => (message, reply.text),
-                Ok(proposal) => {
-                    let found = check_scope(&proposal);
-                    if found.is_empty() {
-                        let revision = run.scoping.as_ref().map_or(0, |item| item.revision);
-                        run.scoping = Some(Scoping {
-                            revision: revision.saturating_add(1),
-                            proposal,
-                            ..Scoping::default()
-                        });
-                        run.phase = Phase::AwaitingScope;
-                        return Ok(());
-                    }
-                    (found.join("\n"), reply.text)
-                }
-            },
+        let prompt_help = |err: crate::model::CoreError| {
+            PhaseError::help("No se pudo preparar el prompt del alcance", err.to_string())
         };
-        let trimmed: String = previous.chars().take(PREVIOUS_REPLY_CHARS).collect();
-        feedback = previous_feedback.clone();
-        if !feedback.is_empty() {
-            feedback.push_str("\n\n");
+        let documents = match &run.knowledge {
+            Some(knowledge) if has_documents => {
+                format_scope_documents(&knowledge.fragments).map_err(prompt_help)?
+            }
+            _ => String::new(),
+        };
+        let previous_feedback = run
+            .scoping
+            .as_ref()
+            .and_then(|scoping| {
+                let comment = scoping.feedback.as_deref()?;
+                Some(scope_feedback_from_comment(scoping, comment))
+            })
+            .unwrap_or_default();
+        let schema = scope_schema();
+
+        let mut feedback = previous_feedback.clone();
+        let mut errors = String::new();
+        let base = format_base(&run.project.base_branch, run.base_commit.as_deref());
+        for _ in 0..=1 {
+            let prompt =
+                scope_prompt(&run.request, &feedback, &documents, &base).map_err(prompt_help)?;
+            let reply = call_drafter(
+                engine,
+                run,
+                baseline.workspace(&ws),
+                &head,
+                "Analista del alcance",
+                prompt,
+                &schema,
+                &[],
+                cancel,
+            )
+            .await?;
+            baseline.settle(engine, run, &ws, &head, cancel).await?;
+            let previous;
+            (errors, previous) = match reply {
+                DrafterReply::Invalid(message) => (message, String::new()),
+                DrafterReply::Reply(reply) => match parse_json_reply::<ScopeProposal>(&reply) {
+                    Err(message) => (message, reply.text),
+                    Ok(proposal) => {
+                        let found = check_scope(&proposal);
+                        if found.is_empty() {
+                            let revision = run.scoping.as_ref().map_or(0, |item| item.revision);
+                            run.scoping = Some(Scoping {
+                                revision: revision.saturating_add(1),
+                                proposal,
+                                ..Scoping::default()
+                            });
+                            run.phase = Phase::AwaitingScope;
+                            return Ok(());
+                        }
+                        (found.join("\n"), reply.text)
+                    }
+                },
+            };
+            let trimmed: String = previous.chars().take(PREVIOUS_REPLY_CHARS).collect();
+            feedback = previous_feedback.clone();
+            if !feedback.is_empty() {
+                feedback.push_str("\n\n");
+            }
+            feedback.push_str(&draft_feedback_from_validation(&errors, &trimmed));
         }
-        feedback.push_str(&draft_feedback_from_validation(&errors, &trimmed));
+        Err(PhaseError::help("El alcance no es válido", errors))
     }
-    Err(PhaseError::help("El alcance no es válido", errors))
+    .await;
+    baseline.cleanup(engine, &id).await;
+    result
 }

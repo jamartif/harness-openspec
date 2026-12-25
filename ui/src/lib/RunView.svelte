@@ -297,6 +297,14 @@
     return { checks: run.baseline ?? [], source: 'baseline' as const };
   });
 
+  const checksPending = $derived(
+    run?.baselinePending === true &&
+      checksInfo.source === 'baseline' &&
+      checksInfo.checks.length === 0,
+  );
+
+  const checksWaiting = $derived(pausedNow || needsHelp);
+
   const reviewInfo = $derived.by(() => {
     if (!run) {
       return { reviews: [], title: 'Revisión de la propuesta' };
@@ -335,10 +343,13 @@
     if (effectivePhase?.name === 'awaitingResult') {
       tabs.push({ id: 'cambios', label: `Cambios (${changesCount})` });
     }
-    if (checksInfo.checks.length > 0) {
+    if (checksInfo.checks.length > 0 || checksPending) {
       tabs.push({
         id: 'comprobaciones',
-        label: `Comprobaciones (${checksInfo.checks.length})`,
+        label:
+          checksInfo.checks.length > 0
+            ? `Comprobaciones (${checksInfo.checks.length})`
+            : 'Comprobaciones',
       });
     }
     if (documents.length > 0) {
@@ -1705,6 +1716,8 @@
           <ChecksList
             checks={checksInfo.checks}
             source={checksInfo.source}
+            pending={checksPending}
+            waiting={checksWaiting}
             {onOpenProjectSettings}
           />
         {:else if activeTab === 'documentos'}
