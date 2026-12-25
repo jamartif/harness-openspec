@@ -470,9 +470,7 @@ Sale de una petición real en Ariadna que se detuvo porque dos líneas no cumpl�
 
 #### 6.12 Siguientes mejoras
 
-Salen de las tres primeras peticiones reales, en este orden:
-
-1. Crear la pull request desde la app después del push, con confirmación.
+1. Traer al harness los comentarios de la revisión de una *pull request* para corregirlos.
 
 ### Fase 7 — Integraciones
 
@@ -496,6 +494,16 @@ Terminado: `add-jira-read`
 - El token guardado solo se reutiliza con el mismo sitio y el mismo correo.
 
 **Comprobado en la ventana** (25-12-2026): rechazo de una credencial inventada en un Jira Cloud real, y conexión, búsqueda, importación, reinicio y desconexión contra un servidor local que sirve tareas reales de un proyecto público. **Sin comprobar** con una cuenta real. Jira Data Center no está cubierto.
+
+#### 7.3 Pull requests en GitHub
+
+Terminado: `add-github-pull-requests`
+
+- Después de subir la rama, la app propone título y descripción a partir del cambio y crea la *pull request* cuando el usuario confirma, normal o en borrador. Usa la sesión de `gh`; la app no guarda ningún token.
+- En la ejecución entregada se ve el estado, las comprobaciones y la revisión, con los botones «Actualizar» y «Abrir en GitHub». No fusiona ni cierra nada.
+- Si `gh` no está instalado o no tiene sesión, sigue disponible la página de GitHub en el navegador.
+
+**Comprobado en la ventana** (25-12-2026) con una *pull request* real en borrador en el repositorio del harness, cerrada después desde GitHub.
 
 #### Después
 

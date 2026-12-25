@@ -111,8 +111,8 @@
   }
 
   .decision-form textarea {
-    height: 14rem;
-    min-height: 14rem;
+    height: 9rem;
+    min-height: 9rem;
     max-height: 50vh;
     position: relative;
     overflow-y: auto;

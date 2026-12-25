@@ -304,12 +304,20 @@ async fn cancelar_durante_redaccion_y_comprobacion_mata_la_comprobacion_y_al_rea
     tokio::time::timeout(Duration::from_secs(5), started.notified())
         .await
         .expect("el redactor no empezó");
-    wait_for_path(&pid_file).await;
-    let pid: u32 = fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    // El archivo existe antes de tener contenido: se espera a poder leer el PID.
+    let pid: u32 = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(pid) = fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("la comprobación no escribió su PID");
     assert!(fixture.store.reading_dir(&id).unwrap().exists());
 
     cancel.cancel();

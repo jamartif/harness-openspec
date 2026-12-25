@@ -141,13 +141,13 @@ describe('PullRequestForm', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('da a la descripción alto de unas diez líneas y desplazamiento propio', () => {
+  it('da a la descripción un alto que deja ver el destino y desplazamiento propio', () => {
     const source = readFileSync(
       resolve(process.cwd(), 'src/lib/PullRequestForm.svelte'),
       'utf8',
     );
     expect(source).toMatch(
-      /\.decision-form textarea\s*\{[^}]*height:\s*14rem/s,
+      /\.decision-form textarea\s*\{[^}]*height:\s*9rem/s,
     );
     expect(source).toMatch(
       /\.decision-form textarea\s*\{[^}]*overflow-y:\s*auto/s,
