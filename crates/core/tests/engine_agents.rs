@@ -624,6 +624,86 @@ async fn revisor_propio_de_diff_bloquea_y_crea_una_sola_correccion_con_todos() {
 }
 
 #[tokio::test]
+async fn bloqueante_repetido_entre_revisores_del_diff_se_corrige_una_vez() {
+    let fixture = Fixture::with_config();
+    let (run_agent, snapshot) = agent(
+        "diff-seguro",
+        "Seguro",
+        AgentKind::Reviewer,
+        &[],
+        &[ReviewStage::Diff],
+        None,
+        &[],
+        "REVISA EL DIFF CON CUIDADO",
+    );
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json(
+            "cambio",
+            "Cambio",
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        ),
+    );
+    push_happy_spec(&fixture);
+    let run = start(
+        &fixture,
+        fixture.project(),
+        Models::default(),
+        RunKind::Change,
+        Depth::Quick,
+        Vec::new(),
+        vec![(run_agent, snapshot)],
+    );
+    let id = run.id.clone();
+    let awaiting = advance_ok(&fixture.engine, &id).await;
+    assert_eq!(
+        awaiting.phase,
+        Phase::AwaitingSpec,
+        "help: {:?}",
+        awaiting.help
+    );
+    approve(&fixture, &id).await;
+    fixture
+        .runner
+        .push("implementer", edit_step("src/app.js", BIEN));
+    let finding = finding_json(true, "export const total = 20;");
+    fixture
+        .runner
+        .reply_json("diff", review_json("Falta un caso.", vec![finding.clone()]));
+    fixture.runner.reply_json(
+        "agent-diff-1",
+        review_json("Problema de seguridad.", vec![finding]),
+    );
+    fixture
+        .runner
+        .push("implementer", edit_step("src/app.js", BIEN_CORREGIDO));
+    fixture.push_happy_diff();
+    fixture
+        .runner
+        .reply_json("agent-diff-1", review_json("Bien.", vec![]));
+
+    let done = advance_ok(&fixture.engine, &id).await;
+
+    assert_eq!(done.phase, Phase::AwaitingResult, "help: {:?}", done.help);
+    let tasks = &done.change.as_ref().unwrap().tasks;
+    assert_eq!(tasks.len(), 2);
+    let instructions = &tasks[1].instructions;
+    assert_eq!(
+        instructions.matches("export const total = 20;").count(),
+        1,
+        "{instructions}"
+    );
+    assert!(instructions.contains("Problema detectado"));
+    let round1: Vec<_> = done
+        .diff_reviews
+        .iter()
+        .filter(|review| review.round == 1)
+        .collect();
+    assert_eq!(round1.len(), 2);
+    assert!(round1.iter().all(|review| review.findings[0].blocking));
+}
+
+#[tokio::test]
 async fn revisor_propio_de_diff_con_cita_inexistente_es_menor() {
     let fixture = Fixture::with_config();
     let (run_agent, snapshot) = agent(

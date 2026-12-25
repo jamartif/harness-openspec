@@ -7,8 +7,8 @@ pub mod report;
 
 pub use detect::detect_all;
 pub use exec::{
-    valid_effort, Access, AgentError, AgentReply, AgentRequest, AgentRunner, CliAgentRunner,
-    ExecCli, ModelChoice, Usage,
+    valid_effort, Access, AgentCallError, AgentError, AgentReply, AgentRequest, AgentRunner,
+    CliAgentRunner, ExecCli, ModelChoice, Usage,
 };
 pub use locate::{locate, SearchDirs};
 pub use models::{list_models, CliModels, ModelOption, ModelsProblem};

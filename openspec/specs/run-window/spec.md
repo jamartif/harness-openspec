@@ -87,6 +87,14 @@ The system SHALL ofrecer en la misma pantalla de cada aprobación un resumen y e
 - **AND** con alguna respuesta escrita, la acción principal es enviarlas para rehacer la propuesta, no aprobarla
 - **AND** las respuestas sin enviar se conservan al salir de la ejecución
 
+#### Scenario: Datos sin comprobar destacados
+- **WHEN** la propuesta incluye datos que el agente no ha podido comprobar
+- **THEN** se muestran en un apartado propio del resumen y se avisa junto a la decisión de aprobar la propuesta
+
+#### Scenario: Hallazgos repetidos entre revisores
+- **WHEN** varios revisores de la misma ronda señalan el mismo hallazgo
+- **THEN** se muestra una sola vez indicando qué revisores coinciden y permitiendo abrir las demás redacciones
+
 ### Requirement: Pausar y continuar
 The system SHALL permitir pausar una ejecución y continuarla después, también tras cerrar la app. SHALL NOT continuar por su cuenta al abrir la app.
 

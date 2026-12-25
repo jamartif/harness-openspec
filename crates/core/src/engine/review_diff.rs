@@ -9,7 +9,7 @@ use harness_skills::Snapshot;
 use harness_workspace::{ChangeStatus, Workspace};
 use tokio_util::sync::CancellationToken;
 
-use crate::findings::{is_env_file, validate_findings};
+use crate::findings::{is_env_file, merge_findings, validate_findings};
 use crate::model::{
     AgentKind, EventKind, Finding, Phase, Review, ReviewKind, ReviewStage, Role, Run, Task,
 };
@@ -421,19 +421,25 @@ pub(super) async fn reviewing_diff(
         return Err(err);
     }
 
-    let blocking = reviews
+    let keys: Vec<String> = reviews
         .iter()
-        .any(|review| review.findings.iter().any(|finding| finding.blocking));
-    let blockers: Vec<Finding> = reviews
-        .iter()
-        .flat_map(|review| {
-            review
-                .findings
-                .iter()
-                .filter(|finding| finding.blocking)
-                .cloned()
+        .map(|review| {
+            format!(
+                "{:?}:{}",
+                review.kind,
+                review.agent.as_deref().unwrap_or("")
+            )
         })
         .collect();
+    let blockers: Vec<Finding> = merge_findings(
+        keys.iter()
+            .map(String::as_str)
+            .zip(reviews.iter().map(|review| review.findings.as_slice())),
+    )
+    .into_iter()
+    .filter(|finding| finding.blocking)
+    .collect();
+    let blocking = !blockers.is_empty();
     run.diff_reviews.extend(reviews);
 
     if blocking && !run.diff_fixed {

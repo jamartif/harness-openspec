@@ -156,6 +156,25 @@ pub struct Usage {
     pub model: Option<String>,
 }
 
+impl Usage {
+    pub const fn unknown() -> Self {
+        Self {
+            cost_usd: None,
+            input_tokens: None,
+            output_tokens: None,
+            model: None,
+        }
+    }
+}
+
+/// Error de una llamada con el uso que la CLI llegara a informar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentCallError {
+    pub error: AgentError,
+    pub usage: Usage,
+    pub duration_ms: Option<u64>,
+}
+
 /// Respuesta interpretada de un agente.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentReply {
@@ -189,6 +208,20 @@ pub trait AgentRunner: Send + Sync {
         req: AgentRequest,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<AgentReply, AgentError>>;
+
+    fn run_with_usage<'a>(
+        &'a self,
+        req: AgentRequest,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<AgentReply, AgentCallError>> {
+        Box::pin(async move {
+            self.run(req, cancel).await.map_err(|error| AgentCallError {
+                error,
+                usage: Usage::unknown(),
+                duration_ms: None,
+            })
+        })
+    }
 }
 
 /// Ejecutor que localiza las CLI en las carpetas indicadas.
@@ -212,11 +245,11 @@ impl CliAgentRunner {
         &self,
         req: AgentRequest,
         cancel: &CancellationToken,
-    ) -> Result<AgentReply, AgentError> {
+    ) -> Result<AgentReply, AgentCallError> {
         if req.choice.model.starts_with('-') {
-            return Err(AgentError::Failed(
+            return Err(bare_error(AgentError::Failed(
                 "el modelo no puede empezar por «-»".to_owned(),
-            ));
+            )));
         }
         if req
             .choice
@@ -224,14 +257,15 @@ impl CliAgentRunner {
             .as_deref()
             .is_some_and(|effort| !valid_effort(effort))
         {
-            return Err(AgentError::Failed(
+            return Err(bare_error(AgentError::Failed(
                 "el esfuerzo elegido no es válido".to_owned(),
-            ));
+            )));
         }
 
         let cli = req.choice.cli;
-        let path = locate(cli.program(), &self.dirs).ok_or(AgentError::NotInstalled)?;
-        let search_path = join_search_path(&self.dirs)?;
+        let path = locate(cli.program(), &self.dirs)
+            .ok_or_else(|| bare_error(AgentError::NotInstalled))?;
+        let search_path = join_search_path(&self.dirs).map_err(bare_error)?;
         let base_env = harness_runner::filtered_env(&search_path);
         let schema_requested = req.schema.is_some();
 
@@ -250,22 +284,26 @@ impl CliAgentRunner {
             }
             ExecCli::Codex => {
                 let program = std::fs::canonicalize(&path).map_err(|err| {
-                    AgentError::Failed(format!("no se pudo resolver la ruta de Codex: {err}"))
+                    bare_error(AgentError::Failed(format!(
+                        "no se pudo resolver la ruta de Codex: {err}"
+                    )))
                 })?;
                 let d = codex::root_for_program(&program);
                 let tmp_dir = tempfile::TempDir::new().map_err(|err| {
-                    AgentError::Failed(format!(
+                    bare_error(AgentError::Failed(format!(
                         "no se pudo crear la carpeta temporal de Codex: {err}"
-                    ))
+                    )))
                 })?;
                 let codex_home = tempfile::TempDir::new().map_err(|err| {
-                    AgentError::Failed(format!(
+                    bare_error(AgentError::Failed(format!(
                         "no se pudo crear la carpeta de sesión temporal de Codex: {err}"
-                    ))
+                    )))
                 })?;
                 let user_home = codex::user_codex_home();
                 codex::prepare_home(codex_home.path(), user_home.as_deref()).map_err(|err| {
-                    AgentError::Failed(format!("no se pudo enlazar la sesión de Codex: {err}"))
+                    bare_error(AgentError::Failed(format!(
+                        "no se pudo enlazar la sesión de Codex: {err}"
+                    )))
                 })?;
                 let env = codex::build_env(base_env, tmp_dir.path(), codex_home.path());
                 let args = codex::build_args(
@@ -281,22 +319,22 @@ impl CliAgentRunner {
             }
             ExecCli::Copilot => {
                 let copilot_home = tempfile::TempDir::new().map_err(|err| {
-                    AgentError::Failed(format!(
+                    bare_error(AgentError::Failed(format!(
                         "no se pudo crear la carpeta temporal de Copilot: {err}"
-                    ))
+                    )))
                 })?;
                 let user_home = copilot::user_copilot_home();
                 copilot::prepare_home(copilot_home.path(), user_home.as_deref()).map_err(
                     |err| {
-                        AgentError::Failed(format!(
+                        bare_error(AgentError::Failed(format!(
                             "no se pudo preparar la sesión de Copilot: {err}"
-                        ))
+                        )))
                     },
                 )?;
                 let usage_dir = tempfile::TempDir::new().map_err(|err| {
-                    AgentError::Failed(format!(
+                    bare_error(AgentError::Failed(format!(
                         "no se pudo crear la carpeta temporal de uso de Copilot: {err}"
-                    ))
+                    )))
                 })?;
                 let usage_file = usage_dir.path().join("usage.json");
                 let env = copilot::build_env(base_env, copilot_home.path());
@@ -314,9 +352,9 @@ impl CliAgentRunner {
             }
             ExecCli::OpenCode => {
                 let config_dir = tempfile::TempDir::new().map_err(|err| {
-                    AgentError::Failed(format!(
+                    bare_error(AgentError::Failed(format!(
                         "no se pudo crear la carpeta temporal de configuración: {err}"
-                    ))
+                    )))
                 })?;
                 let env = opencode::build_env(base_env, config_dir.path(), req.access);
                 let args = opencode::build_args(&req.choice.model, req.choice.effort.as_deref());
@@ -336,55 +374,123 @@ impl CliAgentRunner {
             max_output_bytes: MAX_OUTPUT_BYTES,
             proc_dir: req.proc_dir,
         };
-        let output = harness_runner::run(spec, cancel)
-            .await
-            .map_err(|err| AgentError::Failed(format!("no se pudo ejecutar la CLI: {err}")))?;
+        let output = harness_runner::run(spec, cancel).await.map_err(|err| {
+            bare_error(AgentError::Failed(format!(
+                "no se pudo ejecutar la CLI: {err}"
+            )))
+        })?;
 
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let duration_ms = u64::try_from(output.duration.as_millis()).unwrap_or(u64::MAX);
+        let copilot_tokens = copilot_usage_file
+            .as_deref()
+            .map(copilot::read_usage_tokens)
+            .unwrap_or((None, None));
         let reply = match output.ending {
-            Ending::TimedOut => Err(AgentError::Timeout),
-            Ending::Cancelled => Err(AgentError::Cancelled),
-            Ending::Stopped => Err(AgentError::Failed(
-                "la CLI se detuvo inesperadamente".to_owned(),
-            )),
-            Ending::Exited(code) => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let parsed = match cli {
-                    ExecCli::Claude => {
-                        claude::parse(code, &stdout, &stderr, output.truncated, schema_requested)?
-                    }
-                    ExecCli::Codex => {
-                        codex::parse(code, &stdout, &stderr, output.truncated, schema_requested)?
-                    }
+            Ending::TimedOut => {
+                let usage = match cli {
+                    ExecCli::Claude => claude::partial_usage(&stdout),
+                    ExecCli::Codex => codex::partial_usage(&stdout),
                     ExecCli::Copilot => {
-                        let tokens = copilot_usage_file
-                            .as_deref()
-                            .map(copilot::read_usage_tokens)
-                            .unwrap_or((None, None));
-                        copilot::parse(
-                            code,
-                            &stdout,
-                            &stderr,
-                            output.truncated,
-                            schema_requested,
-                            &req.choice.model,
-                            tokens,
-                        )?
+                        copilot::partial_usage(&stdout, &req.choice.model, copilot_tokens)
                     }
-                    ExecCli::OpenCode => {
-                        opencode::parse(code, &stdout, &stderr, output.truncated, schema_requested)?
-                    }
+                    ExecCli::OpenCode => opencode::partial_usage(&stdout),
                 };
-                Ok(AgentReply {
-                    text: parsed.text,
-                    json: parsed.json,
-                    usage: parsed.usage,
-                    duration_ms: u64::try_from(output.duration.as_millis()).unwrap_or(u64::MAX),
+                Err(AgentCallError {
+                    error: AgentError::Timeout,
+                    usage,
+                    duration_ms: Some(duration_ms),
                 })
+            }
+            Ending::Cancelled => {
+                let usage = match cli {
+                    ExecCli::Claude => claude::partial_usage(&stdout),
+                    ExecCli::Codex => codex::partial_usage(&stdout),
+                    ExecCli::Copilot => {
+                        copilot::partial_usage(&stdout, &req.choice.model, copilot_tokens)
+                    }
+                    ExecCli::OpenCode => opencode::partial_usage(&stdout),
+                };
+                Err(AgentCallError {
+                    error: AgentError::Cancelled,
+                    usage,
+                    duration_ms: Some(duration_ms),
+                })
+            }
+            Ending::Stopped => {
+                let usage = match cli {
+                    ExecCli::Claude => claude::partial_usage(&stdout),
+                    ExecCli::Codex => codex::partial_usage(&stdout),
+                    ExecCli::Copilot => {
+                        copilot::partial_usage(&stdout, &req.choice.model, copilot_tokens)
+                    }
+                    ExecCli::OpenCode => opencode::partial_usage(&stdout),
+                };
+                Err(AgentCallError {
+                    error: AgentError::Failed("la CLI se detuvo inesperadamente".to_owned()),
+                    usage,
+                    duration_ms: Some(duration_ms),
+                })
+            }
+            Ending::Exited(code) => {
+                let parsed = match cli {
+                    ExecCli::Claude => claude::parse_with_usage(
+                        code,
+                        &stdout,
+                        &stderr,
+                        output.truncated,
+                        schema_requested,
+                    ),
+                    ExecCli::Codex => codex::parse_with_usage(
+                        code,
+                        &stdout,
+                        &stderr,
+                        output.truncated,
+                        schema_requested,
+                    ),
+                    ExecCli::Copilot => copilot::parse_with_usage(
+                        code,
+                        &stdout,
+                        &stderr,
+                        output.truncated,
+                        schema_requested,
+                        &req.choice.model,
+                        copilot_tokens,
+                    ),
+                    ExecCli::OpenCode => opencode::parse_with_usage(
+                        code,
+                        &stdout,
+                        &stderr,
+                        output.truncated,
+                        schema_requested,
+                    ),
+                };
+                match parsed {
+                    Ok(parsed) => Ok(AgentReply {
+                        text: parsed.text,
+                        json: parsed.json,
+                        usage: parsed.usage,
+                        duration_ms,
+                    }),
+                    Err((error, usage)) => Err(AgentCallError {
+                        error,
+                        usage,
+                        duration_ms: Some(duration_ms),
+                    }),
+                }
             }
         };
         drop(temp_guards);
         reply
+    }
+}
+
+fn bare_error(error: AgentError) -> AgentCallError {
+    AgentCallError {
+        error,
+        usage: Usage::unknown(),
+        duration_ms: None,
     }
 }
 
@@ -394,6 +500,18 @@ impl AgentRunner for CliAgentRunner {
         req: AgentRequest,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<AgentReply, AgentError>> {
+        Box::pin(async move {
+            self.run_with_usage(req, cancel)
+                .await
+                .map_err(|err| err.error)
+        })
+    }
+
+    fn run_with_usage<'a>(
+        &'a self,
+        req: AgentRequest,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<AgentReply, AgentCallError>> {
         Box::pin(async move { self.execute(req, cancel).await })
     }
 }

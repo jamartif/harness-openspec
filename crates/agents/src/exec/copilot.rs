@@ -212,7 +212,63 @@ fn nonzero_error(
     AgentError::Failed(with_truncated(message, truncated))
 }
 
+fn responded_model_from_stdout(stdout: &str) -> Option<String> {
+    let mut responded_model: Option<String> = None;
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(object) = value.as_object() else {
+            continue;
+        };
+        if object.get("type").and_then(Value::as_str) != Some("assistant.message") {
+            continue;
+        }
+        let Some(data) = object.get("data").and_then(Value::as_object) else {
+            continue;
+        };
+        if let Some(model) = data.get("model").and_then(Value::as_str) {
+            if !model.is_empty() {
+                responded_model = Some(model.to_owned());
+            }
+        }
+    }
+    responded_model
+}
+
+fn usage_from(
+    requested_model: &str,
+    responded_model: Option<String>,
+    usage_tokens: (Option<u64>, Option<u64>),
+) -> Usage {
+    let model = responded_model.filter(|model| model != requested_model);
+    Usage {
+        cost_usd: None,
+        input_tokens: usage_tokens.0,
+        output_tokens: usage_tokens.1,
+        model,
+    }
+}
+
+/// Uso parcial de la salida de Copilot aunque la llamada se interrumpa.
+pub(crate) fn partial_usage(
+    stdout: &str,
+    requested_model: &str,
+    usage_tokens: (Option<u64>, Option<u64>),
+) -> Usage {
+    usage_from(
+        requested_model,
+        responded_model_from_stdout(stdout),
+        usage_tokens,
+    )
+}
+
 /// Interpreta la salida JSONL de Copilot.
+#[cfg(test)]
 pub(crate) fn parse(
     code: Option<i32>,
     stdout: &str,
@@ -222,6 +278,28 @@ pub(crate) fn parse(
     requested_model: &str,
     usage_tokens: (Option<u64>, Option<u64>),
 ) -> Result<ParsedReply, AgentError> {
+    parse_with_usage(
+        code,
+        stdout,
+        stderr,
+        truncated,
+        schema_requested,
+        requested_model,
+        usage_tokens,
+    )
+    .map_err(|(error, _usage)| error)
+}
+
+/// Como `parse`, devolviendo también el uso informado cuando la llamada falla.
+pub(crate) fn parse_with_usage(
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    truncated: bool,
+    schema_requested: bool,
+    requested_model: &str,
+    usage_tokens: (Option<u64>, Option<u64>),
+) -> Result<ParsedReply, (AgentError, Usage)> {
     let mut last_text: Option<String> = None;
     let mut responded_model: Option<String> = None;
     let mut session_error: Option<String> = None;
@@ -266,50 +344,50 @@ pub(crate) fn parse(
         }
     }
 
+    let usage = usage_from(requested_model, responded_model, usage_tokens);
     if let Some(message) = session_error {
-        return Err(classify_failure(with_truncated(message, truncated)));
+        return Err((classify_failure(with_truncated(message, truncated)), usage));
     }
     if code != Some(0) || result_exit.is_some_and(|value| value != 0) {
-        return Err(nonzero_error(code, result_exit, stderr, truncated));
+        return Err((nonzero_error(code, result_exit, stderr, truncated), usage));
     }
     if !result_seen {
-        return Err(AgentError::InvalidReply(with_truncated(
-            "la salida de Copilot no contiene result".to_owned(),
-            truncated,
-        )));
+        return Err((
+            AgentError::InvalidReply(with_truncated(
+                "la salida de Copilot no contiene result".to_owned(),
+                truncated,
+            )),
+            usage,
+        ));
     }
 
     let Some(text) = last_text.filter(|text| !text.trim().is_empty()) else {
-        return Err(AgentError::Failed(with_truncated(
-            "Copilot no devolvió texto".to_owned(),
-            truncated,
-        )));
+        return Err((
+            AgentError::Failed(with_truncated(
+                "Copilot no devolvió texto".to_owned(),
+                truncated,
+            )),
+            usage,
+        ));
     };
     let json = if schema_requested {
         match extract_json(&text) {
             Some(value) => Some(value),
             None => {
-                return Err(AgentError::InvalidReply(with_truncated(
-                    "la respuesta de Copilot no contiene un objeto JSON legible".to_owned(),
-                    truncated,
-                )))
+                return Err((
+                    AgentError::InvalidReply(with_truncated(
+                        "la respuesta de Copilot no contiene un objeto JSON legible".to_owned(),
+                        truncated,
+                    )),
+                    usage,
+                ))
             }
         }
     } else {
         None
     };
 
-    let model = responded_model.filter(|model| model != requested_model);
-    Ok(ParsedReply {
-        text,
-        json,
-        usage: Usage {
-            cost_usd: None,
-            input_tokens: usage_tokens.0,
-            output_tokens: usage_tokens.1,
-            model,
-        },
-    })
+    Ok(ParsedReply { text, json, usage })
 }
 
 #[cfg(test)]
@@ -528,6 +606,79 @@ mod tests {
         assert_eq!(
             err,
             AgentError::Failed("Copilot terminó con código 2".to_owned())
+        );
+    }
+
+    #[test]
+    fn fallo_conserva_tokens_y_modelo_informados() {
+        let salida = "{\"type\":\"assistant.message\",\"data\":{\"content\":\"hola\",\"model\":\"otro\"}}\n{\"type\":\"session.error\",\"data\":{\"message\":\"fallo\"}}\n";
+        let (err, usage) = parse_with_usage(
+            Some(1),
+            salida,
+            "",
+            false,
+            false,
+            "auto",
+            (Some(10), Some(4)),
+        )
+        .unwrap_err();
+        assert_eq!(err, AgentError::Failed("fallo".to_owned()));
+        assert_eq!(
+            usage,
+            Usage {
+                cost_usd: None,
+                input_tokens: Some(10),
+                output_tokens: Some(4),
+                model: Some("otro".to_owned()),
+            }
+        );
+        assert_eq!(partial_usage(salida, "auto", (Some(10), Some(4))), usage);
+
+        let sin_result = r#"{"type":"assistant.message","data":{"content":"hola","model":"otro"}}"#;
+        let (err, usage) = parse_with_usage(
+            Some(0),
+            sin_result,
+            "",
+            false,
+            false,
+            "auto",
+            (Some(10), Some(4)),
+        )
+        .unwrap_err();
+        assert!(matches!(err, AgentError::InvalidReply(_)));
+        assert_eq!(usage.input_tokens, Some(10));
+        assert_eq!(usage.output_tokens, Some(4));
+        assert_eq!(usage.model.as_deref(), Some("otro"));
+
+        let sin_json = "{\"type\":\"assistant.message\",\"data\":{\"content\":\"no\",\"model\":\"otro\"}}\n{\"type\":\"result\",\"exitCode\":0}\n";
+        let (err, usage) = parse_with_usage(
+            Some(0),
+            sin_json,
+            "",
+            false,
+            true,
+            "auto",
+            (Some(10), Some(4)),
+        )
+        .unwrap_err();
+        assert!(matches!(err, AgentError::InvalidReply(_)));
+        assert_eq!(usage.input_tokens, Some(10));
+        assert_eq!(usage.output_tokens, Some(4));
+    }
+
+    #[test]
+    fn fallo_sin_uso_informado_deja_tokens_y_modelo_desconocidos() {
+        let salida = r#"{"type":"session.error","data":{"message":"fallo"}}"#;
+        let (_, usage) =
+            parse_with_usage(Some(0), salida, "", false, false, "auto", (None, None)).unwrap_err();
+        assert_eq!(usage, Usage::unknown());
+        let misma = "{\"type\":\"assistant.message\",\"data\":{\"content\":\"hola\",\"model\":\"auto\"}}\n{\"type\":\"result\",\"exitCode\":2}\n";
+        let (_, usage) =
+            parse_with_usage(Some(0), misma, "", false, false, "auto", (None, None)).unwrap_err();
+        assert_eq!(usage, Usage::unknown());
+        assert_eq!(
+            partial_usage("no es json", "auto", (None, None)),
+            Usage::unknown()
         );
     }
 

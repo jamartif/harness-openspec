@@ -1,6 +1,12 @@
 <script module lang="ts">
   import type { Finding, Review, ReviewKind, RunAgent } from './api';
-  import { FINDING_SOURCE_KEY } from './findings';
+  import { RETIRED_AGENT_NAME, agentName } from './agents';
+  import {
+    FINDING_SOURCE_KEY,
+    groupFindings,
+    type GroupedFinding,
+    type SourcedFinding,
+  } from './findings';
 
   const KIND_ORDER: ReviewKind[] = [
     'comprehension',
@@ -9,6 +15,25 @@
     'readiness',
     'diff',
   ];
+
+  const KIND_LABELS: Record<ReviewKind, string> = {
+    comprehension: 'Comprensión',
+    simplicity: 'Simplicidad',
+    design: 'Diseño',
+    readiness: 'Preparación',
+    diff: 'Diff',
+    custom: 'Agente',
+  };
+
+  export function reviewLabel(
+    review: Review,
+    agents: RunAgent[] = [],
+  ): string {
+    if (review.kind === 'custom') {
+      return agentName(agents, review.agent) || RETIRED_AGENT_NAME;
+    }
+    return KIND_LABELS[review.kind] ?? review.kind;
+  }
 
   type ReviewGroup = {
     kind: ReviewKind;
@@ -87,53 +112,38 @@
   export function latestFindings(
     reviews: Review[],
     agents: RunAgent[] = [],
-  ): Finding[] {
-    const sourced: Finding[] = [];
+  ): GroupedFinding[] {
+    const entries: SourcedFinding[] = [];
     for (const review of latestReviews(reviews, agents)) {
       const needsSource =
         review.kind === 'custom' || (review.agent ?? '') !== '';
+      const reviewer = reviewLabel(review, agents);
+      const sourceId = `${review.kind}\u0000${review.agent ?? ''}`;
       review.findings.forEach((finding, index) => {
-        if (!needsSource) {
-          sourced.push(finding);
-          return;
+        let candidate: Finding = finding;
+        if (needsSource) {
+          candidate = { ...finding };
+          Object.defineProperty(candidate, FINDING_SOURCE_KEY, {
+            value: `${review.kind}\u0000${review.agent ?? ''}\u0000${review.round}\u0000${index}`,
+            enumerable: false,
+          });
         }
-        const copy: Finding = { ...finding };
-        Object.defineProperty(copy, FINDING_SOURCE_KEY, {
-          value: `${review.kind}\u0000${review.agent ?? ''}\u0000${review.round}\u0000${index}`,
-          enumerable: false,
-        });
-        sourced.push(copy);
+        entries.push({ sourceId, reviewer, finding: candidate });
       });
     }
-    return sourced
-      .map((finding, index) => ({ finding, index }))
-      .sort(
-        (a, b) =>
-          Number(b.finding.blocking) - Number(a.finding.blocking) ||
-          a.index - b.index,
-      )
-      .map((item) => item.finding);
+    return groupFindings(entries);
   }
 
   export function latestBlockingFindings(
     reviews: Review[],
     agents: RunAgent[] = [],
-  ): Finding[] {
+  ): GroupedFinding[] {
     return latestFindings(reviews, agents).filter((finding) => finding.blocking);
   }
-
-  const KIND_LABELS: Record<ReviewKind, string> = {
-    comprehension: 'Comprensión',
-    simplicity: 'Simplicidad',
-    design: 'Diseño',
-    readiness: 'Preparación',
-    diff: 'Diff',
-    custom: 'Agente',
-  };
 </script>
 
 <script lang="ts">
-  import { RETIRED_AGENT_NAME, agentName } from './agents';
+  import { joinReviewers } from './findings';
   import InlineText from './InlineText.svelte';
 
   type Props = {
@@ -146,13 +156,6 @@
 
   const shownReviews = $derived(latestReviews(reviews, agents));
   const findings = $derived(latestFindings(reviews, agents));
-
-  function reviewLabel(review: Review): string {
-    if (review.kind === 'custom') {
-      return agentName(agents, review.agent) || RETIRED_AGENT_NAME;
-    }
-    return KIND_LABELS[review.kind] ?? review.kind;
-  }
 </script>
 
 <section class="reviews" aria-label={title}>
@@ -164,7 +167,7 @@
       {#each shownReviews as review, index (index)}
         <li>
           <p class="review-heading">
-            <strong>{reviewLabel(review)}</strong>
+            <strong>{reviewLabel(review, agents)}</strong>
             <span class="muted">Ronda {review.round}</span>
           </p>
           <p class="review-summary"><InlineText text={review.summary} /></p>
@@ -179,12 +182,34 @@
       {#each findings as finding, index (index)}
         <li class="finding" class:blocking={finding.blocking}>
           <p class="finding-kind">
-            {finding.blocking ? 'Bloqueante' : 'Menor'}
+            {#if (finding.reviewers?.length ?? 0) > 1}
+              {finding.blocking ? 'Bloqueante' : 'Menor'} · {joinReviewers(finding.reviewers!)}
+            {:else}
+              {finding.blocking ? 'Bloqueante' : 'Menor'}
+            {/if}
           </p>
           <p><span class="label">Cita:</span> <InlineText text={finding.quote} /></p>
           <p><span class="label">Problema:</span> <InlineText text={finding.problem} /></p>
           {#if finding.suggestion.trim() !== ''}
             <p><span class="label">Sugerencia:</span> <InlineText text={finding.suggestion} /></p>
+          {/if}
+          {#if (finding.variants?.length ?? 0) > 0}
+            <details class="finding-variants">
+              <summary>
+                {finding.variants!.length === 1
+                  ? 'Otra redacción (1)'
+                  : `Otras redacciones (${finding.variants!.length})`}
+              </summary>
+              {#each finding.variants! as variant, variantIndex (variantIndex)}
+                <div class="finding-variant">
+                  <p class="variant-reviewer">{variant.reviewer}</p>
+                  <p><span class="label">Problema:</span> <InlineText text={variant.problem} /></p>
+                  {#if variant.suggestion.trim() !== ''}
+                    <p><span class="label">Sugerencia:</span> <InlineText text={variant.suggestion} /></p>
+                  {/if}
+                </div>
+              {/each}
+            </details>
           {/if}
         </li>
       {/each}
@@ -265,6 +290,32 @@
   }
 
   .label {
+    font-weight: 600;
+  }
+
+  .finding-variants {
+    min-width: 0;
+    margin-top: 6px;
+  }
+
+  .finding-variants summary {
+    cursor: pointer;
+    color: var(--tenue);
+    font-size: 12.5px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .finding-variant {
+    min-width: 0;
+    margin-top: 6px;
+    padding-left: 10px;
+    border-left: 2px solid var(--linea);
+  }
+
+  .finding-variant .variant-reviewer {
+    color: var(--tenue);
+    font-size: 12.5px;
     font-weight: 600;
   }
 </style>

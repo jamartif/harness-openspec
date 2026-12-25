@@ -1809,6 +1809,116 @@ describe('RunView: avisos junto a la decisión', () => {
     ]);
     expect(screen.getByText('5 avisos antes de decidir')).toBeInTheDocument();
   });
+
+  it('avisa de los datos sin comprobar de la propuesta con el aviso y Ver abre Resumen', async () => {
+    const user = userEvent.setup();
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1, {
+        unverified: ['El modelo gpt-5.2-codex existe en la CLI'],
+      }),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+
+    const unverified = notice(view.container, 'unverified');
+    expect(unverified).toHaveTextContent(
+      'La propuesta da por bueno 1 dato sin comprobar.',
+    );
+    expect(
+      within(unverified).getByText('El modelo gpt-5.2-codex existe en la CLI'),
+    ).toBeInTheDocument();
+    expect(
+      within(unverified).queryByRole('button', { name: 'Ver' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: '1 dato sin comprobar' }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Registro' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute(
+      'id',
+      'panel-registro',
+    );
+    await user.click(within(unverified).getByRole('button', { name: 'Ver' }));
+    expect(screen.getByRole('tabpanel')).toHaveAttribute(
+      'id',
+      'panel-resumen',
+    );
+  });
+
+  it('en plural cuenta solo los datos no vacíos sin comprobar', async () => {
+    const run = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1, {
+        unverified: ['Primer dato', '   ', 'Segundo dato', ''],
+      }),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    const view = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+
+    const unverified = notice(view.container, 'unverified');
+    expect(unverified).toHaveTextContent(
+      'La propuesta da por buenos 2 datos sin comprobar.',
+    );
+    expect(
+      unverified.querySelectorAll('.notice-items li'),
+    ).toHaveLength(2);
+    expect(within(unverified).getByText('Primer dato')).toBeInTheDocument();
+    expect(within(unverified).getByText('Segundo dato')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: '2 datos sin comprobar' }),
+    ).toBeInTheDocument();
+  });
+
+  it('una ejecución antigua sin unverified o con valores vacíos no muestra el aviso', async () => {
+    const blankRun = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1, { unverified: ['', '   '] }),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: blankRun, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run: blankRun }));
+    const first = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    expect(
+      first.container.querySelector('[data-notice="unverified"]'),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('region', { name: 'Sin comprobar' }),
+    ).not.toBeInTheDocument();
+    first.unmount();
+
+    const oldRun = makeRun({
+      id: 'r1',
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: oldRun, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run: oldRun }));
+    const second = renderRun();
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    expect(
+      second.container.querySelector('[data-notice="unverified"]'),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('region', { name: 'Sin comprobar' }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe('RunView: ayuda', () => {

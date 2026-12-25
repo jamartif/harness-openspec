@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import SpecDecision from './SpecDecision.svelte';
 import { getRunDraft, setRunDraft } from './drafts';
 import { makeRun } from '../test/fixtures';
-import type { ApprovalView, Change } from './api';
+import type { ApprovalView, Change, RunAgent } from './api';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -498,5 +498,117 @@ describe('SpecDecision: respuestas a las dudas', () => {
     expect(getRunDraft('r1', 'comment:requestChanges')).toBe('');
     expect(onAnswersCleared).toHaveBeenCalledWith('r1');
     second.unmount();
+  });
+});
+
+describe('SpecDecision: hallazgos agrupados y agentes', () => {
+  function runAgent(id: string, name: string): RunAgent {
+    return {
+      id,
+      name,
+      kind: 'reviewer',
+      paths: [],
+      stages: ['spec'],
+      choice: null,
+      skills: [],
+      hash: `h-${id}`,
+    };
+  }
+
+  const quote = 'El envío es gratis a partir de 50 €';
+  const problem = 'problema compartido entre revisores';
+
+  it('muestra quiénes coinciden, lo marca una vez y usa los agentes de la ejecución', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const view = makeView();
+    view.run.agents = [
+      runAgent('g1', 'Seguridad'),
+      runAgent('g2', 'Rendimiento'),
+    ];
+    view.run.specReviews = [
+      {
+        kind: 'custom',
+        agent: 'g1',
+        round: 1,
+        summary: 'Seguridad',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem,
+            suggestion: 'Revisa el límite',
+          },
+        ],
+      },
+      {
+        kind: 'custom',
+        agent: 'g2',
+        round: 1,
+        summary: 'Rendimiento',
+        findings: [{ blocking: false, quote, problem, suggestion: '' }],
+      },
+    ];
+
+    render(SpecDecision, {
+      view,
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    expect(screen.getByText('(Seguridad y Rendimiento)')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('checkbox', { name: /problema compartido/ }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+
+    expect(onRequestChanges).toHaveBeenCalledTimes(1);
+    const message = onRequestChanges.mock.calls[0][0] as string;
+    expect(message.match(/- Cita:/g)).toHaveLength(1);
+    expect(message).toContain(
+      `- Cita: «${quote}». Problema: ${problem} Sugerencia: Revisa el límite`,
+    );
+  });
+
+  it('un agente propio retirado no deja hallazgos viejos', async () => {
+    const user = userEvent.setup();
+    const view = makeView();
+    view.run.agents = [];
+    view.run.specReviews = [
+      {
+        kind: 'custom',
+        agent: 'g9',
+        round: 1,
+        summary: 'Revisión vieja',
+        findings: [
+          {
+            blocking: true,
+            quote,
+            problem: 'problema viejo del agente retirado',
+            suggestion: '',
+          },
+        ],
+      },
+      {
+        kind: 'design',
+        round: 2,
+        summary: 'Revisión actual',
+        findings: [],
+      },
+    ];
+
+    render(SpecDecision, {
+      view,
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/problema viejo del agente retirado/),
+    ).not.toBeInTheDocument();
   });
 });

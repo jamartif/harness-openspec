@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, within } from '@testing-library/svelte';
 import Reviews, {
   latestBlockingFindings,
   latestFindings,
@@ -29,9 +29,9 @@ const reviews: Review[] = [
     findings: [
       {
         blocking: false,
-        quote: 'cita menor',
-        problem: 'problema menor',
-        suggestion: 'sugerencia menor',
+        quote: 'El total se queda obsoleto al quitar una línea',
+        problem: 'No se recalcula el importe final',
+        suggestion: 'Recalcula el importe',
       },
     ],
   },
@@ -65,7 +65,7 @@ describe('Reviews', () => {
     expect(latestFindings(reviews).map((finding) => finding.problem)).toEqual([
       'problema bloqueante',
       'problema menor 2',
-      'problema menor',
+      'No se recalcula el importe final',
     ]);
     expect(
       latestBlockingFindings(reviews).map((finding) => finding.problem),
@@ -91,7 +91,7 @@ describe('Reviews', () => {
     ).toEqual([
       'Problema: problema bloqueante',
       'Problema: problema menor 2',
-      'Problema: problema menor',
+      'Problema: No se recalcula el importe final',
     ]);
     expect(screen.getByText('Bloqueante')).toBeInTheDocument();
     expect(screen.getAllByText('Menor')).toHaveLength(2);
@@ -207,9 +207,9 @@ describe('Reviews: agentes propios', () => {
       findings: [
         {
           blocking: false,
-          quote: 'misma cita',
-          problem: 'mismo problema',
-          suggestion: '',
+          quote: 'Recalcula la lista en cada render',
+          problem: 'El render cuesta demasiado',
+          suggestion: 'Memoriza el cálculo',
         },
       ],
     },
@@ -221,9 +221,9 @@ describe('Reviews: agentes propios', () => {
       findings: [
         {
           blocking: false,
-          quote: 'misma cita',
-          problem: 'mismo problema',
-          suggestion: '',
+          quote: 'Inserta HTML sin escapar',
+          problem: 'Permite inyectar marcado',
+          suggestion: 'Escapa el texto',
         },
       ],
     },
@@ -299,5 +299,208 @@ describe('Reviews: agentes propios', () => {
     ];
     expect(latestReviews(reviews).map((review) => review.summary)).toEqual(['dos']);
     expect(latestFindings(reviews)).toEqual([]);
+  });
+});
+
+describe('Reviews: hallazgos repetidos agrupados', () => {
+  const quote = 'El envío es gratis a partir de 50 €';
+  const problem = 'El requisito fija 50 € pero el código usa 40 €';
+
+  it('muestra una vez el hallazgo en que coinciden los cuatro revisores con sus variantes', () => {
+    const fullReviews: Review[] = [
+      {
+        kind: 'comprehension',
+        round: 1,
+        summary: 'Comprensión',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem,
+            suggestion: 'Sugerencia de comprensión',
+          },
+        ],
+      },
+      {
+        kind: 'simplicity',
+        round: 1,
+        summary: 'Simplicidad',
+        findings: [{ blocking: true, quote, problem, suggestion: '' }],
+      },
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Diseño',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem,
+            suggestion: 'Sugerencia de diseño',
+          },
+        ],
+      },
+      {
+        kind: 'readiness',
+        round: 1,
+        summary: 'Preparación',
+        findings: [{ blocking: false, quote, problem, suggestion: '' }],
+      },
+    ];
+
+    const findings = latestFindings(fullReviews);
+    expect(findings).toHaveLength(1);
+    expect(findings[0].blocking).toBe(true);
+    expect(findings[0].reviewers).toEqual([
+      'Comprensión',
+      'Simplicidad',
+      'Diseño',
+      'Preparación',
+    ]);
+    expect(findings[0].variants?.map((variant) => variant.reviewer)).toEqual([
+      'Comprensión',
+      'Diseño',
+      'Preparación',
+    ]);
+    expect(findings[0].suggestion).toBe('Sugerencia de comprensión');
+
+    render(Reviews, {
+      title: 'Revisión de la propuesta',
+      reviews: fullReviews,
+    });
+
+    expect(document.querySelectorAll('.finding')).toHaveLength(1);
+    expect(
+      screen.getByText(
+        'Bloqueante · Comprensión, Simplicidad, Diseño y Preparación',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Otras redacciones (3)')).toBeInTheDocument();
+    const details = document.querySelector<HTMLElement>(
+      'details.finding-variants',
+    )!;
+    expect(details).not.toHaveAttribute('open');
+    expect(within(details).getByText('Comprensión')).toBeInTheDocument();
+    expect(within(details).getByText('Diseño')).toBeInTheDocument();
+    expect(within(details).getByText('Preparación')).toBeInTheDocument();
+    expect(within(details).getAllByText(problem)).toHaveLength(3);
+    expect(
+      within(details).getByText('Sugerencia de comprensión'),
+    ).toBeInTheDocument();
+    expect(
+      within(details).getByText('Sugerencia de diseño'),
+    ).toBeInTheDocument();
+  });
+
+  it('con dos revisores usa el singular de variante, no muestra sugerencia vacía y pinta HTML como texto', () => {
+    const payload = '<img src=x onerror="window.__x=1">';
+    const twoReviews: Review[] = [
+      {
+        kind: 'comprehension',
+        round: 1,
+        summary: 'Comprensión',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem,
+            suggestion: 'Usa la constante compartida',
+          },
+        ],
+      },
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Diseño',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem,
+            suggestion: payload,
+          },
+        ],
+      },
+    ];
+
+    expect(latestFindings(twoReviews)).toHaveLength(1);
+    render(Reviews, { title: 'Revisión', reviews: twoReviews });
+
+    expect(
+      screen.getByText('Menor · Comprensión y Diseño'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Otra redacción (1)')).toBeInTheDocument();
+    const details = document.querySelector<HTMLElement>(
+      'details.finding-variants',
+    )!;
+    expect(within(details).getByText('Diseño')).toBeInTheDocument();
+    expect(within(details).getByText(payload)).toBeInTheDocument();
+    expect(document.querySelector('img')).toBeNull();
+
+    const withoutSuggestion: Review[] = [
+      twoReviews[0],
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Diseño',
+        findings: [{ blocking: false, quote, problem, suggestion: '' }],
+      },
+    ];
+    render(Reviews, {
+      title: 'Revisión sin sugerencia',
+      reviews: withoutSuggestion,
+    });
+    const secondDetails = document.querySelectorAll(
+      'details.finding-variants',
+    )[1];
+    expect(
+      within(secondDetails as HTMLElement).queryByText('Sugerencia:'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('agrupa también los agentes propios con su nombre y conserva claves estables', () => {
+    const agents = [runAgent('g1', 'Seguridad'), runAgent('g2', 'Rendimiento')];
+    const custom: Review[] = [
+      {
+        kind: 'custom',
+        agent: 'g2',
+        round: 1,
+        summary: 'Rendimiento',
+        findings: [
+          { blocking: true, quote, problem, suggestion: '' },
+        ],
+      },
+      {
+        kind: 'custom',
+        agent: 'g1',
+        round: 1,
+        summary: 'Seguridad',
+        findings: [
+          { blocking: false, quote, problem, suggestion: 'Comprueba el límite' },
+        ],
+      },
+    ];
+
+    const findings = latestFindings(custom, agents);
+    expect(findings).toHaveLength(1);
+    expect(findings[0].blocking).toBe(true);
+    expect(findings[0].reviewers).toEqual(['Seguridad', 'Rendimiento']);
+    expect(findings[0].suggestion).toBe('Comprueba el límite');
+    expect(findings[0].variants?.map((variant) => variant.reviewer)).toEqual([
+      'Seguridad',
+    ]);
+    expect(new Set(findings.map(findingKey)).size).toBe(1);
+
+    const repeated = latestFindings(custom, agents);
+    expect(repeated.map(findingKey)).toEqual(findings.map(findingKey));
+
+    render(Reviews, {
+      title: 'Revisión del resultado',
+      reviews: custom,
+      agents,
+    });
+    expect(
+      screen.getByText('Bloqueante · Seguridad y Rendimiento'),
+    ).toBeInTheDocument();
   });
 });

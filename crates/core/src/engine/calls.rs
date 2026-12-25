@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use harness_agents::{Access, AgentError, AgentReply, AgentRequest, ModelChoice, Usage};
+use harness_agents::{Access, AgentError, AgentReply, AgentRequest, ModelChoice};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -41,15 +41,6 @@ fn call_event(label: &str, stage: &str, choice: &ModelChoice, skill_names: &[Str
         )
     } else {
         format!("{label}: {stage} ({})", choice_text(choice))
-    }
-}
-
-fn unknown_usage() -> Usage {
-    Usage {
-        cost_usd: None,
-        input_tokens: None,
-        output_tokens: None,
-        model: None,
     }
 }
 
@@ -110,12 +101,19 @@ impl Engine {
     ) -> (Result<AgentReply, AgentError>, CallRecord) {
         let choice = request.choice.clone();
         let started = Instant::now();
-        let result = self.runner.run(request, cancel).await;
-        let (usage, duration_ms) = match &result {
-            Ok(reply) => (reply.usage.clone(), reply.duration_ms),
-            Err(_) => (
-                unknown_usage(),
-                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        let result = self.runner.run_with_usage(request, cancel).await;
+        let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (result, usage, duration_ms, ok) = match result {
+            Ok(reply) => {
+                let usage = reply.usage.clone();
+                let duration_ms = reply.duration_ms;
+                (Ok(reply), usage, duration_ms, true)
+            }
+            Err(failed) => (
+                Err(failed.error),
+                failed.usage,
+                failed.duration_ms.unwrap_or_else(elapsed),
+                false,
             ),
         };
         let record = CallRecord {
@@ -124,7 +122,7 @@ impl Engine {
             choice,
             usage,
             duration_ms,
-            ok: result.is_ok(),
+            ok,
         };
         (result, record)
     }

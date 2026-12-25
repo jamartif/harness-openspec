@@ -83,7 +83,9 @@
     ),
   );
   const hasAnswers = $derived(answeredCount > 0);
-  const findings = $derived(latestFindings(view.run.specReviews ?? []));
+  const findings = $derived(
+    latestFindings(view.run.specReviews ?? [], view.run.agents ?? []),
+  );
   const selected = $derived(
     findings.filter((finding) => marked.includes(findingKey(finding))),
   );

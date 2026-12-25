@@ -623,4 +623,101 @@ describe('SpecSummary', () => {
       }),
     ).not.toBeInTheDocument();
   });
+
+  it('muestra los datos sin comprobar antes de las suposiciones con singular, nota y Markdown', () => {
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        change: makeChange({
+          openQuestions: ['Una duda.'],
+          unverified: ['El modelo **gpt-5.2-codex** existe en la CLI.'],
+        }),
+      }),
+    });
+
+    const section = screen.getByRole('region', { name: 'Sin comprobar' });
+    const unverifiedHeading = within(section).getByRole('heading', {
+      name: '1 dato sin comprobar',
+    });
+    expect(unverifiedHeading).toBeInTheDocument();
+    expect(
+      within(section).getByText(
+        'El agente no ha podido verificar esto en el repositorio ni en los documentos.',
+      ),
+    ).toBeInTheDocument();
+    const strong = within(section).getByText('gpt-5.2-codex');
+    expect(strong.tagName).toBe('STRONG');
+    expect(strong.closest('.assumption')).not.toBeNull();
+
+    const assumedHeading = screen.getByRole('heading', {
+      name: 'He supuesto una cosa',
+    });
+    expect(isBefore(unverifiedHeading, assumedHeading)).toBe(true);
+  });
+
+  it('muestra en plural los datos sin comprobar y pinta el HTML como texto', () => {
+    const payload = '<img src=x onerror="window.__x=1">';
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        change: makeChange({
+          unverified: [`Dato externo ${payload}`, 'Otro dato pendiente'],
+        }),
+      }),
+    });
+
+    const section = screen.getByRole('region', { name: 'Sin comprobar' });
+    expect(
+      within(section).getByRole('heading', {
+        name: '2 datos sin comprobar',
+      }),
+    ).toBeInTheDocument();
+    expect(section.querySelectorAll('.assumption')).toHaveLength(2);
+    expect(section.textContent).toContain(`Dato externo ${payload}`);
+    expect(document.querySelector('img')).toBeNull();
+  });
+
+  it('en una ejecución antigua sin unverified o con datos vacíos no muestra el apartado', () => {
+    const first = render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        change: makeChange({ openQuestions: ['Una duda.'] }),
+      }),
+    });
+    expect(
+      screen.queryByRole('region', { name: 'Sin comprobar' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'He supuesto una cosa' }),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    const oldChange = {
+      id: 'cambio-1',
+      title: 'Viejo',
+      skipSpecs: false,
+      openQuestions: [],
+      tasks: [],
+    } as unknown as Change;
+    const second = render(SpecSummary, {
+      run: makeRun({ kind: 'change', change: oldChange }),
+    });
+    expect(
+      screen.queryByRole('region', { name: 'Sin comprobar' }),
+    ).not.toBeInTheDocument();
+    second.unmount();
+
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        change: makeChange({ unverified: ['', '   '] }),
+      }),
+    });
+    expect(
+      screen.queryByRole('region', { name: 'Sin comprobar' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/dato sin comprobar/),
+    ).not.toBeInTheDocument();
+  });
 });

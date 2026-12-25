@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use crate::findings::merge_findings;
 use crate::model::{
     Change, Check, CoreError, EventKind, Finding, Knowledge, KnowledgeFragment, Phase, Role, Run,
     RunKind, Task,
@@ -30,6 +31,7 @@ use crate::prompts::{
     draft_feedback_from_validation, draft_with_scope, format_approved_scope, format_base,
     format_documents, search_documents as search_documents_prompt,
 };
+use crate::spec_changes::check_delta_targets;
 
 use super::calls::{agent_help, CallReply};
 use super::skills;
@@ -359,18 +361,29 @@ fn base_feedback(run: &Run) -> String {
         let Some(last_round) = run.spec_reviews.iter().map(|review| review.round).max() else {
             return String::new();
         };
-        let findings: Vec<Finding> = run
+        let reviews: Vec<_> = run
             .spec_reviews
             .iter()
             .filter(|review| review.round == last_round)
-            .flat_map(|review| {
-                review
-                    .findings
-                    .iter()
-                    .filter(|finding| finding.blocking)
-                    .cloned()
+            .collect();
+        let keys: Vec<String> = reviews
+            .iter()
+            .map(|review| {
+                format!(
+                    "{:?}:{}",
+                    review.kind,
+                    review.agent.as_deref().unwrap_or("")
+                )
             })
             .collect();
+        let findings: Vec<Finding> = merge_findings(
+            keys.iter()
+                .map(String::as_str)
+                .zip(reviews.iter().map(|review| review.findings.as_slice())),
+        )
+        .into_iter()
+        .filter(|finding| finding.blocking)
+        .collect();
         if !findings.is_empty() {
             return draft_feedback_from_findings(&change.id, &findings);
         }
@@ -654,6 +667,38 @@ async fn attempt_draft(
         }));
     }
 
+    let mut delta_errors = Vec::new();
+    for spec in &draft.specs {
+        let current_path = ws
+            .work()
+            .join("openspec/specs")
+            .join(&spec.capability)
+            .join("spec.md");
+        let current = match fs::read_to_string(&current_path) {
+            Ok(text) => Some(text),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => {
+                return Err(PhaseError::help(
+                    "No se pudo leer la especificación vigente",
+                    err.to_string(),
+                ));
+            }
+        };
+        delta_errors.extend(check_delta_targets(
+            &spec.capability,
+            current.as_deref(),
+            &spec.content,
+        ));
+    }
+    if !delta_errors.is_empty() {
+        return Ok(DraftAttempt::Retry(RetryInfo {
+            reason: "El borrador modifica o retira un requisito que no existe",
+            errors: delta_errors.join("\n"),
+            previous: reply.text,
+            wrote: false,
+        }));
+    }
+
     let mut tasks = Vec::with_capacity(draft.tasks.len() + 1);
     let mut warnings = Vec::new();
     if run.kind == RunKind::Bug {
@@ -763,6 +808,12 @@ async fn attempt_draft(
         title: draft.title,
         skip_specs: draft.skip_specs,
         open_questions: draft.open_questions,
+        unverified: draft
+            .unverified
+            .into_iter()
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect(),
         diagnosis,
         overview: draft.overview,
         no_reproduction_reason,

@@ -366,6 +366,7 @@ export type Change = {
   title: string;
   skipSpecs: boolean;
   openQuestions: string[];
+  unverified?: string[];
   tasks: Task[];
   diagnosis?: Diagnosis | null;
   noReproductionReason?: string | null;
