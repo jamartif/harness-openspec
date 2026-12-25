@@ -1833,7 +1833,9 @@ describe('RunView: avisos junto a la decisión', () => {
     expect(
       within(unverified).getByText('El modelo gpt-5.2-codex existe en la CLI'),
     ).toBeInTheDocument();
-    expect(within(unverified).getByRole('button', { name: 'Ver' })).toBeInTheDocument();
+    expect(
+      within(unverified).queryByRole('button', { name: 'Ver' }),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByRole('heading', { name: '1 dato sin comprobar' }),
     ).toBeInTheDocument();

@@ -404,10 +404,14 @@ Junto a cada modelo se podrá elegir cuánto razona: menos para tareas sencillas
 
 #### 6.5 Pulido
 
-- Destacar al aprobar lo que la propuesta da por bueno sin haberlo comprobado.
-- Contar en el límite los tokens de las llamadas que fallan.
-- En la revisión completa, juntar los hallazgos repetidos.
-- Rechazar antes de revisar un requisito «modificado» o «retirado» que no existe en la especificación vigente. Hoy lo detectan los revisores y cuesta una vuelta.
+Terminado: `polish-review-and-limits`
+
+- Destacar al aprobar lo que la propuesta da por bueno sin haberlo comprobado (`unverified` en un apartado propio del resumen y en los avisos de la barra de decisión).
+- Contar en el límite y en «Uso» los tokens y el coste que las CLI hayan informado en llamadas que fallan, se cancelan o devuelven una respuesta no válida.
+- Juntar los hallazgos equivalentes de distintos revisores de una misma ronda, mostrando quiénes coinciden y dejando desplegables las demás redacciones (y sin duplicar bloqueantes al corregir).
+- Rechazar antes de revisar un requisito «modificado» o «retirado» que no existe en la especificación vigente.
+
+**Comprobado en la ventana** (25-12-2026, con Codex y OpenCode): sobre una ejecución real con tres revisores, los hallazgos repetidos se agruparon mostrando los revisores coincidentes y «Otra redacción (1)»; en una petición que pedía un esquema externo no presente en el repositorio, el redactor separó el dato externo en `unverified` y la ventana lo destacó en «1 dato sin comprobar» y en la barra de decisión, sin desbordes entre 480 y 1000 px. Corregido al verlo: el botón «Ver» del aviso solo aparece cuando no se está ya en la pestaña «Resumen».
 
 ### Futuro — Integraciones
 

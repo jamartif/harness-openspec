@@ -510,7 +510,7 @@
                 ? 'La propuesta da por bueno 1 dato sin comprobar.'
                 : `La propuesta da por buenos ${unverified.length} datos sin comprobar.`,
               items: unverified,
-              action: { tab: 'resumen' },
+              action: activeTab === 'resumen' ? undefined : { tab: 'resumen' },
               role: 'status',
             });
           }
