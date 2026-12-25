@@ -13,6 +13,8 @@ pub fn html_to_text(input: &str) -> String {
     let mut output = String::new();
     let mut anchors: Vec<(usize, String)> = Vec::new();
     let mut codes: Vec<usize> = Vec::new();
+    // Listas abiertas: `Some(n)` es el último número de una lista ordenada.
+    let mut lists: Vec<Option<usize>> = Vec::new();
     let mut position = 0usize;
     let bytes = cleaned.as_bytes();
 
@@ -27,7 +29,7 @@ pub fn html_to_text(input: &str) -> String {
         }
         match parse_tag(&cleaned, tag_start) {
             Some(tag) => {
-                apply_tag(&tag, &mut output, &mut anchors, &mut codes);
+                apply_tag(&tag, &mut output, &mut anchors, &mut codes, &mut lists);
                 position = tag.end;
             }
             None => {
@@ -155,6 +157,7 @@ fn apply_tag(
     output: &mut String,
     anchors: &mut Vec<(usize, String)>,
     codes: &mut Vec<usize>,
+    lists: &mut Vec<Option<usize>>,
 ) {
     if tag.name.is_empty() {
         return;
@@ -171,6 +174,9 @@ fn apply_tag(
                     finish_code(output, start);
                 }
             }
+            "ol" | "ul" => {
+                lists.pop();
+            }
             "li" => output.push('\n'),
             "p" | "div" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre" => {
                 output.push('\n')
@@ -183,7 +189,7 @@ fn apply_tag(
     if tag.self_closing {
         match tag.name.as_str() {
             "br" => output.push('\n'),
-            "li" => push_list_item(output),
+            "li" => push_list_item(output, lists),
             _ => {}
         }
         return;
@@ -191,7 +197,9 @@ fn apply_tag(
 
     match tag.name.as_str() {
         "br" => output.push('\n'),
-        "li" => push_list_item(output),
+        "li" => push_list_item(output, lists),
+        "ol" => lists.push(Some(0)),
+        "ul" => lists.push(None),
         "a" => {
             let href = extract_attribute(&tag.raw, "href")
                 .map(|value| decode_entities(value.trim()))
@@ -302,11 +310,16 @@ fn extract_attribute(raw: &str, attribute: &str) -> Option<String> {
     None
 }
 
-fn push_list_item(output: &mut String) {
-    if output.is_empty() || output.ends_with('\n') {
-        output.push_str("- ");
-    } else {
-        output.push_str("\n- ");
+fn push_list_item(output: &mut String, lists: &mut [Option<usize>]) {
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    match lists.last_mut() {
+        Some(Some(number)) => {
+            *number += 1;
+            output.push_str(&format!("{number}. "));
+        }
+        _ => output.push_str("- "),
     }
 }
 
@@ -461,6 +474,17 @@ fn strip_element(input: &str, tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numera_las_listas_ordenadas() {
+        assert_eq!(
+            html_to_text(
+                "<ol><li>Abrir</li><li>Elegir<ul><li>uno</li></ul></li><li>Guardar</li></ol><ul><li>fin</li></ul>"
+            )
+            .replace("\n\n", "\n"),
+            "1. Abrir\n2. Elegir\n- uno\n3. Guardar\n- fin"
+        );
+    }
 
     #[test]
     fn decodifica_acentos_y_signos() {

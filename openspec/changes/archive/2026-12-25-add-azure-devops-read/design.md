@@ -75,7 +75,7 @@ pub struct WorkItem {
 
 `pub fn html_to_text(input: &str) -> String`:
 - Si está vacío o solo espacios, devuelve `""`.
-- Convierte saltos de bloque (`<br>`, `<br/>`, `</p>`, `</div>`, `</tr>`, `</h1..h6>`, `</blockquote>`, `</pre>`) en `\n`; `<li>` en `\n- ` y `</li>` en `\n`; `<a href="URL">texto</a>` conserva `texto (URL)` cuando `URL` es `http://` o `https://` y no coincide ya con `texto`; `<code>texto</code>` en línea entre comillas invertidas si no lleva salto de línea.
+- Convierte saltos de bloque (`<br>`, `<br/>`, `</p>`, `</div>`, `</tr>`, `</h1..h6>`, `</blockquote>`, `</pre>`) en `\n`; `<li>` en `\n- ` (o `\n1. `, `\n2. `… dentro de `<ol>`, para no perder el orden de los pasos) y `</li>` en `\n`; `<a href="URL">texto</a>` conserva `texto (URL)` cuando `URL` es `http://` o `https://` y no coincide ya con `texto`; `<code>texto</code>` en línea entre comillas invertidas si no lleva salto de línea.
 - Elimina `<script>…</script>` y `<style>…</style>` completos y el resto de etiquetas `<…>`.
 - Decodifica entidades HTML (`&nbsp;`, `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&#39;`, numéricas decimales `&#N;` y hexadecimales `&#xH;`).
 - Recorta espacios al final de cada línea y colapsa tres o más saltos seguidos en `\n\n`.

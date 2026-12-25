@@ -1742,7 +1742,7 @@ mod tests {
         assert_eq!(item.assigned_to.as_deref(), Some("Ada Lovelace"));
         assert_eq!(item.suggested_kind, crate::model::SuggestedKind::Bug);
         assert_eq!(item.description, "No guarda & pierde datos.\nUsa `Ctrl+S`.");
-        assert_eq!(item.repro_steps, "- Abrir\n- Guardar");
+        assert_eq!(item.repro_steps, "1. Abrir\n2. Guardar");
         assert_eq!(item.acceptance_criteria, "Guarda sin errores <3");
         assert_eq!(item.tags, vec!["app".to_owned(), "urgente".to_owned()]);
         assert_eq!(
@@ -1782,7 +1782,7 @@ mod tests {
         let request = crate::model::format_as_request(&item);
         assert!(request.contains("#42 (Bug): Error al guardar"));
         assert!(request.contains("No guarda & pierde datos."));
-        assert!(request.contains("Pasos para reproducir:\n- Abrir\n- Guardar"));
+        assert!(request.contains("Pasos para reproducir:\n1. Abrir\n2. Guardar"));
         assert!(request.contains("Criterios de aceptación:\nGuarda sin errores <3"));
         assert!(request.contains(
             "Referencia en Azure DevOps: https://dev.azure.com/org/proj/_workitems/edit/42"

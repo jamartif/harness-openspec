@@ -141,7 +141,7 @@ crates/runner         ejecución de procesos con límite y limpieza
 crates/agents         interfaz común + adaptadores de Claude, Codex, Copilot y OpenCode
 crates/knowledge      extracción, índice y búsqueda de documentos
 crates/workspace      copia privada, commits, diff y entrega
-crates/work-items     (futuro) origen de peticiones; hoy, solo manual
+crates/work-items     tareas y bugs externos en modo lectura (Azure DevOps; después, Jira)
 ```
 
 **Qué se reutiliza de Ariadna**
@@ -156,7 +156,7 @@ Se enlazarían fijados a un commit, sin copiar el código.
 
 - En el repositorio del proyecto: `openspec/`, versionado y visible para el equipo.
 - En `~/Library/Application Support`: una carpeta por ejecución con su estado, eventos, revisiones y uso, y la caché de documentos.
-- En el llavero de macOS: solo credenciales de futuras integraciones. Las de los modelos las gestiona cada CLI.
+- En el llavero de macOS: solo el token de Azure DevOps (y los de futuras integraciones). Las de los modelos las gestiona cada CLI.
 
 Cada paso se guarda antes de avanzar, para poder cerrar la app y reanudar. Una aprobación queda ligada a la huella de los artefactos: si cambian, caduca.
 
@@ -413,11 +413,22 @@ Terminado: `polish-review-and-limits`
 
 **Comprobado en la ventana** (25-12-2026, con Codex y OpenCode): sobre una ejecución real con tres revisores, los hallazgos repetidos se agruparon mostrando los revisores coincidentes y «Otra redacción (1)»; en una petición que pedía un esquema externo no presente en el repositorio, el redactor separó el dato externo en `unverified` y la ventana lo destacó en «1 dato sin comprobar» y en la barra de decisión, sin desbordes entre 480 y 1000 px. Corregido al verlo: el botón «Ver» del aviso solo aparece cuando no se está ya en la pestaña «Resumen».
 
-### Futuro — Integraciones
+### Fase 7 — Integraciones
 
-- Jira y Azure DevOps se conectan a `crates/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.
-- Se empieza por Azure DevOps; Jira, después.
-- Primero, importar en modo lectura. Después, publicar comentarios y estados, siempre con confirmación.
+#### 7.1 Leer tareas de Azure DevOps
+
+Terminado: `add-azure-devops-read`
+
+- Cada proyecto se conecta a una organización y un proyecto con un token de solo lectura, que se guarda en el llavero de macOS y no llega a `projects.json`, a los registros ni a los agentes. La dirección se propone a partir del remoto de git.
+- Desde la petición nueva se busca por texto, número o enlace, se ve la tarea y se convierte en petición con el tipo sugerido. Si ya había texto escrito, pide confirmación antes de sustituirlo.
+- El HTML de Azure DevOps se convierte en texto; los adjuntos se nombran, pero no se descargan.
+
+**Comprobado en la ventana** (25-12-2026) contra un servidor local que imita la API: token rechazado, dirección ajena, búsqueda, importación, reinicio y desconexión, que borra el token del llavero. **Sin comprobar** todavía con una organización real de Azure DevOps.
+
+#### Después
+
+- Jira, sobre el mismo `crates/work-items`.
+- Publicar comentarios y estados, siempre con confirmación.
 - También: creación de *pull requests*.
 
 ## 8. Riesgos
