@@ -11,7 +11,6 @@ use harness_core::{
     DriftProgress, DriftReport, Engine, Event, EventKind, Models, NewRun, Phase, Pushed, Run,
     RunKind, Scope, ScopeChoice, ScopeDecision, Store, UsageReport,
 };
-use harness_work_items::{KeychainSecretStore, SecretStore};
 use harness_workspace::{
     branch_commit, list_remotes, push_branch, strip_credentials, web_links, PushReason, Remote,
     WebLinks,
@@ -24,6 +23,7 @@ use crate::projects::{
     ensure_data_dir, normalize_models, AddProjectResult, DocumentsReport, Project, ProjectBranches,
     ProjectStore,
 };
+use crate::work_items::SecretStores;
 
 const START_BUSY: &str =
     "Ya hay una ejecución en marcha en este proyecto. Espera a que termine o ponla en pausa.";
@@ -261,7 +261,7 @@ struct Inner {
     store: Store,
     projects: ProjectStore,
     home: PathBuf,
-    secrets: Arc<dyn SecretStore>,
+    secrets: SecretStores,
     state: Mutex<State>,
     done: Condvar,
     changes: tokio::sync::watch::Sender<u64>,
@@ -563,13 +563,7 @@ impl RunManager {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| root.join("no-home"));
-        Self::with_home(
-            root,
-            runner,
-            dirs,
-            home,
-            Arc::new(KeychainSecretStore::default()),
-        )
+        Self::with_home(root, runner, dirs, home, SecretStores::keychain())
     }
 
     pub fn with_home(
@@ -577,7 +571,7 @@ impl RunManager {
         runner: Arc<dyn AgentRunner>,
         dirs: SearchDirs,
         home: impl Into<PathBuf>,
-        secrets: Arc<dyn SecretStore>,
+        secrets: SecretStores,
     ) -> Result<Self, AppError> {
         let root = root.as_ref();
         ensure_data_dir(root)?;
@@ -751,49 +745,62 @@ impl RunManager {
         lock_state(&self.inner).drift_errors.remove(id);
         drop(drift);
         guard.finish_clean(None);
-        if project.azure_devops.is_some() {
-            let _ = crate::work_items::forget_token(&self.inner.secrets, id).await;
-        }
+        crate::work_items::forget_project(&self.inner.secrets, &project).await;
         Ok(())
     }
 
     // -----------------------------------------------------------------------
-    // Azure DevOps
+    // Tareas externas
     // -----------------------------------------------------------------------
 
-    pub async fn azure_devops_status(
+    pub async fn work_items_status(
         &self,
         project_id: &str,
-    ) -> Result<crate::work_items::AzureDevOpsStatus, AppError> {
-        crate::work_items::status(&self.inner.projects, &self.inner.secrets, project_id).await
-    }
-
-    pub async fn save_azure_devops(
-        &self,
-        project_id: &str,
-        url: &str,
-        token: Option<&str>,
-    ) -> Result<crate::work_items::AzureDevOpsStatus, AppError> {
-        crate::work_items::save(
+        provider: harness_work_items::Provider,
+    ) -> Result<crate::work_items::WorkItemsStatus, AppError> {
+        crate::work_items::status(
             &self.inner.projects,
             &self.inner.secrets,
             project_id,
-            url,
-            token,
+            provider,
         )
         .await
     }
 
-    pub async fn disconnect_azure_devops(
+    pub async fn connect_work_items(
         &self,
         project_id: &str,
-    ) -> Result<crate::work_items::AzureDevOpsStatus, AppError> {
-        crate::work_items::disconnect(&self.inner.projects, &self.inner.secrets, project_id).await
+        provider: harness_work_items::Provider,
+        input: &crate::work_items::ConnectionInput,
+    ) -> Result<crate::work_items::WorkItemsStatus, AppError> {
+        crate::work_items::connect(
+            &self.inner.projects,
+            &self.inner.secrets,
+            project_id,
+            provider,
+            input,
+        )
+        .await
     }
 
-    pub async fn search_azure_work_items(
+    pub async fn disconnect_work_items(
         &self,
         project_id: &str,
+        provider: harness_work_items::Provider,
+    ) -> Result<crate::work_items::WorkItemsStatus, AppError> {
+        crate::work_items::disconnect(
+            &self.inner.projects,
+            &self.inner.secrets,
+            project_id,
+            provider,
+        )
+        .await
+    }
+
+    pub async fn search_work_items(
+        &self,
+        project_id: &str,
+        provider: harness_work_items::Provider,
         query: &str,
         include_closed: bool,
     ) -> Result<Vec<harness_work_items::WorkItemSummary>, AppError> {
@@ -801,21 +808,24 @@ impl RunManager {
             &self.inner.projects,
             &self.inner.secrets,
             project_id,
+            provider,
             query,
             include_closed,
         )
         .await
     }
 
-    pub async fn get_azure_work_item(
+    pub async fn get_work_item(
         &self,
         project_id: &str,
+        provider: harness_work_items::Provider,
         work_item_id: u64,
     ) -> Result<crate::work_items::ImportedWorkItem, AppError> {
         crate::work_items::read(
             &self.inner.projects,
             &self.inner.secrets,
             project_id,
+            provider,
             work_item_id,
         )
         .await
@@ -4577,7 +4587,7 @@ mod tests {
             env.runner.clone(),
             env.dirs.clone(),
             env.tmp_path().join("home-otra"),
-            env.secrets.clone(),
+            env.stores(),
         )
         .unwrap();
         manager.push_run(&id, "origin").await.unwrap();

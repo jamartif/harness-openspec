@@ -1,4 +1,4 @@
-//! Almacén de la credencial de Azure DevOps en el llavero de macOS.
+//! Almacén de las credenciales de los proveedores en el llavero de macOS.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -13,6 +13,7 @@ use harness_runner::filtered_env;
 use crate::model::WorkItemError;
 
 pub const DEFAULT_AZURE_SERVICE: &str = "es.javiermartinez.harness-openspec.azure-devops";
+pub const DEFAULT_JIRA_SERVICE: &str = "es.javiermartinez.harness-openspec.jira";
 
 const SECURITY: &str = "/usr/bin/security";
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -309,6 +310,18 @@ fn command_error(bytes: &[u8], code: Option<i32>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn define_un_servicio_de_llavero_para_cada_proveedor() {
+        assert_eq!(
+            DEFAULT_AZURE_SERVICE,
+            "es.javiermartinez.harness-openspec.azure-devops"
+        );
+        assert_eq!(
+            DEFAULT_JIRA_SERVICE,
+            "es.javiermartinez.harness-openspec.jira"
+        );
+    }
 
     #[test]
     fn memoria_guarda_actualiza_y_borra() {

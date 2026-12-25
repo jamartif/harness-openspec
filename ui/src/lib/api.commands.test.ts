@@ -4,16 +4,16 @@ import {
   addProject,
   agentTemplates,
   approvalView,
-  azureDevopsStatus,
   checkDocuments,
+  connectWorkItems,
   deactivateSkill,
   decideRun,
   deleteAgent,
   deleteOwnSkill,
-  disconnectAzureDevops,
+  disconnectWorkItems,
   discardRun,
-  getAzureWorkItem,
   getRun,
+  getWorkItem,
   importSkill,
   listProjects,
   listRuns,
@@ -32,15 +32,15 @@ import {
   reviseRun,
   runEvents,
   saveAgent,
-  saveAzureDevops,
   saveOwnSkill,
-  searchAzureWorkItems,
+  searchWorkItems,
   startRun,
   decideScope,
   suggestCommands,
   toAppError,
   updateProject,
   type Decision,
+  workItemsStatus,
 } from './api';
 import { defaultModels, makeProject } from '../test/fixtures';
 
@@ -484,12 +484,21 @@ describe('comandos de la API', () => {
     });
   });
 
-  it('pide el estado, guarda, desconecta y consulta tareas de Azure DevOps', async () => {
-    const status = {
+  it('pide el estado, conecta, desconecta y consulta tareas con proveedor', async () => {
+    const azureStatus = {
       configured: {
-        organization: 'org',
-        project: 'proyecto',
+        label: 'org/proyecto',
         webUrl: 'https://dev.azure.com/org/proyecto',
+        email: null,
+      },
+      hasToken: true,
+      suggestedUrl: null,
+    };
+    const jiraStatus = {
+      configured: {
+        label: 'equipo/PROJ',
+        webUrl: 'https://equipo.atlassian.net/browse/PROJ',
+        email: 'ana@example.com',
       },
       hasToken: true,
       suggestedUrl: null,
@@ -497,23 +506,25 @@ describe('comandos de la API', () => {
     const disconnected = {
       configured: null,
       hasToken: false,
-      suggestedUrl: 'https://dev.azure.com/org/proyecto',
+      suggestedUrl: 'https://equipo.atlassian.net/browse/PROJ',
     };
     const results = [
       {
         id: 42,
+        key: 'PROJ-12',
         title: 'El envío falla',
         itemType: 'Bug',
         state: 'Active',
         assignedTo: 'Ana',
         suggestedKind: 'bug' as const,
-        webUrl: 'https://dev.azure.com/org/proyecto/_workitems/edit/42',
+        webUrl: 'https://equipo.atlassian.net/browse/PROJ-12',
       },
     ];
     const imported = {
       item: {
-        provider: 'azuredevops' as const,
+        provider: 'jira' as const,
         id: 42,
+        key: 'PROJ-12',
         title: 'El envío falla',
         itemType: 'Bug',
         state: 'Active',
@@ -523,51 +534,90 @@ describe('comandos de la API', () => {
         reproSteps: '1. Pulsa pagar',
         acceptanceCriteria: 'Debe pagar',
         tags: ['envío'],
-        webUrl: 'https://dev.azure.com/org/proyecto/_workitems/edit/42',
+        webUrl: 'https://equipo.atlassian.net/browse/PROJ-12',
         links: [{ label: 'Foro', url: 'https://example.com/hilo' }],
         attachments: [{ name: 'captura.png', sizeBytes: 1024 }],
       },
-      requestText: '#42 (Bug): El envío falla',
+      requestText: 'PROJ-12 (Bug): El envío falla',
     };
-    invokeMock.mockResolvedValueOnce(status);
-    invokeMock.mockResolvedValueOnce(status);
+    invokeMock.mockResolvedValueOnce(azureStatus);
+    invokeMock.mockResolvedValueOnce(azureStatus);
+    invokeMock.mockResolvedValueOnce(jiraStatus);
+    invokeMock.mockResolvedValueOnce(jiraStatus);
     invokeMock.mockResolvedValueOnce(disconnected);
     invokeMock.mockResolvedValueOnce(results);
     invokeMock.mockResolvedValueOnce(imported);
 
-    await expect(azureDevopsStatus('p1')).resolves.toEqual(status);
+    await expect(workItemsStatus('p1', 'azuredevops')).resolves.toEqual(
+      azureStatus,
+    );
     await expect(
-      saveAzureDevops('p1', 'https://dev.azure.com/org/proyecto', 'pat'),
-    ).resolves.toEqual(status);
-    await expect(disconnectAzureDevops('p1')).resolves.toEqual(disconnected);
-    await expect(searchAzureWorkItems('p1', '#42', true)).resolves.toEqual(
+      connectWorkItems('p1', 'azuredevops', {
+        url: 'https://dev.azure.com/org/proyecto',
+        email: null,
+        token: 'pat',
+      }),
+    ).resolves.toEqual(azureStatus);
+    await expect(
+      connectWorkItems('p1', 'jira', {
+        url: 'https://equipo.atlassian.net/browse/PROJ',
+        email: 'ana@example.com',
+        token: null,
+      }),
+    ).resolves.toEqual(jiraStatus);
+    await expect(workItemsStatus('p1', 'jira')).resolves.toEqual(jiraStatus);
+    await expect(disconnectWorkItems('p1', 'jira')).resolves.toEqual(
+      disconnected,
+    );
+    await expect(searchWorkItems('p1', 'jira', 'PROJ-12', true)).resolves.toEqual(
       results,
     );
-    await expect(getAzureWorkItem('p1', 42)).resolves.toEqual(imported);
+    await expect(getWorkItem('p1', 'jira', 42)).resolves.toEqual(imported);
 
-    expect(invokeMock).toHaveBeenNthCalledWith(1, 'azure_devops_status', {
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'work_items_status', {
       projectId: 'p1',
+      provider: 'azuredevops',
     });
-    expect(invokeMock).toHaveBeenNthCalledWith(2, 'save_azure_devops', {
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'connect_work_items', {
       projectId: 'p1',
-      url: 'https://dev.azure.com/org/proyecto',
-      token: 'pat',
+      provider: 'azuredevops',
+      input: {
+        url: 'https://dev.azure.com/org/proyecto',
+        email: null,
+        token: 'pat',
+      },
     });
-    expect(invokeMock).toHaveBeenNthCalledWith(3, 'disconnect_azure_devops', {
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'connect_work_items', {
       projectId: 'p1',
+      provider: 'jira',
+      input: {
+        url: 'https://equipo.atlassian.net/browse/PROJ',
+        email: 'ana@example.com',
+        token: null,
+      },
     });
-    expect(invokeMock).toHaveBeenNthCalledWith(4, 'search_azure_work_items', {
+    expect(invokeMock).toHaveBeenNthCalledWith(4, 'work_items_status', {
       projectId: 'p1',
-      query: '#42',
+      provider: 'jira',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(5, 'disconnect_work_items', {
+      projectId: 'p1',
+      provider: 'jira',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(6, 'search_work_items', {
+      projectId: 'p1',
+      provider: 'jira',
+      query: 'PROJ-12',
       includeClosed: true,
     });
-    expect(invokeMock).toHaveBeenNthCalledWith(5, 'get_azure_work_item', {
+    expect(invokeMock).toHaveBeenNthCalledWith(7, 'get_work_item', {
       projectId: 'p1',
+      provider: 'jira',
       workItemId: 42,
     });
   });
 
-  it('guarda Azure DevOps con token nulo y propaga sus errores por campo', async () => {
+  it('conecta con campos nulos y propaga los errores por campo', async () => {
     const status = {
       configured: null,
       hasToken: false,
@@ -575,25 +625,37 @@ describe('comandos de la API', () => {
     };
     invokeMock.mockResolvedValueOnce(status);
     await expect(
-      saveAzureDevops('p1', '', null),
+      connectWorkItems('p1', 'jira', { url: '', email: null, token: null }),
     ).resolves.toEqual(status);
-    expect(invokeMock).toHaveBeenLastCalledWith('save_azure_devops', {
+    expect(invokeMock).toHaveBeenLastCalledWith('connect_work_items', {
       projectId: 'p1',
-      url: '',
-      token: null,
+      provider: 'jira',
+      input: { url: '', email: null, token: null },
     });
 
     invokeMock.mockRejectedValueOnce({
       code: 'invalid',
       message: 'Revisa los campos.',
-      fields: { url: 'Escribe la dirección del proyecto en Azure DevOps.' },
+      fields: {
+        url: 'Escribe la dirección del proyecto en Jira.',
+        email: 'Escribe el correo de tu cuenta de Atlassian.',
+        token: 'Escribe un token de API de Atlassian.',
+      },
     });
     await expect(
-      saveAzureDevops('p1', 'https://example.com', 'pat'),
+      connectWorkItems('p1', 'jira', {
+        url: 'https://equipo.atlassian.net/browse/PROJ',
+        email: '',
+        token: null,
+      }),
     ).rejects.toEqual({
       code: 'invalid',
       message: 'Revisa los campos.',
-      fields: { url: 'Escribe la dirección del proyecto en Azure DevOps.' },
+      fields: {
+        url: 'Escribe la dirección del proyecto en Jira.',
+        email: 'Escribe el correo de tu cuenta de Atlassian.',
+        token: 'Escribe un token de API de Atlassian.',
+      },
     });
   });
 

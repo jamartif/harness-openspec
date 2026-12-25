@@ -20,6 +20,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::runs::RunManager;
+use crate::work_items::SecretStores;
 
 // ---------------------------------------------------------------------------
 // Git y repositorios temporales
@@ -398,6 +399,7 @@ pub struct TestEnv {
     pub dirs: SearchDirs,
     pub runner: Arc<FakeRunner>,
     pub secrets: Arc<MemorySecretStore>,
+    pub jira_secrets: Arc<MemorySecretStore>,
     pub manager: RunManager,
 }
 
@@ -435,9 +437,18 @@ impl TestEnv {
         ]);
         let runner = Arc::new(FakeRunner::default());
         let secrets = Arc::new(MemorySecretStore::default());
-        let manager =
-            RunManager::with_home(&root, runner.clone(), dirs.clone(), &home, secrets.clone())
-                .unwrap();
+        let jira_secrets = Arc::new(MemorySecretStore::default());
+        let manager = RunManager::with_home(
+            &root,
+            runner.clone(),
+            dirs.clone(),
+            &home,
+            SecretStores {
+                azure_devops: secrets.clone(),
+                jira: jira_secrets.clone(),
+            },
+        )
+        .unwrap();
         let store = Store::new(&root);
         Self {
             _tmp: tmp,
@@ -449,7 +460,15 @@ impl TestEnv {
             dirs,
             runner,
             secrets,
+            jira_secrets,
             manager,
+        }
+    }
+
+    pub fn stores(&self) -> SecretStores {
+        SecretStores {
+            azure_devops: self.secrets.clone(),
+            jira: self.jira_secrets.clone(),
         }
     }
 

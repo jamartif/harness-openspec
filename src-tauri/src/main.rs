@@ -69,11 +69,11 @@ fn main() {
             commands::tauri_agent_templates,
             commands::tauri_save_agent,
             commands::tauri_delete_agent,
-            commands::tauri_azure_devops_status,
-            commands::tauri_save_azure_devops,
-            commands::tauri_disconnect_azure_devops,
-            commands::tauri_search_azure_work_items,
-            commands::tauri_get_azure_work_item,
+            commands::tauri_work_items_status,
+            commands::tauri_connect_work_items,
+            commands::tauri_disconnect_work_items,
+            commands::tauri_search_work_items,
+            commands::tauri_get_work_item,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {

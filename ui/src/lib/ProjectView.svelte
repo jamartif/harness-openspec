@@ -5,13 +5,14 @@
     projectBranches,
     startRun,
     toAppError,
-    type AzureDevOpsStatus,
     type Depth,
     type ImportedWorkItem,
     type Project,
     type RunSummary,
+    type WorkItemProvider,
+    type WorkItemsStatus,
   } from './api';
-  import AzureWorkItems from './AzureWorkItems.svelte';
+  import WorkItems from './WorkItems.svelte';
   import { otherBranchMentioned } from './branches';
   import {
     clearRequestBranchDraft,
@@ -65,15 +66,14 @@
     onProjectUpdated,
   }: Props = $props();
 
-  type AzureConnection = { organization: string; project: string };
-
-  function connectionFromProject(value: Project): AzureConnection | null {
+  function azureConnectionFromProject(value: Project): string | null {
     return value.azureDevops
-      ? {
-          organization: value.azureDevops.organization,
-          project: value.azureDevops.project,
-        }
+      ? `${value.azureDevops.organization}/${value.azureDevops.project}`
       : null;
+  }
+
+  function jiraConnectionFromProject(value: Project): string | null {
+    return value.jira ? `${value.jira.site}/${value.jira.projectKey}` : null;
   }
 
   const initialProject = untrack(() => project);
@@ -91,9 +91,12 @@
   let currentProjectId = initialProject.id;
   let branchesGeneration = 0;
   let destroyed = false;
-  let azureOpen = $state(false);
-  let azureConnection = $state<AzureConnection | null>(
-    connectionFromProject(initialProject),
+  let openProvider = $state<WorkItemProvider | null>(null);
+  let azureConnection = $state<string | null>(
+    azureConnectionFromProject(initialProject),
+  );
+  let jiraConnection = $state<string | null>(
+    jiraConnectionFromProject(initialProject),
   );
 
   onDestroy(() => {
@@ -163,8 +166,9 @@
         visibleFinished = 10;
         unselectedSkillIds = [];
         unselectedAgentIds = [];
-        azureOpen = false;
-        azureConnection = connectionFromProject(incoming);
+        openProvider = null;
+        azureConnection = azureConnectionFromProject(incoming);
+        jiraConnection = jiraConnectionFromProject(incoming);
         void loadBranches(incoming.id);
       }
     });
@@ -175,10 +179,17 @@
     const projectId = project.id;
     untrack(() => {
       if (target && projectId === currentProjectId) {
-        azureConnection = {
-          organization: target.organization,
-          project: target.project,
-        };
+        azureConnection = `${target.organization}/${target.project}`;
+      }
+    });
+  });
+
+  $effect(() => {
+    const target = project.jira;
+    const projectId = project.id;
+    untrack(() => {
+      if (target && projectId === currentProjectId) {
+        jiraConnection = `${target.site}/${target.projectKey}`;
       }
     });
   });
@@ -220,7 +231,7 @@
     setRequestBranchDraft(project.id, chosenBranch);
   }
 
-  async function refreshProjectAfterAzureChange() {
+  async function refreshProjectAfterWorkItemsChange() {
     if (!onProjectUpdated) return;
     try {
       const list = await listProjects();
@@ -231,14 +242,22 @@
     }
   }
 
-  function handleAzureStatus(next: AzureDevOpsStatus) {
-    azureConnection = next.configured
-      ? {
-          organization: next.configured.organization,
-          project: next.configured.project,
-        }
-      : null;
-    void refreshProjectAfterAzureChange();
+  function handleWorkItemsStatus(
+    provider: WorkItemProvider,
+    next: WorkItemsStatus,
+  ) {
+    const label = next.configured?.label ?? null;
+    if (provider === 'azuredevops') azureConnection = label;
+    else jiraConnection = label;
+    void refreshProjectAfterWorkItemsChange();
+  }
+
+  function toggleProvider(provider: WorkItemProvider) {
+    openProvider = openProvider === provider ? null : provider;
+  }
+
+  function closeProvider(provider: WorkItemProvider) {
+    if (openProvider === provider) openProvider = null;
   }
 
   async function applyImportedWorkItem(imported: ImportedWorkItem) {
@@ -248,7 +267,7 @@
       imported.item.suggestedKind === 'bug' ? 'bug' : 'change';
     requestKind = kind;
     setRequestKindDraft(project.id, kind);
-    azureOpen = false;
+    openProvider = null;
     await tick();
     document.querySelector<HTMLTextAreaElement>('#request-text')?.focus();
   }
@@ -386,29 +405,40 @@
     <div class="request-import-bar">
       <button
         type="button"
-        aria-expanded={azureOpen}
-        onclick={() => {
-          azureOpen = !azureOpen;
-        }}
+        aria-expanded={openProvider === 'azuredevops'}
+        onclick={() => toggleProvider('azuredevops')}
       >
-        {azureOpen ? 'Cerrar Azure DevOps' : 'Importar de Azure DevOps'}
+        {openProvider === 'azuredevops'
+          ? 'Cerrar Azure DevOps'
+          : 'Importar de Azure DevOps'}
       </button>
       {#if azureConnection}
-        <span class="azure-target muted">
-          {azureConnection.organization}/{azureConnection.project}
-        </span>
+        <span class="provider-target muted">{azureConnection}</span>
+      {/if}
+      <button
+        type="button"
+        aria-expanded={openProvider === 'jira'}
+        onclick={() => toggleProvider('jira')}
+      >
+        {openProvider === 'jira' ? 'Cerrar Jira' : 'Importar de Jira'}
+      </button>
+      {#if jiraConnection}
+        <span class="provider-target muted">{jiraConnection}</span>
       {/if}
     </div>
-    {#if azureOpen}
-      <AzureWorkItems
-        {project}
-        currentDraft={requestText}
-        onImport={applyImportedWorkItem}
-        onStatusChange={handleAzureStatus}
-        onClose={() => {
-          azureOpen = false;
-        }}
-      />
+    {#if openProvider}
+      {@const activeProvider = openProvider}
+      {#key activeProvider}
+        <WorkItems
+          provider={activeProvider}
+          {project}
+          currentDraft={requestText}
+          onImport={applyImportedWorkItem}
+          onStatusChange={(next) =>
+            handleWorkItemsStatus(activeProvider, next)}
+          onClose={() => closeProvider(activeProvider)}
+        />
+      {/key}
     {/if}
     <label class="visually-hidden" for="request-text">{requestLabel}</label>
     <textarea
@@ -733,13 +763,21 @@
     border-bottom: 1px solid var(--linea);
   }
 
-  .azure-target {
+  .request-import-bar button {
     min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .provider-target {
+    min-width: 0;
+    max-width: 100%;
     font-size: 12.5px;
     overflow-wrap: anywhere;
   }
 
-  .request-card :global(.azure-work-items) {
+  .request-card :global(.work-items-panel) {
     margin-bottom: 2px;
   }
 
