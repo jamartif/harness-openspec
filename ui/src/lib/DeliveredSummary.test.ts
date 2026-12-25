@@ -97,6 +97,25 @@ describe('DeliveredSummary', () => {
     ).toBeInTheDocument();
   });
 
+  it('separa los miles en los tokens de entrada y salida', () => {
+    render(DeliveredSummary, {
+      run: deliveredRun({
+        calls: [
+          {
+            role: 'drafter',
+            choice: { cli: 'claude', model: 'claude-opus-5-6' },
+            usage: { costUsd: null, inputTokens: 1234567, outputTokens: 4321 },
+            durationMs: 100,
+            ok: true,
+          },
+        ],
+      }),
+      commandsText,
+    });
+    expect(screen.getByText('1.234.567')).toBeInTheDocument();
+    expect(screen.getByText('4.321')).toBeInTheDocument();
+  });
+
   it('muestra el nombre de la CLI y el modelo respondido solo si hay valor', () => {
     const usage = {
       costUsd: null,

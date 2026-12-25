@@ -33,7 +33,7 @@
   const agents = $derived(run.agents ?? []);
 
   function formatNumber(value: number | null | undefined): string {
-    return typeof value === 'number' ? String(value) : 'desconocido';
+    return typeof value === 'number' ? integer(value) : 'desconocido';
   }
 
   function cliName(call: CallRecord): string {
