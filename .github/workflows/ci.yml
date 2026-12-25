@@ -46,3 +46,6 @@ jobs:
 
       - name: Ejecutar pruebas de Rust
         run: cargo test --locked --workspace
+
+      - name: Probar el empaquetado de macOS
+        run: /bin/bash scripts/test-package-macos.sh

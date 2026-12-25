@@ -29,6 +29,10 @@ El script de empaquetado SHALL sustituir la app solo cuando la nueva esté const
 - **WHEN** falla la construcción o el paquete no supera la comprobación
 - **THEN** el script termina con error y las apps del destino no cambian
 
+#### Scenario: Sustitución interrumpida
+- **WHEN** falla o se interrumpe la sustitución antes de colocar la app nueva
+- **THEN** el destino vuelve a tener la app y la «anterior» que había
+
 #### Scenario: App abierta
 - **WHEN** la app del destino está en ejecución
 - **THEN** el script pide cerrarla, termina con error y no la sustituye

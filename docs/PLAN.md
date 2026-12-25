@@ -321,6 +321,8 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 - Una petición preparada desde el informe corrigió solo la especificación y se entregó sin tocar el código. **Fallo encontrado:** el redactor resumió el requisito y perdió reglas vigentes. Los revisores no recibían la especificación actual y la ventana no enseñaba qué se quitaba. Corregido en `protect-current-specs`: al repetir la misma petición, solo cambió la línea pedida, la ventana la mostró y el revisor confirmó que el resto se conservaba.
 - Es cara en proyectos medianos: aquí, 4,7 millones de tokens de entrada (con caché) y 5,14 $ equivalentes en 3 minutos. La pantalla avisa antes de empezar.
 
+**Empaquetado** (`package-macos-app`, 25-12-2026): `scripts/package-macos.sh` construye, comprueba la firma y sustituye la app conservando solo la versión anterior. La firma es ad hoc y cubre el paquete entero. Sin comprobar: los avisos de permisos de macOS en pantalla. Developer ID y notarización quedan para cuando se decida distribuirla.
+
 ### Futuro — Integraciones
 
 - Jira y Azure DevOps se conectan a `crates/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.

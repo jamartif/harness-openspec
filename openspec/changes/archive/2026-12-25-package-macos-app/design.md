@@ -30,7 +30,7 @@ Se añade también `"hardenedRuntime": false`: sin notarización no aporta nada 
 4. Comprueba el paquete nuevo con `codesign --verify --deep --strict`, y que `CFBundleIdentifier` y `CFBundleShortVersionString` coinciden con `tauri.conf.json` (`plutil -extract … raw`, que también lee JSON).
 5. Si la app del destino está abierta, termina con error, código 1, y pide cerrarla. Se mira después de construir, justo antes de sustituir. Se detecta comparando la ruta completa del ejecutable del destino con la salida de `ps -axo comm=`, por igualdad de línea (`grep -Fx`), no por patrón.
 6. Copia el paquete con `ditto` a una carpeta temporal dentro del destino (`mktemp -d`), y vuelve a verificar la firma de la copia.
-7. Mueve la app actual a `Harness OpenSpec (anterior).app` y la nueva a su sitio. La «anterior» previa se borra solo cuando la nueva ya está colocada: antes se aparta en la carpeta temporal. Si falla la colocación, se restauran las dos. Un `trap` borra la carpeta temporal al salir, siempre después de restaurar.
+7. Mueve la app actual a `Harness OpenSpec (anterior).app` y la nueva a su sitio. La «anterior» previa se borra solo cuando la nueva ya está colocada: antes se aparta en la carpeta temporal. Si falla la colocación, se restauran las dos. Un `trap` borra la carpeta temporal al salir, siempre después de restaurar; también si una señal interrumpe la sustitución. Si no se puede restaurar, conserva la temporal y dice dónde está.
 8. Imprime la ruta final y la versión.
 
 El script solo borra dentro del destino la carpeta temporal que creó, que puede contener la «anterior» previa. No toca los datos de la app.
