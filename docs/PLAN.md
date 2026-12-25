@@ -388,12 +388,13 @@ En el segundo cambio de Ariadna se pidió en el texto partir de otra rama. La ap
 
 #### 6.4 Esfuerzo de cada modelo
 
-Cambio previsto: `add-model-effort`
+Terminado: `add-model-effort`
 
 Junto a cada modelo se podrá elegir cuánto razona: menos para tareas sencillas, más para diseñar o revisar.
 
 - Un desplegable «Esfuerzo» junto al modelo de cada función (redactar, implementar, revisar y refuerzo). Por defecto, «El del modelo», que no envía nada: igual que ahora.
-- Solo ofrece los niveles que admite ese modelo, detectados cuando la CLI los publica. Las cuatro CLI instaladas tienen forma de indicarlo: `--effort` en Claude, `model_reasoning_effort` en Codex, `--reasoning-effort` en Copilot y la variante del modelo en OpenCode (`proveedor/modelo#variante`). Codex además publica los niveles de cada modelo.
+- Solo ofrece los niveles que admite ese modelo, detectados cuando la CLI los publica. Las cuatro CLI tienen forma de indicarlo: `--effort` en Claude, `model_reasoning_effort` en Codex, `--reasoning-effort` en Copilot y la variante del modelo en OpenCode (`proveedor/modelo#variante`). Claude, Codex y OpenCode publican los niveles de cada modelo; Copilot no, y con `auto` los rechaza, así que ahí no se ofrecen.
+- El refuerzo puede ser el mismo modelo que implementa con otro esfuerzo.
 - Al cambiar de modelo, un nivel que no admita vuelve a «El del modelo» y se avisa.
 - Cada llamada guarda el esfuerzo pedido. «Uso» lo distingue, para comparar si pagar más razonamiento compensa.
 

@@ -1252,3 +1252,58 @@ async fn opencode_lista_que_falla_cancela_el_servidor_sin_esperar_los_niveles() 
         assert!(!process_alive(&pid), "el servidor {pid} sigue vivo");
     }
 }
+
+/// Fake cuyo servidor responde primero `first` y después `next`.
+fn install_partial_catalog(first: &str, next: &str) -> Fake {
+    let fake = Fake::new();
+    install_opencode_fake(&fake);
+    fs::write(
+        fake.out.join("serve.line"),
+        "server listening on http://127.0.0.1:43210\n",
+    )
+    .unwrap();
+    fs::write(fake.out.join("serve.sleep"), "30").unwrap();
+    fs::write(fake.out.join("api.empty"), first).unwrap();
+    fs::write(fake.out.join("api.body"), next).unwrap();
+    fake
+}
+
+const SOLO_A: &str =
+    r#"{"data":[{"providerID":"proveedor","id":"modelo-a","variants":[{"id":"low"}]}]}"#;
+
+fn opencode_efforts(result: &[CliModels]) -> Vec<Option<Vec<String>>> {
+    result[3]
+        .models
+        .iter()
+        .map(|model| model.efforts.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn opencode_espera_a_que_el_catalogo_cubra_toda_la_lista() {
+    let completo = r#"{"data":[{"providerID":"proveedor","id":"modelo-a","variants":[{"id":"low"}]},{"providerID":"proveedor","id":"modelo-b","variants":[]}]}"#;
+    let fake = install_partial_catalog(SOLO_A, completo);
+
+    let result = list_models(&fake.dirs(), Duration::from_secs(5)).await;
+
+    assert_eq!(
+        opencode_efforts(&result),
+        [Some(vec!["low".to_owned()]), Some(Vec::new())]
+    );
+    assert!(!process_alive(&server_pid(&fake)));
+}
+
+#[tokio::test]
+async fn opencode_modelo_que_no_aparece_en_el_catalogo_queda_sin_saber() {
+    let fake = install_partial_catalog(SOLO_A, SOLO_A);
+    let started = std::time::Instant::now();
+
+    let result = list_models(&fake.dirs(), Duration::from_secs(8)).await;
+
+    assert_eq!(
+        opencode_efforts(&result),
+        [Some(vec!["low".to_owned()]), None]
+    );
+    assert!(started.elapsed() < Duration::from_secs(6));
+    assert!(!process_alive(&server_pid(&fake)));
+}

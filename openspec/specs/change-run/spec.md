@@ -142,7 +142,7 @@ The system SHALL guardar el estado antes de pasar de fase y permitir continuar t
 - **THEN** se terminan sus procesos y la ejecución queda lista para reanudar o descartar
 
 ### Requirement: Modelos elegidos
-The system SHALL usar para cada función la CLI y el modelo configurados. SHALL NOT sustituirlos por otros si fallan, salvo el modelo de refuerzo que el usuario haya configurado y solo tras dos fallos de verificación de una tarea.
+The system SHALL usar para cada función la CLI, el modelo y el esfuerzo configurados. Sin un esfuerzo elegido, SHALL NOT pedir ninguno a la CLI. SHALL NOT sustituirlos por otros si fallan, salvo el modelo de refuerzo que el usuario haya configurado y solo tras dos fallos de verificación de una tarea.
 
 #### Scenario: Modelo no disponible
 - **WHEN** la CLI informa de que el modelo no está disponible
@@ -150,8 +150,17 @@ The system SHALL usar para cada función la CLI y el modelo configurados. SHALL 
 - **AND** permite continuar con otro modelo elegido por el usuario
 - **AND** no recurre al modelo de refuerzo
 
+#### Scenario: Esfuerzo no admitido
+- **WHEN** la CLI rechaza el esfuerzo elegido
+- **THEN** la ejecución se detiene y pide ayuda con el mensaje de la CLI
+- **AND** no se repite la llamada con otro esfuerzo por su cuenta
+
+#### Scenario: Ejecución anterior
+- **WHEN** se continúa una ejecución guardada sin esfuerzo
+- **THEN** se llama a la CLI igual que antes
+
 ### Requirement: Registro de uso
-The system SHALL guardar, para cada llamada a un agente, la función, la CLI, el modelo, la duración y los tokens o el coste que informe la CLI con una respuesta válida.
+The system SHALL guardar, para cada llamada a un agente, la función, la CLI, el modelo, el esfuerzo pedido, la duración y los tokens o el coste que informe la CLI con una respuesta válida.
 
 #### Scenario: Coste no informado
 - **WHEN** la CLI no informa de un coste

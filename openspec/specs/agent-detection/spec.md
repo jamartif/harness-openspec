@@ -107,7 +107,7 @@ The system SHALL obtener los modelos de cada CLI con la que puede trabajar pregu
 
 #### Scenario: Datos de la cuenta
 - **WHEN** la respuesta de la CLI incluye datos de la cuenta
-- **THEN** solo se usan los identificadores y nombres de los modelos
+- **THEN** solo se usan los identificadores, los nombres y los niveles de esfuerzo de los modelos
 
 ### Requirement: Modelos de Codex y Copilot
 The system SHALL ofrecer también los modelos que declaran Codex y GitHub Copilot para la cuenta del usuario.
@@ -115,3 +115,18 @@ The system SHALL ofrecer también los modelos que declaran Codex y GitHub Copilo
 #### Scenario: Copilot solo ofrece la elección automática
 - **WHEN** la cuenta de Copilot solo permite `auto`
 - **THEN** es la única opción de la lista de GitHub Copilot
+
+### Requirement: Niveles de esfuerzo de cada modelo
+The system SHALL obtener los niveles de esfuerzo que cada CLI declara para cada modelo, sin enviar mensajes a ningún modelo. SHALL distinguir un modelo que no admite niveles de uno del que no se sabe.
+
+#### Scenario: Niveles distintos
+- **WHEN** dos modelos de OpenCode declaran niveles distintos
+- **THEN** cada uno tiene los suyos
+
+#### Scenario: No se pueden saber
+- **WHEN** la CLI da la lista de modelos pero no los niveles
+- **THEN** los modelos se ofrecen igual, sin niveles
+
+#### Scenario: Servidor temporal
+- **WHEN** hace falta arrancar un servidor de la CLI para preguntar los niveles
+- **THEN** solo escucha en el propio equipo, pide una contraseña de un solo uso y se cierra al terminar

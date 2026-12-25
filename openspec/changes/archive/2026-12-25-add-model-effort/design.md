@@ -9,7 +9,7 @@ Comprobado el 25-12-2026 con las CLI instaladas:
 | OpenCode | `-m proveedor/modelo#nivel` | No salen en `opencode models`. Sí en `GET /api/model` de su servidor: `data[].variants[].id` y `experimental.defaultVariant` |
 | Copilot | `--reasoning-effort <nivel>` | No los publica. Con `auto`, el único modelo de esta cuenta, rechaza cualquier nivel |
 
-OpenCode termina con error si la variante no existe. Un servidor de OpenCode recién arrancado responde `data: []` durante un momento.
+OpenCode termina con error si la variante no existe. Un servidor de OpenCode recién arrancado responde `data: []` durante un momento y después publica su catálogo por partes: en una prueba, la primera respuesta con datos traía 9 de 43 modelos.
 
 ## Decisions
 
@@ -38,7 +38,7 @@ Claude: `supportedEffortLevels` si `supportsEffort` es `true`; `Some([])` si fal
 
 1. `opencode serve --hostname 127.0.0.1 --port 0`, en la misma carpeta temporal y con el mismo entorno de solo lectura, más `OPENCODE_PASSWORD` con 32 bytes de `/dev/urandom` en hexadecimal.
 2. La dirección sale de la línea `server listening on http://127.0.0.1:<puerto>`. Se acepta solo esa forma exacta.
-3. `opencode api --server <dirección> GET /api/model`, con la misma contraseña en el entorno (nunca en los argumentos), hasta que `data` no esté vacío, con 300 ms entre intentos.
+3. `opencode api --server <dirección> GET /api/model`, con la misma contraseña en el entorno (nunca en los argumentos), hasta que estén todos los modelos de la lista, con 300 ms entre intentos. Si pasan 2 segundos sin modelos nuevos, se usa lo que haya; los que falten quedan con `efforts: None`.
 4. Se cancela el servidor, pase lo que pase, y se espera a que termine su grupo de procesos.
 
 Todo ello tiene 10 segundos como máximo, sin pasar del plazo general. Si algo falla, los modelos se ofrecen igual con `efforts: None`. Si falla la lista, no se espera a los niveles. De la respuesta solo se leen `providerID`, `id`, `variants[].id` y `experimental.defaultVariant`; el resto (cabeceras y datos de la organización) no se guarda ni se registra.
@@ -55,10 +55,11 @@ Los eventos dicen `(claude, modelo, esfuerzo high)`; sin esfuerzo, como hasta ah
 
 ### 5. Interfaz
 
-En `ModelFields`, un tercer desplegable «Esfuerzo para {función}». Aparece si el modelo elegido tiene niveles o si hay un esfuerzo guardado. Opciones:
+En `ModelFields`, un tercer desplegable «Esfuerzo para {función}». Aparece si el modelo elegido tiene niveles o si hay un esfuerzo guardado; si no, su columna queda vacía para que las filas sigan alineadas. Opciones:
 
 - «El del modelo» (valor vacío), o «El del modelo (medio)» si se conoce el de partida.
 - Los niveles, en el orden recibido: `none` «Ninguno», `minimal` «Mínimo», `low` «Bajo», `medium` «Medio», `high` «Alto», `xhigh` «Muy alto», `max` «Máximo»; cualquier otro, su identificador.
+- Donde las etiquetas están ocultas (la configuración), cada opción empieza por «Esfuerzo:»: «Esfuerzo: alto».
 - Un esfuerzo guardado que no esté entre los niveles sigue elegido. Si los niveles se conocen, con «(no disponible)».
 
 Al elegir otro modelo, el esfuerzo se conserva si el nuevo lo admite. Si no, o si no se sabe, vuelve a «El del modelo» y se dice en un `role="status"`: «{modelo} no admite el esfuerzo «Alto»: se usará el del modelo.» o, si no se sabe, «No se sabe si {modelo} admite el esfuerzo «Alto»: se usará el del modelo.». El aviso desaparece con el siguiente cambio. Al cambiar de CLI se recupera el modelo recordado con su esfuerzo, sin aviso.

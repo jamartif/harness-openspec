@@ -116,9 +116,7 @@ beforeEach(() => {
 
 describe('ModelFields: selector de esfuerzo', () => {
   it('ofrece los niveles en el orden recibido con sus etiquetas y el del modelo', async () => {
-    renderField({ cli: 'claude', model: 'opus', effort: 'high' }, {
-      hideLabels: true,
-    });
+    renderField({ cli: 'claude', model: 'opus', effort: 'high' });
     await loaded();
 
     const effort = screen.getByLabelText('Esfuerzo para redactar');
@@ -138,6 +136,22 @@ describe('ModelFields: selector de esfuerzo', () => {
       'Mínimo',
       'thinking',
     ]);
+  });
+
+  it('con las etiquetas ocultas cada opción dice que es el esfuerzo', async () => {
+    renderField(
+      { cli: 'claude', model: 'opus', effort: 'high' },
+      { hideLabels: true },
+    );
+    await loaded();
+
+    const effort = screen.getByLabelText('Esfuerzo para redactar');
+    expect(
+      within(effort)
+        .getAllByRole('option')
+        .slice(0, 2)
+        .map((option) => option.textContent),
+    ).toEqual(['Esfuerzo: el del modelo (medio)', 'Esfuerzo: bajo']);
     expect(screen.getByText('Esfuerzo para redactar')).toHaveClass(
       'visually-hidden',
     );

@@ -36,6 +36,8 @@ const OPENCODE_ARGS: &[&str] = &["models", "--standalone"];
 const OPENCODE_SERVE_ARGS: &[&str] = &["serve", "--hostname", "127.0.0.1", "--port", "0"];
 const OPENCODE_LEVELS_LIMIT: Duration = Duration::from_secs(10);
 const OPENCODE_API_RETRY: Duration = Duration::from_millis(300);
+/// Tiempo sin modelos nuevos tras el que no se espera a los que faltan.
+const OPENCODE_CATALOG_QUIET: Duration = Duration::from_secs(2);
 
 /// Modelo ofrecido por una CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,11 +263,13 @@ async fn query_opencode(
         proc_dir: None,
     };
     let levels_cancel = CancellationToken::new();
+    let (listed_tx, listed_rx) = tokio::sync::oneshot::channel();
     let levels_handle = tokio::spawn(query_opencode_levels(
         program.to_path_buf(),
         env,
         work_dir.to_path_buf(),
         timeout,
+        listed_rx,
         levels_cancel.clone(),
     ));
     let cancel = CancellationToken::new();
@@ -294,6 +298,7 @@ async fn query_opencode(
     };
     match result {
         Ok(mut models) => {
+            let _ = listed_tx.send(models.iter().map(|model| model.id.clone()).collect());
             if let Ok(Some(levels)) = levels_handle.await {
                 for model in &mut models {
                     if let Some(info) = levels.get(&model.id) {
@@ -317,6 +322,7 @@ async fn query_opencode_levels(
     env: Vec<(OsString, OsString)>,
     work_dir: PathBuf,
     timeout: Duration,
+    listed: tokio::sync::oneshot::Receiver<Vec<String>>,
     cancel: CancellationToken,
 ) -> Option<HashMap<String, EffortInfo>> {
     if cancel.is_cancelled() {
@@ -370,8 +376,20 @@ async fn query_opencode_levels(
         }
     }
 
-    let mut levels = None;
-    if let Some(address) = address {
+    // El servidor publica su catálogo por partes: se pregunta hasta cubrir la lista.
+    let listed = if address.is_some() {
+        tokio::select! {
+            _ = cancel.cancelled() => None,
+            _ = tokio::time::sleep_until(deadline) => None,
+            listed = listed => listed.ok(),
+        }
+    } else {
+        None
+    };
+
+    let mut levels: Option<HashMap<String, EffortInfo>> = None;
+    if let (Some(address), Some(listed)) = (address, listed) {
+        let mut last_growth = tokio::time::Instant::now();
         loop {
             if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
                 break;
@@ -394,8 +412,16 @@ async fn query_opencode_levels(
                 if output.ending == Ending::Exited(Some(0)) {
                     let stdout = String::from_utf8_lossy(&output.stdout);
                     if let Some(parsed) = parse_opencode_levels(&stdout) {
-                        levels = Some(parsed);
-                        break;
+                        if listed.iter().all(|id| parsed.contains_key(id)) {
+                            levels = Some(parsed);
+                            break;
+                        }
+                        if parsed.len() > levels.as_ref().map_or(0, HashMap::len) {
+                            levels = Some(parsed);
+                            last_growth = tokio::time::Instant::now();
+                        } else if last_growth.elapsed() >= OPENCODE_CATALOG_QUIET {
+                            break;
+                        }
                     }
                 }
             }

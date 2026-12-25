@@ -207,6 +207,12 @@
     return effort === null ? { cli, model } : { cli, model, effort };
   }
 
+  /** Sin etiqueta a la vista, un nivel suelto no dice de qué es. */
+  function visibleEffort(label: string): string {
+    if (!hideLabels) return label;
+    return `Esfuerzo: ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+  }
+
   function modelLabel(id: string): string {
     return labeled.find((item) => item.id === id)?.label ?? id;
   }
@@ -294,7 +300,7 @@
   }
 </script>
 
-<div class="model-fields" class:with-effort={showEffort}>
+<div class="model-fields">
   <div class="field">
     <label class={hideLabels ? 'visually-hidden' : undefined} for={cliId}>
       CLI para {role}
@@ -402,7 +408,7 @@
         onchange={handleEffortChange}
       >
         {#each effortOptions as option (option.value)}
-          <option value={option.value}>{option.label}</option>
+          <option value={option.value}>{visibleEffort(option.label)}</option>
         {/each}
       </select>
     </div>
@@ -416,14 +422,10 @@
 <style>
   .model-fields {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1.9fr);
     align-items: start;
     gap: 10px;
     min-width: 0;
-  }
-
-  .model-fields.with-effort {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr) minmax(0, 1.6fr);
   }
 
   .model-fields > .field {
@@ -444,11 +446,11 @@
   }
 
   @media (max-width: 759.98px) {
-    .model-fields.with-effort {
+    .model-fields {
       grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
     }
 
-    .model-fields.with-effort .effort-field {
+    .effort-field {
       grid-column: 1 / -1;
     }
   }
