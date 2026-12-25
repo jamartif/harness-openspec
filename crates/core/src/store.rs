@@ -456,6 +456,7 @@ mod tests {
             tokens_accepted: 0,
             depth: Default::default(),
             scoping: None,
+            pushed: None,
         }
     }
 
@@ -761,6 +762,7 @@ mod tests {
         assert_eq!(run.kind, crate::model::RunKind::Change);
         assert!(run.reproduction.is_none());
         assert!(run.knowledge.is_none());
+        assert!(run.pushed.is_none());
         assert!(run.project.documents.is_empty());
         assert!(run.project.document_exclusions.is_empty());
         assert!(!run.baseline[0].timed_out);

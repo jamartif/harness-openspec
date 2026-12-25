@@ -290,6 +290,25 @@ export type Knowledge = {
   fragments: KnowledgeFragment[];
 };
 
+export type Remote = {
+  name: string;
+  url: string;
+};
+
+export type PushedLinks = {
+  branch: string;
+  pullRequest: string;
+};
+
+export type Pushed = {
+  remote: string;
+  commit: string;
+  at: string;
+  links: PushedLinks | null;
+};
+
+export type PushedLinkTarget = keyof PushedLinks;
+
 export type Run = {
   id: string;
   createdAt: string;
@@ -318,6 +337,7 @@ export type Run = {
   tokensAccepted?: number;
   calls: CallRecord[];
   help: Help | null;
+  pushed?: Pushed | null;
 };
 
 export type ImplementerUsage = {
@@ -457,6 +477,7 @@ export type RunDetails = {
   working: boolean;
   workingSince: string | null;
   lastError: string | null;
+  pushing?: boolean;
 };
 
 export type RunEvents = {
@@ -681,4 +702,19 @@ export async function reviseRun(id: string, comment: string): Promise<void> {
 
 export async function discardRun(id: string): Promise<void> {
   return call<void>('discard_run', { id });
+}
+
+export async function pushTargets(id: string): Promise<Remote[]> {
+  return call<Remote[]>('push_targets', { id });
+}
+
+export async function pushRun(id: string, remote: string): Promise<void> {
+  return call<void>('push_run', { id, remote });
+}
+
+export async function openPushed(
+  id: string,
+  target: PushedLinkTarget,
+): Promise<void> {
+  return call<void>('open_pushed', { id, target });
 }

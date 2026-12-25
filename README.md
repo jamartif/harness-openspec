@@ -11,7 +11,8 @@ Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el
 3. Eliges «Cambio» o «Bug» y lo escribes con tus palabras. Parte de la rama de la configuración, salvo que elijas otra en «Partir de» para esa petición. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación. Para un cambio grande, elige la revisión «Completa»: primero apruebas el alcance y después revisan cuatro agentes (comprensión, simplicidad, diseño y preparación).
 4. Apruebas la propuesta o pides cambios, con un comentario o marcando hallazgos de la revisión. Si el agente ha supuesto algo, puedes responder a cada duda y la propuesta se rehace con tus respuestas. Si el cambio modifica una especificación, ves qué líneas se quitan y cuáles se añaden.
 5. Otro agente la implementa en una copia aparte, la app ejecuta tus comprobaciones y un revisor lee el diff.
-6. Ves el diff completo y decides. Al aprobar se crea la rama `harness/<id>` en tu repositorio, sin push ni merge y sin tocar la rama activa ni tus archivos.
+6. Ves el diff completo y decides. Al aprobar se crea la rama `harness/<id>` en tu repositorio, sin merge y sin tocar la rama activa ni tus archivos.
+7. Si quieres, subes esa rama al remoto que elijas con tu sesión de git. La app nunca sube nada sin que lo pidas ni fuerza. En GitHub, GitLab y Azure DevOps abre además la página para crear la *pull request*.
 
 Con un **bug**, la propuesta lleva además el diagnóstico (qué se espera, qué ocurre y la causa). Después de aprobarla, lo primero que se escribe es un test que lo reproduce: la app comprueba que falla con el código actual y otro agente revisa que falle por ese motivo. El arreglo no puede cambiar ese test. Si no se puede automatizar, la propuesta explica por qué y tú decides.
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use harness_agents::{AgentError, ExecCli, ModelChoice, Usage};
 use harness_knowledge::{Fragment, Unreadable};
-use harness_workspace::{ChangedFile, WorkspaceError};
+use harness_workspace::{ChangedFile, WebLinks, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -137,6 +137,20 @@ pub struct Run {
     pub depth: Depth,
     #[serde(default)]
     pub scoping: Option<Scoping>,
+    /// Última subida de la rama entregada, si la hay.
+    #[serde(default)]
+    pub pushed: Option<Pushed>,
+}
+
+/// Rama subida a un remoto, con el commit que tenía al subirla y sus enlaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pushed {
+    pub remote: String,
+    pub commit: String,
+    pub at: String,
+    #[serde(default)]
+    pub links: Option<WebLinks>,
 }
 
 impl Run {
@@ -799,6 +813,7 @@ mod tests {
                 feedback: None,
                 amendments: vec!["Sin cupones".to_owned()],
             }),
+            pushed: None,
         }
     }
 
@@ -865,7 +880,7 @@ mod tests {
             r#""tradeoffs":"Simple"}],"recommended":0,"#,
             r#""questions":[{"question":"¿Umbral?","assumption":"50"}]},"#,
             r#""decision":{"alternative":0,"answers":[""],"comment":""},"#,
-            r#""feedback":null,"amendments":["Sin cupones"]}}"#
+            r#""feedback":null,"amendments":["Sin cupones"]},"pushed":null}"#
         );
         assert_eq!(value, expected);
 
@@ -1012,6 +1027,7 @@ mod tests {
         assert!(run.attempts.is_empty());
         assert!(!run.attempts_complete);
         assert_eq!(run.tokens_accepted, 0);
+        assert_eq!(run.pushed, None);
         assert_eq!(run.models.escalation, None);
         assert_eq!(run.project.token_limit, None);
         assert_eq!(run.kind, RunKind::Change);
@@ -1139,6 +1155,58 @@ mod tests {
         assert!(!result.files[0].only_additions);
         assert!(!result.files[0].binary);
         assert!(result.extended_tests.is_empty());
+    }
+
+    #[test]
+    fn ejecucion_antigua_sin_pushed_se_lee_y_pushed_se_serializa() {
+        let literal = r#"{
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición antigua",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "delivered"}
+        }"#;
+        let mut run: Run = serde_json::from_str(literal).unwrap();
+        assert_eq!(run.pushed, None);
+
+        run.pushed = Some(Pushed {
+            remote: "origin".to_owned(),
+            commit: "abc123".to_owned(),
+            at: "2026-12-24T10:12:00Z".to_owned(),
+            links: Some(WebLinks {
+                branch: "https://github.com/O/R/tree/harness/1".to_owned(),
+                pull_request: "https://github.com/O/R/compare/main...harness/1?expand=1".to_owned(),
+            }),
+        });
+        let value = serde_json::to_value(&run).unwrap();
+        assert_eq!(
+            value["pushed"],
+            json!({
+                "remote": "origin",
+                "commit": "abc123",
+                "at": "2026-12-24T10:12:00Z",
+                "links": {
+                    "branch": "https://github.com/O/R/tree/harness/1",
+                    "pullRequest": "https://github.com/O/R/compare/main...harness/1?expand=1"
+                }
+            })
+        );
+        let parsed: Run = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.pushed, run.pushed);
+
+        run.pushed = Some(Pushed {
+            remote: "origin".to_owned(),
+            commit: "abc123".to_owned(),
+            at: "2026-12-24T10:12:00Z".to_owned(),
+            links: None,
+        });
+        let value = serde_json::to_value(&run).unwrap();
+        assert_eq!(value["pushed"]["links"], serde_json::Value::Null);
     }
 
     #[test]

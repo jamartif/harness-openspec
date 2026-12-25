@@ -174,6 +174,7 @@ impl Engine {
                 RunKind::Change => new.depth,
             },
             scoping: None,
+            pushed: None,
         };
         self.store.create(&run)?;
         Ok(run)

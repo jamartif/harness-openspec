@@ -39,6 +39,9 @@ const {
   reviseRunMock,
   discardRunMock,
   listModelsMock,
+  pushTargetsMock,
+  pushRunMock,
+  openPushedMock,
 } = vi.hoisted(() => ({
   getRunMock: vi.fn(),
   runEventsMock: vi.fn(),
@@ -50,6 +53,9 @@ const {
   reviseRunMock: vi.fn(),
   discardRunMock: vi.fn(),
   listModelsMock: vi.fn(),
+  pushTargetsMock: vi.fn(),
+  pushRunMock: vi.fn(),
+  openPushedMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
@@ -66,6 +72,9 @@ vi.mock('./api', async (importOriginal) => {
     reviseRun: reviseRunMock,
     discardRun: discardRunMock,
     listModels: listModelsMock,
+    pushTargets: pushTargetsMock,
+    pushRun: pushRunMock,
+    openPushed: openPushedMock,
   };
 });
 
@@ -226,6 +235,9 @@ beforeEach(() => {
   reviseRunMock.mockReset();
   discardRunMock.mockReset();
   listModelsMock.mockReset();
+  pushTargetsMock.mockReset();
+  pushRunMock.mockReset();
+  openPushedMock.mockReset();
   resetModels();
   listModelsMock.mockResolvedValue(defaultModelLists());
 
@@ -236,6 +248,9 @@ beforeEach(() => {
   retryRunMock.mockResolvedValue(undefined);
   reviseRunMock.mockResolvedValue(undefined);
   discardRunMock.mockResolvedValue(undefined);
+  pushTargetsMock.mockResolvedValue([]);
+  pushRunMock.mockResolvedValue(undefined);
+  openPushedMock.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -2199,7 +2214,10 @@ describe('RunView: entrega', () => {
     expect(
       screen.getByText(/rama activa y los archivos del repositorio no han cambiado/),
     ).toBeInTheDocument();
-    expect(screen.getByText(/No se hace push ni merge/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Nada se sube ni se fusiona sin que lo pidas\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No se hace push ni merge/)).not.toBeInTheDocument();
 
     const commands = document.querySelector('pre.commands') as HTMLElement;
     expect(commands.textContent).toContain(
@@ -2355,6 +2373,341 @@ describe('RunView: entrega', () => {
       await screen.findByText(/No se pudieron copiar las órdenes/),
     ).toBeInTheDocument();
     expect(document.querySelector('pre.commands')?.textContent).toContain('git -C');
+  });
+
+  const origin = {
+    name: 'origin',
+    url: 'https://github.com/equipo/proyecto.git',
+  };
+  const upstream = {
+    name: 'upstream',
+    url: 'git@github.com:otro/proyecto.git',
+  };
+
+  it('pide los remotos una vez al ver la entrega y permite subir a origin al refrescar', async () => {
+    const user = userEvent.setup();
+    const unpushed = deliveredRun();
+    const pushed = deliveredRun({
+      pushed: {
+        remote: 'origin',
+        commit: 'abc123',
+        at: '2026-12-24T10:05:00Z',
+        links: {
+          branch: 'https://github.com/equipo/proyecto/tree/harness/r1',
+          pullRequest:
+            'https://github.com/equipo/proyecto/compare/main...harness/r1?expand=1',
+        },
+      },
+    });
+    const pending = deferred<void>();
+    pushRunMock.mockReturnValueOnce(pending.promise);
+    pushTargetsMock.mockResolvedValueOnce([origin, upstream]);
+    getRunMock
+      .mockResolvedValueOnce(makeRunDetails({ run: unpushed, working: false }))
+      .mockResolvedValue(makeRunDetails({ run: pushed, working: false }));
+
+    renderRun();
+    expect(
+      await screen.findByText('¿Subo también la rama?'),
+    ).toBeInTheDocument();
+    expect(pushTargetsMock).toHaveBeenCalledTimes(1);
+    expect(pushTargetsMock).toHaveBeenCalledWith('r1');
+    expect(screen.getByLabelText('Remoto')).toHaveValue('origin');
+
+    await user.click(screen.getByRole('button', { name: 'Subir rama' }));
+    expect(pushRunMock).toHaveBeenCalledWith('r1', 'origin');
+    expect(
+      await screen.findByText('Subiendo la rama…'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Subir rama' })).toBeDisabled();
+    expect(
+      document.querySelector('footer.decision-bar'),
+    ).toHaveClass('tone-done');
+
+    await act(async () => {
+      pending.resolve(undefined);
+    });
+    expect(await screen.findByText('Rama subida')).toBeInTheDocument();
+    expect(screen.getByText('harness/r1 en origin')).toBeInTheDocument();
+    await waitFor(() => expect(getRunMock).toHaveBeenCalledTimes(2));
+    expect(pushTargetsMock).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Ver la rama' }));
+    expect(openPushedMock).toHaveBeenCalledWith('r1', 'branch');
+    await user.click(
+      screen.getByRole('button', { name: 'Crear pull request' }),
+    );
+    expect(openPushedMock).toHaveBeenLastCalledWith('r1', 'pullRequest');
+  });
+
+  it('un fallo al leer los remotos deja la barra como hoy, sin aviso de error', async () => {
+    pushTargetsMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudieron leer los remotos.',
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run: deliveredRun(), working: false }),
+    );
+
+    renderRun();
+    expect(await screen.findByText('Entregada')).toBeInTheDocument();
+    expect(document.querySelector('.decision-note')?.textContent).toBe(
+      'harness/r1',
+    );
+    expect(pushTargetsMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Subir rama' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Copiar órdenes' }),
+    ).toBeInTheDocument();
+  });
+
+  it('al fallar la subida muestra el aviso, el detalle de git y permite reintentar sin volver a pedir remotos', async () => {
+    const user = userEvent.setup();
+    pushTargetsMock.mockResolvedValueOnce([upstream, origin]);
+    pushRunMock
+      .mockRejectedValueOnce({
+        code: 'other',
+        message:
+          'No se ha podido conectar con «origin».\nfatal: unable to access\nsegunda línea',
+      })
+      .mockResolvedValueOnce(undefined);
+    const unpushed = deliveredRun();
+    const pushed = deliveredRun({
+      pushed: {
+        remote: 'upstream',
+        commit: 'abc123',
+        at: '2026-12-24T10:05:00Z',
+        links: null,
+      },
+    });
+    getRunMock
+      .mockResolvedValueOnce(makeRunDetails({ run: unpushed, working: false }))
+      .mockResolvedValue(makeRunDetails({ run: pushed, working: false }));
+
+    renderRun();
+    expect(
+      await screen.findByText('¿Subo también la rama?'),
+    ).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Remoto'), 'upstream');
+    await user.click(screen.getByRole('button', { name: 'Subir rama' }));
+
+    expect(
+      await screen.findByRole('alert'),
+    ).toHaveTextContent('No se ha podido conectar con «origin».');
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Detalle de git');
+    expect(alert.querySelector('pre')?.textContent).toBe(
+      'fatal: unable to access\nsegunda línea',
+    );
+    expect(screen.getByText('¿Subo también la rama?')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Subir rama' })).not.toBeInTheDocument();
+    expect(pushTargetsMock).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    expect(pushRunMock).toHaveBeenLastCalledWith('r1', 'upstream');
+    expect(await screen.findByText('Rama subida')).toBeInTheDocument();
+    expect(screen.getByText('harness/r1 en upstream')).toBeInTheDocument();
+    expect(pushTargetsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('al volver a una entrega que ya está subiendo lo refleja, desactiva Subir rama y refresca al terminar', async () => {
+    vi.useFakeTimers();
+    pushTargetsMock.mockResolvedValue([origin]);
+    const pushing = makeRunDetails({
+      run: deliveredRun(),
+      working: false,
+      pushing: true,
+    });
+    const pushed = makeRunDetails({
+      run: deliveredRun({
+        pushed: {
+          remote: 'origin',
+          commit: 'abc123',
+          at: '2026-12-24T10:05:00Z',
+          links: null,
+        },
+      }),
+      working: false,
+      pushing: false,
+    });
+    getRunMock
+      .mockResolvedValueOnce(pushing)
+      .mockResolvedValue(pushed);
+
+    renderRun();
+    await flushMicrotasks();
+    expect(
+      screen.getByText('Subiendo la rama…'),
+    ).toBeInTheDocument();
+    const push = screen.getByRole('button', { name: 'Subir rama' });
+    expect(push).toBeDisabled();
+    fireEvent.click(push);
+    await flushMicrotasks();
+    expect(pushRunMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await flushMicrotasks();
+    expect(getRunMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Rama subida')).toBeInTheDocument();
+    expect(screen.getByText('harness/r1 en origin')).toBeInTheDocument();
+  });
+
+  it('una respuesta tardía de remotos de otra ejecución no cambia la visible', async () => {
+    const lateRemotes = deferred<{ name: string; url: string }[]>();
+    pushTargetsMock.mockImplementation((id: string) => {
+      if (id === 'r1') return lateRemotes.promise;
+      return Promise.resolve([origin]);
+    });
+    getRunMock.mockImplementation((id: string) => {
+      if (id === 'r1') {
+        return Promise.resolve(
+          makeRunDetails({ run: deliveredRun(), working: false }),
+        );
+      }
+      return Promise.resolve(
+        makeRunDetails({
+          run: deliveredRun({ id: 'r2' }),
+          working: false,
+        }),
+      );
+    });
+
+    const view = renderRun({ runId: 'r1' });
+    expect(await screen.findByText('Entregada')).toBeInTheDocument();
+    expect(pushTargetsMock).toHaveBeenCalledWith('r1');
+
+    await view.rerender({ runId: 'r2' });
+    expect(
+      await screen.findByText(
+        'harness/r2 irá a origin (https://github.com/equipo/proyecto.git). No se hace merge.',
+      ),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      lateRemotes.resolve([upstream]);
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByText(
+        'harness/r2 irá a origin (https://github.com/equipo/proyecto.git). No se hace merge.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/upstream/)).not.toBeInTheDocument();
+  });
+
+  it('una subida de otra ejecución no cambia la visible ni refresca la actual', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<void>();
+    pushRunMock.mockReturnValueOnce(pending.promise);
+    pushTargetsMock.mockImplementation((id: string) =>
+      Promise.resolve(id === 'r1' ? [origin] : []),
+    );
+    getRunMock.mockImplementation((id: string) => {
+      if (id === 'r1') {
+        return Promise.resolve(
+          makeRunDetails({ run: deliveredRun(), working: false }),
+        );
+      }
+      return Promise.resolve(
+        makeRunDetails({
+          run: deliveredRun({ id: 'r2' }),
+          working: false,
+        }),
+      );
+    });
+
+    const view = renderRun({ runId: 'r1' });
+    expect(
+      await screen.findByText('¿Subo también la rama?'),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Subir rama' }));
+    expect(pushRunMock).toHaveBeenCalledWith('r1', 'origin');
+
+    await view.rerender({ runId: 'r2' });
+    expect(await screen.findByText('Entregada')).toBeInTheDocument();
+    const callsBefore = getRunMock.mock.calls.length;
+
+    await act(async () => {
+      pending.resolve(undefined);
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Entregada')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(getRunMock).toHaveBeenCalledTimes(callsBefore);
+  });
+
+  it('Copiar órdenes funciona al preguntar, subiendo, tras fallo y tras subir', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const scenarios: {
+      details: RunDetails;
+      remotes: typeof origin[];
+      prepare?: () => void;
+    }[] = [
+      {
+        details: makeRunDetails({ run: deliveredRun(), working: false }),
+        remotes: [origin],
+      },
+      {
+        details: makeRunDetails({
+          run: deliveredRun(),
+          working: false,
+          pushing: true,
+        }),
+        remotes: [origin],
+      },
+      {
+        details: makeRunDetails({ run: deliveredRun(), working: false }),
+        remotes: [origin],
+        prepare: () => {
+          pushRunMock.mockRejectedValueOnce({
+            code: 'other',
+            message: 'No se ha podido subir la rama.',
+          });
+        },
+      },
+      {
+        details: makeRunDetails({
+          run: deliveredRun({
+            pushed: {
+              remote: 'origin',
+              commit: 'abc123',
+              at: '2026-12-24T10:05:00Z',
+              links: null,
+            },
+          }),
+          working: false,
+        }),
+        remotes: [],
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      getRunMock.mockResolvedValueOnce(scenario.details);
+      pushTargetsMock.mockResolvedValueOnce(scenario.remotes);
+      scenario.prepare?.();
+      const view = renderRun();
+      await screen.findByRole('button', { name: 'Copiar órdenes' });
+      if (scenario.prepare) {
+        await user.click(screen.getByRole('button', { name: 'Subir rama' }));
+        await screen.findByRole('button', { name: 'Reintentar' });
+      }
+      const before = writeText.mock.calls.length;
+      await user.click(screen.getByRole('button', { name: 'Copiar órdenes' }));
+      await waitFor(() =>
+        expect(writeText.mock.calls.length).toBe(before + 1),
+      );
+      expect(writeText.mock.calls.at(-1)?.[0]).toContain('git -C');
+      view.unmount();
+    }
   });
 });
 

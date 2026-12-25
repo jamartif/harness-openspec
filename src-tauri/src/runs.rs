@@ -8,10 +8,13 @@ use std::time::{Duration, Instant};
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_core::{
     now_rfc3339, usage_report, ApprovalView, CoreError, Decision, Depth, DriftProgress,
-    DriftReport, Engine, Event, Models, NewRun, Phase, Run, RunKind, Scope, ScopeChoice,
-    ScopeDecision, Store, UsageReport,
+    DriftReport, Engine, Event, EventKind, Models, NewRun, Phase, Pushed, Run, RunKind, Scope,
+    ScopeChoice, ScopeDecision, Store, UsageReport,
 };
-use harness_workspace::branch_commit;
+use harness_workspace::{
+    branch_commit, list_remotes, push_branch, strip_credentials, web_links, PushReason, Remote,
+    WebLinks,
+};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -43,6 +46,10 @@ const NO_SPECS: &str =
 const UNREADABLE_REPORT: &str = "No se pudo leer el último informe. Vuelve a comprobar.";
 const CLOSING: &str = "La aplicación se está cerrando y no acepta más trabajo.";
 const CLEAN_BUSY: &str = "Hay una ejecución en marcha en este proyecto. No se puede limpiar ahora.";
+const PUSH_BUSY: &str = "Ya se está subiendo la rama de esta ejecución.";
+const PUSH_WRONG_PHASE: &str = "Solo se puede subir la rama de una ejecución entregada.";
+const PUSH_SAVE_WAIT: Duration = Duration::from_secs(3);
+const PUSH_SAVE_RETRY: Duration = Duration::from_millis(100);
 
 /// Resumen de una ejecución para la lista de ejecuciones.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98,6 +105,7 @@ pub struct RunDetails {
     pub working: bool,
     pub working_since: Option<String>,
     pub last_error: Option<String>,
+    pub pushing: bool,
 }
 
 /// Sucesos desde una posición del registro.
@@ -198,6 +206,14 @@ impl ScopeDecisionInput {
     }
 }
 
+/// Qué enlace guardado se quiere abrir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenTarget {
+    Branch,
+    PullRequest,
+}
+
 #[cfg(test)]
 type AfterWorkingHook = Arc<
     dyn Fn(&'static str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
@@ -218,12 +234,18 @@ struct DriftJob {
     total: usize,
 }
 
+struct PushJob {
+    cancel: CancellationToken,
+}
+
 struct State {
     reservations: HashMap<PathBuf, Reservation>,
     last_errors: HashMap<String, String>,
     /// Comprobaciones de especificaciones en marcha, por proyecto.
     drifts: HashMap<String, DriftJob>,
     drift_errors: HashMap<String, String>,
+    /// Subidas en marcha, por ejecución.
+    pushes: HashMap<String, PushJob>,
     closing: bool,
 }
 
@@ -340,6 +362,79 @@ impl Drop for DriftGuard {
         lock_state(&self.inner).drifts.remove(&self.project_id);
         self.inner.done.notify_all();
         bump_changes(&self.inner);
+    }
+}
+
+struct PushGuard {
+    inner: Arc<Inner>,
+    id: String,
+    token: CancellationToken,
+}
+
+impl Drop for PushGuard {
+    fn drop(&mut self) {
+        lock_state(&self.inner).pushes.remove(&self.id);
+        self.inner.done.notify_all();
+        bump_changes(&self.inner);
+    }
+}
+
+fn insert_push(inner: &Arc<Inner>, state: &mut State, id: &str) -> Result<PushGuard, AppError> {
+    if state.closing {
+        return Err(AppError::busy(CLOSING));
+    }
+    if state.pushes.contains_key(id) {
+        return Err(AppError::busy(PUSH_BUSY));
+    }
+    let token = CancellationToken::new();
+    state.pushes.insert(
+        id.to_owned(),
+        PushJob {
+            cancel: token.clone(),
+        },
+    );
+    Ok(PushGuard {
+        inner: inner.clone(),
+        id: id.to_owned(),
+        token,
+    })
+}
+
+/// Enlace guardado en la ejecución para abrir la rama o la pull request.
+pub fn pushed_link(run: &Run, target: OpenTarget) -> Result<String, AppError> {
+    let Some(pushed) = run.pushed.as_ref() else {
+        return Err(AppError::other("Todavía no se ha subido la rama."));
+    };
+    let Some(links) = pushed.links.as_ref() else {
+        return Err(AppError::other("Esta subida no tiene enlaces para abrir."));
+    };
+    let link = match target {
+        OpenTarget::Branch => &links.branch,
+        OpenTarget::PullRequest => &links.pull_request,
+    };
+    if !link.starts_with("https://") || link.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(AppError::other("El enlace guardado no es válido."));
+    }
+    Ok(link.clone())
+}
+
+fn push_reason_message(remote: &str, reason: PushReason) -> String {
+    let remote = strip_credentials(remote);
+    match reason {
+        PushReason::Auth => format!(
+            "Git no ha podido iniciar sesión en «{remote}». Comprueba tu sesión y vuelve a intentarlo."
+        ),
+        PushReason::Rejected => {
+            format!("«{remote}» ya tiene esa rama con otro contenido. No se ha sobrescrito.")
+        }
+        PushReason::Refused => format!("«{remote}» no ha aceptado la rama."),
+        PushReason::Network => format!("No se ha podido conectar con «{remote}»."),
+        PushReason::Hook => "Un hook de tu repositorio ha impedido subir la rama.".to_owned(),
+        PushReason::BranchMissing => "La rama ya no está en tu repositorio.".to_owned(),
+        PushReason::TimedOut => "La subida ha tardado demasiado y se ha detenido.".to_owned(),
+        PushReason::Cancelled => "La subida se ha cancelado.".to_owned(),
+        PushReason::Other => "No se ha podido subir la rama.".to_owned(),
     }
 }
 
@@ -465,6 +560,7 @@ impl RunManager {
                     last_errors: HashMap::new(),
                     drifts: HashMap::new(),
                     drift_errors: HashMap::new(),
+                    pushes: HashMap::new(),
                     closing: false,
                 }),
                 done: Condvar::new(),
@@ -741,12 +837,15 @@ impl RunManager {
             .values()
             .map(|reservation| reservation.cancel.clone())
             .chain(state.drifts.values().map(|job| job.cancel.clone()))
+            .chain(state.pushes.values().map(|job| job.cancel.clone()))
             .collect();
         for token in tokens {
             token.cancel();
         }
         let deadline = Instant::now() + timeout;
-        let busy = |state: &State| !state.reservations.is_empty() || !state.drifts.is_empty();
+        let busy = |state: &State| {
+            !state.reservations.is_empty() || !state.drifts.is_empty() || !state.pushes.is_empty()
+        };
         while busy(&state) {
             let now = Instant::now();
             if now >= deadline {
@@ -832,7 +931,7 @@ impl RunManager {
     }
 
     pub async fn get_run(&self, id: &str) -> Result<RunDetails, AppError> {
-        let (working, working_since, last_error) = {
+        let (working, working_since, last_error, pushing) = {
             let state = lock_state(&self.inner);
             let mut working = false;
             let mut working_since = None;
@@ -845,7 +944,12 @@ impl RunManager {
                     break;
                 }
             }
-            (working, working_since, state.last_error(id))
+            (
+                working,
+                working_since,
+                state.last_error(id),
+                state.pushes.contains_key(id),
+            )
         };
         self.after_working("get_run").await;
         let run = self.inner.store.load(id)?;
@@ -854,6 +958,7 @@ impl RunManager {
             working,
             working_since,
             last_error,
+            pushing,
         })
     }
 
@@ -875,6 +980,148 @@ impl RunManager {
             .approval_view(id)
             .await
             .map_err(AppError::from)
+    }
+
+    // -----------------------------------------------------------------------
+    // Subida de la rama y enlaces
+    // -----------------------------------------------------------------------
+
+    pub async fn push_targets(&self, id: &str) -> Result<Vec<Remote>, AppError> {
+        let run = self.inner.store.load(id)?;
+        if run.phase != Phase::Delivered {
+            return Err(AppError::wrong_phase(PUSH_WRONG_PHASE));
+        }
+        Ok(list_remotes(&run.project.repo).await)
+    }
+
+    pub async fn push_run(&self, id: &str, remote: &str) -> Result<(), AppError> {
+        let run = self.inner.store.load(id)?;
+        if run.phase != Phase::Delivered {
+            return Err(AppError::wrong_phase(PUSH_WRONG_PHASE));
+        }
+        let guard = {
+            let mut state = lock_state(&self.inner);
+            insert_push(&self.inner, &mut state, id)?
+        };
+        bump_changes(&self.inner);
+
+        let repo = run.project.repo.clone();
+        let branch = format!("harness/{}", run.id);
+        let proc_dir = self.inner.store.procs_dir(id).ok();
+        let result = push_branch(&repo, remote, &branch, &guard.token, proc_dir.as_deref()).await;
+        match result {
+            Ok(commit) => {
+                let url = list_remotes(&repo)
+                    .await
+                    .into_iter()
+                    .find(|candidate| candidate.name == remote)
+                    .map(|candidate| candidate.url);
+                let links = url.and_then(|url| web_links(&url, &branch, &run.project.base_branch));
+                let at = match now_rfc3339() {
+                    Ok(at) => at,
+                    Err(err) => {
+                        self.warn_save_failure(id, remote, &err.to_string());
+                        return Ok(());
+                    }
+                };
+                self.save_pushed(id, remote, &commit, at, links).await;
+                Ok(())
+            }
+            Err(error) => {
+                let reason_message = push_reason_message(remote, error.reason);
+                let _ = self
+                    .inner
+                    .store
+                    .append_event(id, EventKind::Warning, &reason_message);
+                let detail = error.detail.trim();
+                let message = if detail.is_empty() {
+                    reason_message
+                } else {
+                    format!("{reason_message}\n{detail}")
+                };
+                Err(AppError::other(message))
+            }
+        }
+    }
+
+    async fn save_pushed(
+        &self,
+        id: &str,
+        remote: &str,
+        commit: &str,
+        at: String,
+        links: Option<WebLinks>,
+    ) {
+        let remote = &strip_credentials(remote);
+        let deadline = Instant::now() + PUSH_SAVE_WAIT;
+        loop {
+            match self.inner.store.lock(id) {
+                Ok(lock) => {
+                    let outcome: Result<(), CoreError> = (|| {
+                        let mut run = self.inner.store.load(id)?;
+                        run.pushed = Some(Pushed {
+                            remote: remote.to_owned(),
+                            commit: commit.to_owned(),
+                            at: at.clone(),
+                            links: links.clone(),
+                        });
+                        self.inner.store.save(&run)?;
+                        self.inner.store.append_event(
+                            id,
+                            EventKind::Info,
+                            &format!("Rama subida a {remote}"),
+                        )?;
+                        Ok(())
+                    })();
+                    drop(lock);
+                    if let Err(err) = outcome {
+                        self.warn_save_failure(id, remote, &err.to_string());
+                    }
+                    return;
+                }
+                Err(CoreError::Busy) if Instant::now() < deadline => {
+                    tokio::time::sleep(PUSH_SAVE_RETRY).await;
+                }
+                Err(CoreError::Busy) => {
+                    self.warn_save_failure(id, remote, "el bloqueo sigue ocupado");
+                    return;
+                }
+                Err(err) => {
+                    self.warn_save_failure(id, remote, &err.to_string());
+                    return;
+                }
+            }
+        }
+    }
+
+    fn warn_save_failure(&self, id: &str, remote: &str, detail: &str) {
+        let remote = strip_credentials(remote);
+        let _ = self.inner.store.append_event(
+            id,
+            EventKind::Warning,
+            &format!("La rama se ha subido a {remote}, pero no se pudo guardar: {detail}"),
+        );
+    }
+
+    pub async fn resolve_pushed_link(
+        &self,
+        id: &str,
+        target: OpenTarget,
+    ) -> Result<String, AppError> {
+        let run = self.inner.store.load(id)?;
+        pushed_link(&run, target)
+    }
+
+    pub async fn open_pushed(&self, id: &str, target: OpenTarget) -> Result<(), AppError> {
+        let link = self.resolve_pushed_link(id, target).await?;
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg(&link)
+            .status()
+            .map_err(|err| AppError::other(format!("No se pudo abrir el navegador: {err}")))?;
+        if !status.success() {
+            return Err(AppError::other("No se pudo abrir el navegador."));
+        }
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -1069,20 +1316,25 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
     use std::sync::Arc;
     use std::time::Duration;
 
     use harness_agents::{AgentError, ExecCli};
     use harness_core::Models;
+    use harness_workspace::{PushReason, WebLinks};
     use serde_json::json;
+    use tempfile::tempdir;
     use tokio::sync::{Barrier, Notify};
 
     use crate::commands;
     use crate::error::ErrorCode;
     use crate::projects::Project;
     use crate::test_support::{
-        agent_reply_json, commit_all, draft_json, draft_json_with_proposal, git_ok, process_alive,
-        register_proc, review_json, spawn_sleeper, task_json, write_file, FakeStep, TestEnv,
+        agent_reply_json, commit_all, draft_json, draft_json_with_proposal, git_bin, git_ok,
+        process_alive, register_proc, review_json, spawn_sleeper, task_json, write_file, FakeStep,
+        TestEnv,
     };
 
     async fn add_project(manager: &RunManager, repo: &Path) -> Project {
@@ -3389,5 +3641,634 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Busy);
+    }
+    #[test]
+    fn mensajes_de_error_y_enlaces_de_subida() {
+        assert_eq!(
+            push_reason_message("origin", PushReason::Auth),
+            "Git no ha podido iniciar sesión en «origin». Comprueba tu sesión y vuelve a intentarlo."
+        );
+        assert_eq!(
+            push_reason_message("origin", PushReason::Rejected),
+            "«origin» ya tiene esa rama con otro contenido. No se ha sobrescrito."
+        );
+        assert_eq!(
+            push_reason_message("origin", PushReason::Network),
+            "No se ha podido conectar con «origin»."
+        );
+        assert_eq!(
+            push_reason_message("origin", PushReason::Hook),
+            "Un hook de tu repositorio ha impedido subir la rama."
+        );
+        assert_eq!(
+            push_reason_message("origin", PushReason::BranchMissing),
+            "La rama ya no está en tu repositorio."
+        );
+        assert_eq!(
+            push_reason_message("origin", PushReason::TimedOut),
+            "La subida ha tardado demasiado y se ha detenido."
+        );
+        assert_eq!(
+            push_reason_message("origin", PushReason::Other),
+            "No se ha podido subir la rama."
+        );
+        assert_eq!(
+            push_reason_message("https://usuario:token@host/r", PushReason::Network),
+            "No se ha podido conectar con «https://host/r»."
+        );
+
+        let branch: OpenTarget = serde_json::from_value(json!("branch")).unwrap();
+        let pr: OpenTarget = serde_json::from_value(json!("pullRequest")).unwrap();
+        assert_eq!(branch, OpenTarget::Branch);
+        assert_eq!(pr, OpenTarget::PullRequest);
+
+        let mut run: Run = serde_json::from_value(json!({
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": Models::default(),
+            "phase": {"name": "delivered"}
+        }))
+        .unwrap();
+        assert!(pushed_link(&run, OpenTarget::Branch).is_err());
+        run.pushed = Some(Pushed {
+            remote: "origin".to_owned(),
+            commit: "abc".to_owned(),
+            at: "2026-12-24T10:12:00Z".to_owned(),
+            links: None,
+        });
+        assert!(pushed_link(&run, OpenTarget::PullRequest).is_err());
+        run.pushed.as_mut().unwrap().links = Some(WebLinks {
+            branch: "https://github.com/O/R/tree/harness/1".to_owned(),
+            pull_request: "https://github.com/O/R/compare/main...harness/1?expand=1".to_owned(),
+        });
+        assert_eq!(
+            pushed_link(&run, OpenTarget::Branch).unwrap(),
+            "https://github.com/O/R/tree/harness/1"
+        );
+        assert_eq!(
+            pushed_link(&run, OpenTarget::PullRequest).unwrap(),
+            "https://github.com/O/R/compare/main...harness/1?expand=1"
+        );
+        run.pushed.as_mut().unwrap().links.as_mut().unwrap().branch =
+            "http://github.com/O/R/tree/harness/1".to_owned();
+        assert!(pushed_link(&run, OpenTarget::Branch).is_err());
+        run.pushed.as_mut().unwrap().links.as_mut().unwrap().branch =
+            "https://github.com/O/R/tree/harness/1\nmal".to_owned();
+        assert!(pushed_link(&run, OpenTarget::Branch).is_err());
+    }
+
+    fn shell_quote(value: &str) -> String {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+
+    async fn delivered_run(env: &TestEnv) -> (Project, String, String) {
+        let project = add_project(&env.manager, &env.repo).await;
+        let engine =
+            harness_core::Engine::new(env.store.clone(), env.runner.clone(), env.dirs.clone());
+        let run = engine
+            .start(harness_core::NewRun {
+                request: "Petición".to_owned(),
+                project: env.project_config(),
+                models: Models::default(),
+                kind: RunKind::Change,
+                depth: harness_core::Depth::Quick,
+            })
+            .unwrap();
+        let id = run.id.clone();
+        let head = git_ok(&env.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        let tree = git_ok(&env.repo, &["rev-parse", "HEAD^{tree}"])
+            .trim()
+            .to_owned();
+        let commit = git_ok(
+            &env.repo,
+            &[
+                "-c",
+                "user.name=Prueba",
+                "-c",
+                "user.email=prueba@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit-tree",
+                &tree,
+                "-p",
+                &head,
+                "-m",
+                "rama",
+            ],
+        )
+        .trim()
+        .to_owned();
+        let branch = format!("harness/{id}");
+        git_ok(
+            &env.repo,
+            &["update-ref", &format!("refs/heads/{branch}"), &commit],
+        );
+        let mut stored = env.store.load(&id).unwrap();
+        stored.phase = Phase::Delivered;
+        stored.archived = true;
+        stored.head = Some(commit.clone());
+        env.store.save(&stored).unwrap();
+        (project, id, commit)
+    }
+
+    fn init_bare(env: &TestEnv, name: &str) -> String {
+        let bare = env.tmp_path().join(name);
+        fs::create_dir_all(&bare).unwrap();
+        git_ok(&bare, &["init", "-q", "--bare"]);
+        bare.to_string_lossy().into_owned()
+    }
+
+    async fn wait_file(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fs::read_to_string(path)
+            .map(|text| text.trim().is_empty())
+            .unwrap_or(true)
+        {
+            assert!(Instant::now() < deadline, "no apareció {}", path.display());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[test]
+    fn subida_del_puente_aislada_de_la_configuracion_global() {
+        if std::env::var("HARNESS_APP_PUSH_CHILD").is_ok() {
+            return;
+        }
+        let tmp = tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let output = Command::new(exe)
+            .arg("runs::tests::push_bridge_child")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env("HARNESS_APP_PUSH_CHILD", "1")
+            .env("HOME", tmp.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "el hijo falló:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn push_bridge_child() {
+        if std::env::var("HARNESS_APP_PUSH_CHILD").is_err() {
+            return;
+        }
+        puente_objetivos_y_fase().await;
+        puente_subida_correcta().await;
+        puente_rechazo_hook_y_reintento().await;
+        puente_credenciales_y_enlaces().await;
+        puente_subida_con_otra_ejecucion().await;
+        puente_dos_subidas_bloqueo_y_pushing().await;
+        puente_cierre_cancela_y_reinicia().await;
+        puente_open_pushed_sin_enlaces().await;
+    }
+
+    async fn puente_objetivos_y_fase() {
+        let env = TestEnv::new();
+        let (_, id, _) = delivered_run(&env).await;
+        assert!(commands::push_targets(&env.manager, &id)
+            .await
+            .unwrap()
+            .is_empty());
+        let bare = init_bare(&env, "remoto.git");
+        git_ok(&env.repo, &["remote", "add", "origin", &bare]);
+        git_ok(
+            &env.repo,
+            &[
+                "remote",
+                "add",
+                "alfa",
+                "https://usuario:token@github.com/O/A.git",
+            ],
+        );
+        let targets = commands::push_targets(&env.manager, &id).await.unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].name, "origin");
+        assert_eq!(targets[1].name, "alfa");
+        let json = serde_json::to_value(&targets).unwrap();
+        assert_eq!(
+            json,
+            json!([
+                {"name": "origin", "url": bare},
+                {"name": "alfa", "url": "https://github.com/O/A.git"}
+            ])
+        );
+        assert!(!json.to_string().contains("token"));
+
+        let engine =
+            harness_core::Engine::new(env.store.clone(), env.runner.clone(), env.dirs.clone());
+        let pending = engine
+            .start(harness_core::NewRun {
+                request: "Sin entregar".to_owned(),
+                project: env.project_config(),
+                models: Models::default(),
+                kind: RunKind::Change,
+                depth: harness_core::Depth::Quick,
+            })
+            .unwrap();
+        let err = commands::push_targets(&env.manager, &pending.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::WrongPhase);
+        let err = commands::push_run(&env.manager, &pending.id, "origin")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::WrongPhase);
+        assert!(env.store.events(&pending.id).unwrap().is_empty());
+    }
+
+    async fn puente_subida_correcta() {
+        let env = TestEnv::new();
+        let (_, id, commit) = delivered_run(&env).await;
+        let bare = init_bare(&env, "remoto.git");
+        git_ok(&env.repo, &["remote", "add", "origin", &bare]);
+        commands::push_run(&env.manager, &id, "origin")
+            .await
+            .unwrap();
+        let branch = format!("harness/{id}");
+        assert_eq!(git_ok(&env.repo, &["rev-parse", &branch]).trim(), commit);
+        let run = env.store.load(&id).unwrap();
+        let pushed = run.pushed.clone().unwrap();
+        assert_eq!(pushed.remote, "origin");
+        assert_eq!(pushed.commit, commit);
+        assert!(!pushed.at.is_empty());
+        assert_eq!(pushed.links, None);
+        assert_eq!(
+            git_ok(&env.repo, &["ls-remote", "--heads", &bare]).trim(),
+            format!("{commit}\trefs/heads/{branch}")
+        );
+        let events = env.store.events(&id).unwrap();
+        assert!(events.iter().any(|event| {
+            event.kind == EventKind::Info && event.message == "Rama subida a origin"
+        }));
+        assert!(!env.repo.join(".git/hooks/pre-push").exists());
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(!details.pushing);
+
+        commands::push_run(&env.manager, &id, "origin")
+            .await
+            .unwrap();
+        assert_eq!(env.store.load(&id).unwrap().pushed.unwrap().commit, commit);
+        assert_eq!(
+            git_ok(&env.repo, &["ls-remote", "--heads", &bare]).trim(),
+            format!("{commit}\trefs/heads/{branch}")
+        );
+    }
+
+    async fn puente_rechazo_hook_y_reintento() {
+        let env = TestEnv::new();
+        let (_, id, _) = delivered_run(&env).await;
+        let bare = init_bare(&env, "remoto.git");
+        git_ok(&env.repo, &["remote", "add", "origin", &bare]);
+        let branch = format!("harness/{id}");
+        let hook = env.repo.join(".git/hooks/pre-push");
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let err = commands::push_run(&env.manager, &id, "origin")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Other);
+        assert_eq!(
+            err.message.lines().next().unwrap(),
+            "Un hook de tu repositorio ha impedido subir la rama."
+        );
+        assert!(env.store.load(&id).unwrap().pushed.is_none());
+        let events = env.store.events(&id).unwrap();
+        assert!(events.iter().any(|event| {
+            event.kind == EventKind::Warning
+                && event.message == "Un hook de tu repositorio ha impedido subir la rama."
+        }));
+        assert_eq!(
+            git_ok(&env.repo, &["ls-remote", "--heads", &bare]).trim(),
+            ""
+        );
+        fs::remove_file(&hook).unwrap();
+        commands::push_run(&env.manager, &id, "origin")
+            .await
+            .unwrap();
+        let pushed = env.store.load(&id).unwrap().pushed.unwrap();
+        assert_eq!(pushed.remote, "origin");
+        assert_eq!(
+            git_ok(&env.repo, &["ls-remote", "--heads", &bare])
+                .trim()
+                .split('\t')
+                .nth(1),
+            Some(format!("refs/heads/{branch}").as_str())
+        );
+    }
+
+    async fn puente_credenciales_y_enlaces() {
+        let env = TestEnv::new();
+        let (_, id, commit) = delivered_run(&env).await;
+        git_ok(
+            &env.repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://usuario:token@github.com/O/R.git",
+            ],
+        );
+        let targets = commands::push_targets(&env.manager, &id).await.unwrap();
+        assert_eq!(
+            targets,
+            vec![Remote {
+                name: "origin".to_owned(),
+                url: "https://github.com/O/R.git".to_owned()
+            }]
+        );
+        assert!(!serde_json::to_string(&targets).unwrap().contains("token"));
+
+        let real_git = git_bin();
+        let wrapper_dir = env.tmp_path().join("bin-push");
+        fs::create_dir_all(&wrapper_dir).unwrap();
+        let wrapper = wrapper_dir.join("git");
+        let original_path = std::env::var_os("PATH").unwrap_or_default();
+        let set_wrapper_path = || {
+            let mut dirs = vec![wrapper_dir.clone()];
+            dirs.extend(std::env::split_paths(&original_path));
+            std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+        };
+        let write_wrapper = |script: &str| {
+            fs::write(&wrapper, script).unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let success_script = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"push\" ]; then\n    printf '\\trefs/heads/x:refs/heads/x\\t[new branch]\\nDone\\n'\n    exit 0\n  fi\ndone\nexec {} \"$@\"\n",
+            shell_quote(&real_git.to_string_lossy())
+        );
+        write_wrapper(&success_script);
+        set_wrapper_path();
+        commands::push_run(&env.manager, &id, "origin")
+            .await
+            .unwrap();
+        let branch = format!("harness/{id}");
+        let run_file = env.store.run_dir(&id).unwrap().join("run.json");
+        let raw = fs::read_to_string(&run_file).unwrap();
+        assert!(!raw.contains("usuario"));
+        assert!(!raw.contains(":token@"));
+        assert!(!raw.contains("https://usuario"));
+        let pushed = env.store.load(&id).unwrap().pushed.unwrap();
+        assert_eq!(pushed.commit, commit);
+        let links = pushed.links.unwrap();
+        assert_eq!(
+            links.branch,
+            format!("https://github.com/O/R/tree/{branch}")
+        );
+        assert_eq!(
+            links.pull_request,
+            format!("https://github.com/O/R/compare/main...{branch}?expand=1")
+        );
+        let events = env.store.events(&id).unwrap();
+        assert!(events
+            .iter()
+            .all(|event| !event.message.contains("usuario") && !event.message.contains("token")));
+
+        let (_, id2, _) = delivered_run(&env).await;
+        git_ok(
+            &env.repo,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://usuario:token@github.com/O/R.git",
+            ],
+        );
+        let failure_script = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"push\" ]; then\n    printf '%s\\n' \"fatal: Authentication failed for 'https://usuario:token@github.com/O/R.git/'\" >&2\n    exit 1\n  fi\ndone\nexec {} \"$@\"\n",
+            shell_quote(&real_git.to_string_lossy())
+        );
+        write_wrapper(&failure_script);
+        let err = commands::push_run(&env.manager, &id2, "origin")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Other);
+        let mut lines = err.message.lines();
+        assert_eq!(
+            lines.next().unwrap(),
+            "Git no ha podido iniciar sesión en «origin». Comprueba tu sesión y vuelve a intentarlo."
+        );
+        let detail = lines.collect::<Vec<_>>().join("\n");
+        assert!(!detail.contains("usuario"));
+        assert!(!detail.contains("token"));
+        assert!(detail.contains("https://github.com/O/R.git/"));
+        assert!(!detail.contains("--porcelain"));
+        let raw2 = fs::read_to_string(env.store.run_dir(&id2).unwrap().join("run.json")).unwrap();
+        assert!(!raw2.contains("usuario"));
+        assert!(!raw2.contains(":token@"));
+        let events2 = env.store.events(&id2).unwrap();
+        assert!(events2.iter().any(|event| {
+            event.kind == EventKind::Warning
+                && event.message == "Git no ha podido iniciar sesión en «origin». Comprueba tu sesión y vuelve a intentarlo."
+        }));
+        assert!(events2
+            .iter()
+            .all(|event| !event.message.contains("usuario") && !event.message.contains("token")));
+        std::env::set_var("PATH", original_path);
+    }
+
+    async fn puente_subida_con_otra_ejecucion() {
+        let env = TestEnv::new();
+        let (project, id, _) = delivered_run(&env).await;
+        let bare = init_bare(&env, "remoto.git");
+        git_ok(&env.repo, &["remote", "add", "origin", &bare]);
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let other = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Otra",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        started.notified().await;
+        assert!(lock_state(&env.manager.inner)
+            .reservations
+            .contains_key(&project.config.repo));
+        commands::push_run(&env.manager, &id, "origin")
+            .await
+            .unwrap();
+        assert!(env.store.load(&id).unwrap().pushed.is_some());
+        commands::pause_run(&env.manager, &other).await.unwrap();
+    }
+
+    async fn puente_dos_subidas_bloqueo_y_pushing() {
+        let env = TestEnv::new();
+        let (_, id, _) = delivered_run(&env).await;
+        let bare = init_bare(&env, "remoto.git");
+        git_ok(&env.repo, &["remote", "add", "origin", &bare]);
+        let marker = env.tmp_path().join("hook-pid");
+        let release = env.tmp_path().join("release");
+        let hook = env.repo.join(".git/hooks/pre-push");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\necho $$ > {}\nwhile [ ! -f {} ]; do sleep 0.05; done\nexit 0\n",
+                shell_quote(&marker.to_string_lossy()),
+                shell_quote(&release.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let manager = env.manager.clone();
+        let id_clone = id.clone();
+        let handle =
+            tokio::spawn(async move { commands::push_run(&manager, &id_clone, "origin").await });
+        wait_file(&marker).await;
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(details.pushing);
+        let err = commands::push_run(&env.manager, &id, "origin")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert_eq!(err.message, PUSH_BUSY);
+        let lock = env.store.lock(&id).unwrap();
+        fs::write(&release, "ya").unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            !handle.is_finished(),
+            "la subida no debe rendirse al primer intento"
+        );
+        drop(lock);
+        tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .expect("la subida no terminó")
+            .unwrap()
+            .unwrap();
+        assert!(!commands::get_run(&env.manager, &id).await.unwrap().pushing);
+        assert!(env.store.load(&id).unwrap().pushed.is_some());
+        let pid: u32 = fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+        let mut alive = process_alive(pid);
+        for _ in 0..50 {
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            alive = process_alive(pid);
+        }
+        assert!(!alive);
+    }
+
+    async fn puente_cierre_cancela_y_reinicia() {
+        let env = TestEnv::new();
+        let (_, id, _) = delivered_run(&env).await;
+        let bare = init_bare(&env, "remoto.git");
+        git_ok(&env.repo, &["remote", "add", "origin", &bare]);
+        let marker = env.tmp_path().join("hook-pid");
+        let hook = env.repo.join(".git/hooks/pre-push");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\necho $$ > {}\nsleep 60\n",
+                shell_quote(&marker.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let manager = env.manager.clone();
+        let id_clone = id.clone();
+        let handle =
+            tokio::spawn(async move { commands::push_run(&manager, &id_clone, "origin").await });
+        wait_file(&marker).await;
+        let pid: u32 = fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+        let manager = env.manager.clone();
+        let started = Instant::now();
+        tokio::task::spawn_blocking(move || manager.shutdown(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+        let mut alive = process_alive(pid);
+        for _ in 0..50 {
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            alive = process_alive(pid);
+        }
+        assert!(!alive, "el hook sigue vivo");
+        assert!(lock_state(&env.manager.inner).pushes.is_empty());
+        let details = commands::get_run(&env.manager, &id).await.unwrap();
+        assert!(!details.pushing);
+        assert!(env.store.load(&id).unwrap().pushed.is_none());
+
+        fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+        let store = env.store.clone();
+        let mut restarted = false;
+        for _ in 0..100 {
+            if !store.lock(&id).is_err() {
+                restarted = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(restarted, "el bloqueo de la ejecución no se liberó");
+        let manager = RunManager::new(&env.root, env.runner.clone(), env.dirs.clone()).unwrap();
+        manager.push_run(&id, "origin").await.unwrap();
+        assert!(env.store.load(&id).unwrap().pushed.is_some());
+    }
+
+    async fn puente_open_pushed_sin_enlaces() {
+        let env = TestEnv::new();
+        let (_, id, _) = delivered_run(&env).await;
+        let err = commands::open_pushed(&env.manager, &id, OpenTarget::Branch)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Other);
+        assert_eq!(err.message, "Todavía no se ha subido la rama.");
+        let mut run = env.store.load(&id).unwrap();
+        run.pushed = Some(Pushed {
+            remote: "origin".to_owned(),
+            commit: "abc".to_owned(),
+            at: "2026-12-24T10:12:00Z".to_owned(),
+            links: None,
+        });
+        env.store.save(&run).unwrap();
+        let err = commands::open_pushed(&env.manager, &id, OpenTarget::PullRequest)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "Esta subida no tiene enlaces para abrir.");
+        run.pushed.as_mut().unwrap().links = Some(WebLinks {
+            branch: "https://github.com/O/R/tree/harness/1".to_owned(),
+            pull_request: "https://github.com/O/R/compare/main...harness/1?expand=1".to_owned(),
+        });
+        env.store.save(&run).unwrap();
+        assert_eq!(
+            env.manager
+                .resolve_pushed_link(&id, OpenTarget::Branch)
+                .await
+                .unwrap(),
+            "https://github.com/O/R/tree/harness/1"
+        );
+        assert_eq!(
+            env.manager
+                .resolve_pushed_link(&id, OpenTarget::PullRequest)
+                .await
+                .unwrap(),
+            "https://github.com/O/R/compare/main...harness/1?expand=1"
+        );
+        run.pushed.as_mut().unwrap().links.as_mut().unwrap().branch =
+            "file:///etc/passwd".to_owned();
+        env.store.save(&run).unwrap();
+        let err = commands::open_pushed(&env.manager, &id, OpenTarget::Branch)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "El enlace guardado no es válido.");
     }
 }
