@@ -17,6 +17,7 @@
     saveMarked,
   } from './findings';
   import { latestFindings } from './Reviews.svelte';
+  import { spendingText } from './spending';
 
   type Props = {
     view: ApprovalView;
@@ -88,6 +89,9 @@
   );
   const selected = $derived(
     findings.filter((finding) => marked.includes(findingKey(finding))),
+  );
+  const spending = $derived(
+    spendingText(view.run.calls, { round: false }),
   );
 
   $effect(() => {
@@ -245,6 +249,9 @@
         onkeydown={handleKeydown}
       ></textarea>
     </div>
+    {#if spending.length > 0}
+      <p class="hint spending">{spending.join(' ')}</p>
+    {/if}
   </div>
 {/snippet}
 
@@ -347,5 +354,11 @@
 
   .comment-field textarea {
     min-height: 4.5rem;
+  }
+
+  .spending {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 </style>

@@ -18,6 +18,7 @@
     saveMarked,
   } from './findings';
   import { latestFindings } from './Reviews.svelte';
+  import { spendingText } from './spending';
 
   type Props = {
     view: ApprovalView;
@@ -98,6 +99,9 @@
   );
   const selected = $derived(
     findings.filter((finding) => marked.includes(findingKey(finding))),
+  );
+  const spending = $derived(
+    spendingText(view.run.calls, { round: true }),
   );
 
   $effect(() => {
@@ -254,6 +258,9 @@
         propuesta nueva.
       </p>
     </div>
+    {#if spending.length > 0}
+      <p class="hint spending">{spending.join(' ')}</p>
+    {/if}
   </div>
 {/snippet}
 
@@ -363,6 +370,12 @@
   }
 
   .skip-review .hint {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .spending {
+    min-width: 0;
     margin: 0;
     overflow-wrap: anywhere;
   }
