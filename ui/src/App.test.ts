@@ -32,6 +32,7 @@ const {
   listModelsMock,
   projectUsageMock,
   driftStateMock,
+  projectSkillsMock,
 } = vi.hoisted(() => ({
   listProjectsMock: vi.fn(),
   pickFolderMock: vi.fn(),
@@ -48,6 +49,7 @@ const {
   listModelsMock: vi.fn(),
   projectUsageMock: vi.fn(),
   driftStateMock: vi.fn(),
+  projectSkillsMock: vi.fn(),
 }));
 
 vi.mock('./lib/api', async (importOriginal) => {
@@ -69,6 +71,7 @@ vi.mock('./lib/api', async (importOriginal) => {
     listModels: listModelsMock,
     projectUsage: projectUsageMock,
     driftState: driftStateMock,
+    projectSkills: projectSkillsMock,
   };
 });
 
@@ -124,6 +127,9 @@ beforeEach(() => {
   removeProjectMock.mockReset();
   suggestCommandsMock.mockReset();
   listModelsMock.mockReset();
+  projectUsageMock.mockReset();
+  driftStateMock.mockReset();
+  projectSkillsMock.mockReset();
   resetModels();
 
   listProjectsMock.mockResolvedValue([]);
@@ -137,6 +143,7 @@ beforeEach(() => {
   });
   suggestCommandsMock.mockResolvedValue({ setup: [], checks: [] });
   listModelsMock.mockResolvedValue(defaultModelLists());
+  projectSkillsMock.mockResolvedValue({ available: [], active: [] });
 });
 
 afterEach(() => {
@@ -1304,5 +1311,27 @@ describe('App: especificaciones', () => {
     );
     await waitFor(() => expect(input).toHaveFocus());
     expect(startRunMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('App: skills', () => {
+  it('abre las skills con el proyecto resaltado y vuelve a él', async () => {
+    const user = userEvent.setup();
+    listProjectsMock.mockResolvedValue([makeProject({ name: 'Tienda' })]);
+    render(App);
+
+    await user.click(await screen.findByRole('button', { name: 'Skills' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Skills de Tienda' }),
+    ).toBeInTheDocument();
+    expect(
+      document.querySelector('[aria-current="page"]'),
+    ).toHaveTextContent('Tienda');
+    expect(projectSkillsMock).toHaveBeenCalledWith('20261224-101112-a1b2');
+
+    await user.click(screen.getByRole('button', { name: 'Volver a Tienda' }));
+    expect(
+      screen.getByRole('button', { name: 'Configuración' }),
+    ).toBeInTheDocument();
   });
 });

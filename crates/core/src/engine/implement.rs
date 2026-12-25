@@ -1,10 +1,12 @@
 //! Fase de implementación: una tarea por vez, con un reintento correctivo y,
 //! si el proyecto lo tiene, un tercero con el modelo de refuerzo.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use harness_agents::{Access, AgentError, ModelChoice};
+use harness_skills::Snapshot;
 use harness_workspace::{ChangeStatus, Workspace};
 use tokio_util::sync::CancellationToken;
 
@@ -12,7 +14,7 @@ use crate::checks::{failure_text, regressions, run_checks, tail_chars, OUTPUT_TA
 use crate::findings::{extended_tests, is_test_path, modified_tests};
 use crate::model::{
     AttemptRecord, CheckResult, CoreError, EventKind, Finding, Phase, Reproduction, ResultSummary,
-    Run, Task,
+    Role, Run, Task,
 };
 use crate::openspec::OpenSpec;
 use crate::prompts::{
@@ -25,6 +27,7 @@ use super::review_common::{
     write_review_file,
 };
 use super::review_diff::strip_env_sections;
+use super::skills;
 use super::{reset_worktree, ws_help, Engine, PhaseError, PhaseResult};
 
 pub(super) async fn build_result(
@@ -195,6 +198,7 @@ async fn review_reproduction(
         &folder,
         &prompt,
         run.models.reviewer.clone(),
+        &[],
         cancel,
     )
     .await;
@@ -225,6 +229,7 @@ async fn attempt_task(
     choice: ModelChoice,
     cancel: &CancellationToken,
     procs: &Path,
+    snapshots: &BTreeMap<String, Snapshot>,
 ) -> PhaseResult<AttemptOutcome> {
     task_failure(run, task_index)?;
     let change = run.change.as_ref().ok_or_else(|| {
@@ -260,6 +265,10 @@ async fn attempt_task(
             err.to_string(),
         )
     })?;
+    let selected = skills::for_role(run, snapshots, Role::Implementer)?;
+    let prompt = skills::apply(prompt, &selected)?;
+    let skill_names = skills::event_names(&selected);
+    drop(selected);
 
     if cancel.is_cancelled() {
         return Err(PhaseError::Cancelled);
@@ -278,6 +287,7 @@ async fn attempt_task(
             prompt,
             None,
             engine.limits.implementer,
+            &skill_names,
             cancel,
         )
         .await
@@ -532,6 +542,7 @@ pub(super) async fn implementing(
     cancel: &CancellationToken,
     procs: &Path,
     keep_edits: &mut bool,
+    snapshots: &BTreeMap<String, Snapshot>,
 ) -> PhaseResult<()> {
     let Phase::Implementing { task, attempt } = phase else {
         return Ok(());
@@ -593,6 +604,7 @@ pub(super) async fn implementing(
         choice.clone(),
         cancel,
         procs,
+        snapshots,
     )
     .await?;
     run.attempts.push(AttemptRecord {

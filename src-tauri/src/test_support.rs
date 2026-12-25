@@ -390,6 +390,7 @@ exit 0
 pub struct TestEnv {
     pub _tmp: tempfile::TempDir,
     pub root: PathBuf,
+    pub home: PathBuf,
     pub bin: PathBuf,
     pub repo: PathBuf,
     pub store: Store,
@@ -406,6 +407,9 @@ impl TestEnv {
     pub fn with_extra(extra: &[(&str, &str)]) -> Self {
         let tmp = tempdir().unwrap();
         let root = tmp.path().join("datos");
+        let home = tmp.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
         let bin = tmp.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         let script = bin.join("openspec");
@@ -428,11 +432,12 @@ impl TestEnv {
             PathBuf::from("/usr/bin"),
         ]);
         let runner = Arc::new(FakeRunner::default());
-        let manager = RunManager::new(&root, runner.clone(), dirs.clone()).unwrap();
+        let manager = RunManager::with_home(&root, runner.clone(), dirs.clone(), &home).unwrap();
         let store = Store::new(&root);
         Self {
             _tmp: tmp,
             root,
+            home,
             bin,
             repo,
             store,

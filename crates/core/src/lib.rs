@@ -23,11 +23,15 @@ pub use findings::{
     ReviewOutput,
 };
 pub use harness_knowledge::{Fragment, Unreadable, UnreadableReason};
+pub use harness_skills::{
+    discover, read, Origin, OriginKind, SkillDocument, SkillError, SkillInfo, SkillProblem,
+    SkillRoots, SkillWarning, Snapshot,
+};
 pub use model::{
     is_valid_id, new_id, now_rfc3339, Alternative, ApprovalView, AttemptRecord, CallRecord, Change,
     Check, CheckResult, CoreError, Depth, Diagnosis, Document, Event, EventKind, Feedback, Finding,
     Help, Knowledge, KnowledgeFragment, Models, Overview, Phase, ProjectConfig, Pushed,
-    Reproduction, ResultSummary, Review, ReviewKind, Role, Run, RunKind, ScopeDecision,
+    Reproduction, ResultSummary, Review, ReviewKind, Role, Run, RunKind, RunSkill, ScopeDecision,
     ScopeProposal, ScopeQuestion, Scoping, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{

@@ -1207,6 +1207,7 @@ dependencies = [
  "harness-agents",
  "harness-core",
  "harness-knowledge",
+ "harness-skills",
  "harness-workspace",
  "serde",
  "serde_json",
@@ -1227,6 +1228,7 @@ dependencies = [
  "harness-agents",
  "harness-knowledge",
  "harness-runner",
+ "harness-skills",
  "harness-workspace",
  "regex",
  "serde",
@@ -1261,6 +1263,17 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "harness-skills"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

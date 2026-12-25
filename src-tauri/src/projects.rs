@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AppError;
+use crate::skills::ActiveSkill;
 
 /// Proyecto recordado por la aplicación.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +28,8 @@ pub struct Project {
     pub name: String,
     pub config: ProjectConfig,
     pub models: Models,
+    #[serde(default)]
+    pub skills: Vec<ActiveSkill>,
 }
 
 /// Resultado de añadir una carpeta como proyecto.
@@ -241,6 +244,7 @@ impl ProjectStore {
                 token_limit: None,
             },
             models: Models::default(),
+            skills: Vec::new(),
         };
         projects.push(project.clone());
         self.save_locked(&projects)?;
@@ -420,7 +424,7 @@ impl ProjectStore {
             return Err(AppError::invalid("Revisa los campos marcados.", fields));
         }
 
-        let updated = Project {
+        let mut updated = Project {
             id: stored.id.clone(),
             name,
             config: ProjectConfig {
@@ -434,6 +438,7 @@ impl ProjectStore {
                 token_limit,
             },
             models,
+            skills: stored.skills.clone(),
         };
 
         let _guard = self.acquire()?;
@@ -441,7 +446,25 @@ impl ProjectStore {
         let Some(slot) = projects.iter_mut().find(|project| project.id == stored.id) else {
             return Err(AppError::not_found("No se encontró el proyecto indicado."));
         };
+        // Las skills pueden haber cambiado mientras se validaban los demás campos.
+        updated.skills = slot.skills.clone();
         *slot = updated.clone();
+        self.save_locked(&projects)?;
+        Ok(updated)
+    }
+
+    /// Modifica las skills guardadas releyendo el proyecto dentro del bloqueo.
+    pub fn update_skills<F>(&self, id: &str, change: F) -> Result<Project, AppError>
+    where
+        F: FnOnce(&mut Project) -> Result<(), AppError>,
+    {
+        let _guard = self.acquire()?;
+        let mut projects = self.load_locked()?;
+        let Some(slot) = projects.iter_mut().find(|project| project.id == id) else {
+            return Err(AppError::not_found("No se encontró el proyecto indicado."));
+        };
+        change(slot)?;
+        let updated = slot.clone();
         self.save_locked(&projects)?;
         Ok(updated)
     }

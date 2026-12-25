@@ -1,6 +1,6 @@
 //! Comandos de Tauri: capa fina sobre `RunManager` y el selector de carpetas nativo.
 
-use harness_core::{ApprovalView, Depth, Models, RunKind};
+use harness_core::{ApprovalView, Depth, Models, Role, RunKind, Snapshot};
 use harness_workspace::Remote;
 use tauri::State;
 
@@ -12,6 +12,7 @@ use crate::runs::{
     DecisionInput, DriftState, OpenTarget, ProjectUsage, RunDetails, RunEvents, RunList,
     RunManager, ScopeDecisionInput,
 };
+use crate::skills::{ProjectSkill, ProjectSkills, SkillReadVersion};
 
 // ---------------------------------------------------------------------------
 // Capa de comandos sin Tauri (para probar el recorrido completo sin ventana)
@@ -95,9 +96,10 @@ pub async fn start_run(
     kind: RunKind,
     depth: Option<Depth>,
     base_branch: Option<String>,
+    skills: Option<Vec<String>>,
 ) -> Result<String, AppError> {
     manager
-        .start_run(project_id, request, kind, depth, base_branch)
+        .start_run(project_id, request, kind, depth, base_branch, skills)
         .await
 }
 
@@ -155,6 +157,63 @@ pub async fn open_pushed(
     target: OpenTarget,
 ) -> Result<(), AppError> {
     manager.open_pushed(id, target).await
+}
+
+pub async fn project_skills(
+    manager: &RunManager,
+    project_id: &str,
+) -> Result<ProjectSkills, AppError> {
+    manager.project_skills(project_id).await
+}
+
+pub async fn read_skill(
+    manager: &RunManager,
+    project_id: &str,
+    id: &str,
+    version: SkillReadVersion,
+) -> Result<Snapshot, AppError> {
+    manager.read_skill(project_id, id, version).await
+}
+
+pub async fn activate_skill(
+    manager: &RunManager,
+    project_id: &str,
+    id: &str,
+    hash: &str,
+    roles: Vec<Role>,
+    include_documents: bool,
+) -> Result<Vec<ProjectSkill>, AppError> {
+    manager
+        .activate_skill(project_id, id, hash, roles, include_documents)
+        .await
+}
+
+pub async fn deactivate_skill(
+    manager: &RunManager,
+    project_id: &str,
+    id: &str,
+) -> Result<Vec<ProjectSkill>, AppError> {
+    manager.deactivate_skill(project_id, id).await
+}
+
+pub async fn save_own_skill(
+    manager: &RunManager,
+    id: Option<String>,
+    name: String,
+    description: String,
+    instructions: String,
+) -> Result<String, AppError> {
+    manager
+        .save_own_skill(id, name, description, instructions)
+        .await
+}
+
+pub async fn import_skill(manager: &RunManager, path: &str) -> Result<String, AppError> {
+    manager.import_skill(path).await
+}
+
+pub async fn delete_own_skill(manager: &RunManager, id: &str) -> Result<(), AppError> {
+    manager.delete_own_skill(id).await
 }
 
 // ---------------------------------------------------------------------------
@@ -301,6 +360,7 @@ pub async fn tauri_start_run(
     kind: RunKind,
     depth: Option<Depth>,
     base_branch: Option<String>,
+    skills: Option<Vec<String>>,
 ) -> Result<String, AppError> {
     start_run(
         manager.inner(),
@@ -309,6 +369,7 @@ pub async fn tauri_start_run(
         kind,
         depth,
         base_branch,
+        skills,
     )
     .await
 }
@@ -388,6 +449,80 @@ pub async fn tauri_open_pushed(
     target: OpenTarget,
 ) -> Result<(), AppError> {
     open_pushed(manager.inner(), &id, target).await
+}
+
+#[tauri::command(rename = "project_skills")]
+pub async fn tauri_project_skills(
+    manager: State<'_, RunManager>,
+    project_id: String,
+) -> Result<ProjectSkills, AppError> {
+    project_skills(manager.inner(), &project_id).await
+}
+
+#[tauri::command(rename = "read_skill")]
+pub async fn tauri_read_skill(
+    manager: State<'_, RunManager>,
+    project_id: String,
+    id: String,
+    version: SkillReadVersion,
+) -> Result<Snapshot, AppError> {
+    read_skill(manager.inner(), &project_id, &id, version).await
+}
+
+#[tauri::command(rename = "activate_skill")]
+pub async fn tauri_activate_skill(
+    manager: State<'_, RunManager>,
+    project_id: String,
+    id: String,
+    hash: String,
+    roles: Vec<Role>,
+    include_documents: bool,
+) -> Result<Vec<ProjectSkill>, AppError> {
+    activate_skill(
+        manager.inner(),
+        &project_id,
+        &id,
+        &hash,
+        roles,
+        include_documents,
+    )
+    .await
+}
+
+#[tauri::command(rename = "deactivate_skill")]
+pub async fn tauri_deactivate_skill(
+    manager: State<'_, RunManager>,
+    project_id: String,
+    id: String,
+) -> Result<Vec<ProjectSkill>, AppError> {
+    deactivate_skill(manager.inner(), &project_id, &id).await
+}
+
+#[tauri::command(rename = "save_own_skill")]
+pub async fn tauri_save_own_skill(
+    manager: State<'_, RunManager>,
+    id: Option<String>,
+    name: String,
+    description: String,
+    instructions: String,
+) -> Result<String, AppError> {
+    save_own_skill(manager.inner(), id, name, description, instructions).await
+}
+
+#[tauri::command(rename = "import_skill")]
+pub async fn tauri_import_skill(
+    manager: State<'_, RunManager>,
+    path: String,
+) -> Result<String, AppError> {
+    import_skill(manager.inner(), &path).await
+}
+
+#[tauri::command(rename = "delete_own_skill")]
+pub async fn tauri_delete_own_skill(
+    manager: State<'_, RunManager>,
+    id: String,
+) -> Result<(), AppError> {
+    delete_own_skill(manager.inner(), &id).await
 }
 
 #[cfg(test)]
@@ -543,6 +678,7 @@ mod tests {
             RunKind::Change,
             Some(Depth::Full),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -631,7 +767,10 @@ mod tests {
             .unwrap();
         let added_json = serde_json::to_value(&added).unwrap();
         assert_keys(&added_json, &["existing", "project"]);
-        assert_keys(&added_json["project"], &["config", "id", "models", "name"]);
+        assert_keys(
+            &added_json["project"],
+            &["config", "id", "models", "name", "skills"],
+        );
         assert_keys(
             &added_json["project"]["config"],
             &[
@@ -650,6 +789,7 @@ mod tests {
             added_json["project"]["config"]["documentExclusions"],
             json!([])
         );
+        assert_eq!(added_json["project"]["skills"], json!([]));
         assert_keys(
             &added_json["project"]["models"],
             &["drafter", "escalation", "implementer", "reviewer"],
@@ -720,6 +860,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -763,6 +904,7 @@ mod tests {
                 "request",
                 "result",
                 "scoping",
+                "skills",
                 "specFeedback",
                 "specReviews",
                 "tokensAccepted",
@@ -845,6 +987,7 @@ mod tests {
             &project_id,
             "Otra",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -1029,6 +1172,7 @@ mod tests {
                 "request",
                 "result",
                 "scoping",
+                "skills",
                 "specFeedback",
                 "specReviews",
                 "tokensAccepted",
@@ -1155,6 +1299,7 @@ mod tests {
             &added.project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
         )

@@ -72,6 +72,7 @@ fn start_full(fixture: &Fixture, kind: RunKind) -> Run {
             models: harness_core::Models::default(),
             kind,
             depth: Depth::Full,
+            skills: Vec::new(),
         })
         .unwrap()
 }
@@ -714,6 +715,7 @@ async fn los_documentos_se_buscan_una_sola_vez_y_el_analista_no_cita_fuentes() {
             models: harness_core::Models::default(),
             kind: RunKind::Change,
             depth: Depth::Full,
+            skills: Vec::new(),
         })
         .unwrap();
     fixture

@@ -1,5 +1,6 @@
 //! Fase de redacción del borrador de OpenSpec.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -9,6 +10,7 @@ use std::time::Duration;
 
 use harness_agents::{Access, AgentError, AgentReply};
 use harness_knowledge::{fragments as corpus_fragments, load, search, Corpus, UnreadableReason};
+use harness_skills::Snapshot;
 use harness_workspace::{Workspace, WorkspaceError};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -30,6 +32,7 @@ use crate::prompts::{
 };
 
 use super::calls::{agent_help, CallReply};
+use super::skills;
 use super::{Engine, PhaseError, PhaseResult};
 
 const PREVIOUS_REPLY_CHARS: usize = 20_000;
@@ -272,6 +275,7 @@ pub(super) async fn prepare_knowledge(
             prompt,
             Some(search_schema()),
             SEARCH_TIMEOUT,
+            &[],
             cancel,
         )
         .await
@@ -457,6 +461,7 @@ pub(super) async fn call_drafter(
     label: &str,
     prompt: String,
     schema: &serde_json::Value,
+    skill_names: &[String],
     cancel: &CancellationToken,
 ) -> PhaseResult<DrafterReply> {
     let who = label.to_lowercase();
@@ -478,6 +483,7 @@ pub(super) async fn call_drafter(
             prompt,
             Some(schema.clone()),
             engine.limits.drafter,
+            skill_names,
             cancel,
         )
         .await
@@ -543,6 +549,7 @@ async fn attempt_draft(
     openspec: &OpenSpec,
     schema: &serde_json::Value,
     rules: &DraftRules,
+    snapshots: &BTreeMap<String, Snapshot>,
     retry: Option<&(String, String)>,
     cancel: &CancellationToken,
     procs: &Path,
@@ -591,19 +598,37 @@ async fn attempt_draft(
             err.to_string(),
         )
     })?;
+    let (prompt, skill_names) = {
+        let selected = skills::for_role(run, snapshots, Role::Drafter)?;
+        (
+            skills::apply(prompt, &selected)?,
+            skills::event_names(&selected),
+        )
+    };
 
-    let reply =
-        match call_drafter(engine, run, ws, head, "Redactor", prompt, schema, cancel).await? {
-            DrafterReply::Reply(reply) => reply,
-            DrafterReply::Invalid(errors) => {
-                return Ok(DraftAttempt::Retry(RetryInfo {
-                    reason: "El redactor devolvió una respuesta no válida",
-                    errors,
-                    previous: String::new(),
-                    wrote: false,
-                }));
-            }
-        };
+    let reply = match call_drafter(
+        engine,
+        run,
+        ws,
+        head,
+        "Redactor",
+        prompt,
+        schema,
+        &skill_names,
+        cancel,
+    )
+    .await?
+    {
+        DrafterReply::Reply(reply) => reply,
+        DrafterReply::Invalid(errors) => {
+            return Ok(DraftAttempt::Retry(RetryInfo {
+                reason: "El redactor devolvió una respuesta no válida",
+                errors,
+                previous: String::new(),
+                wrote: false,
+            }));
+        }
+    };
 
     let draft = match parse_json_reply::<DraftOutput>(&reply) {
         Ok(draft) => draft,
@@ -753,6 +778,7 @@ pub(super) async fn drafting(
     run: &mut Run,
     cancel: &CancellationToken,
     procs: &Path,
+    snapshots: &BTreeMap<String, Snapshot>,
 ) -> PhaseResult<()> {
     let Some(head) = run.head.clone() else {
         return Err(PhaseError::help(
@@ -818,6 +844,7 @@ pub(super) async fn drafting(
             &openspec,
             &schema,
             &rules,
+            snapshots,
             retry.as_ref(),
             cancel,
             procs,

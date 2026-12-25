@@ -273,3 +273,36 @@ describe('DeliveredSummary: intentos', () => {
     expect(screen.queryByText(/a la primera/)).not.toBeInTheDocument();
   });
 });
+
+describe('DeliveredSummary: skills', () => {
+  it('dice qué skills se usaron y para qué función', () => {
+    render(DeliveredSummary, {
+      run: deliveredRun({
+        skills: [
+          {
+            id: 'claude:diseno',
+            name: 'Diseño',
+            origin: { kind: 'claude', label: 'Claude' },
+            hash: 'h1',
+            roles: ['drafter', 'reviewer'],
+            includeDocuments: false,
+          },
+        ],
+      }),
+      commandsText,
+    });
+
+    expect(
+      screen.getByRole('heading', { level: 3, name: 'Skills' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Diseño')).toBeInTheDocument();
+    expect(screen.getByText('para redactar y revisar')).toBeInTheDocument();
+  });
+
+  it('no muestra el bloque si la ejecución antigua no tiene skills', () => {
+    render(DeliveredSummary, { run: deliveredRun(), commandsText });
+    expect(
+      screen.queryByRole('heading', { level: 3, name: 'Skills' }),
+    ).not.toBeInTheDocument();
+  });
+});

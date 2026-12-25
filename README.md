@@ -20,6 +20,8 @@ Si una tarea falla dos veces y has elegido un **modelo de refuerzo**, ese modelo
 
 El color rosa señala siempre lo que espera tu decisión, y el icono del Dock muestra cuántas ejecuciones te esperan.
 
+En la pantalla «Skills» de cada proyecto eliges qué **skills** acompañan a los agentes: las que ya tienes en Claude (también de sus plugins), Codex, Copilot u OpenCode, las del repositorio y las que crees o importes. Ninguna se activa sola: ves su contenido, su origen y lo que ocupa, y eliges si es para redactar, implementar o revisar. La app entrega el texto, así que la misma sirve con cualquier CLI y no da permisos nuevos; sus scripts no se ejecutan. Se usa la copia que activaste hasta que decidas actualizarla.
+
 Puedes poner un **límite de tokens** por ejecución: al alcanzarlo se detiene entre tareas y decides si sigue. La pantalla «Uso» de cada proyecto compara los modelos: tareas hechas, cuántas a la primera, tokens y coste.
 
 La pantalla «Especificaciones» de cada proyecto compara, cuando tú lo pides, lo que dicen sus especificaciones con el código. Muestra cada diferencia con su cita y te prepara la petición para corregir el código o la especificación; no cambia nada por su cuenta.

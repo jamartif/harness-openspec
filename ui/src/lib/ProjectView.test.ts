@@ -19,7 +19,7 @@ import {
 } from './drafts';
 import { formFromProject } from './config';
 import { makeConfig, makeProject, makeRunSummary } from '../test/fixtures';
-import type { Project, RunSummary } from './api';
+import type { ActiveSkill, Project, RunSummary } from './api';
 
 const { startRunMock, projectBranchesMock } = vi.hoisted(() => ({
   startRunMock: vi.fn(),
@@ -353,6 +353,7 @@ describe('ProjectView', () => {
         'change',
         'quick',
         null,
+        null,
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -455,6 +456,7 @@ describe('ProjectView', () => {
         'El envío falla',
         'bug',
         'quick',
+        null,
         null,
       ),
     );
@@ -615,6 +617,7 @@ describe('ProjectView', () => {
         'change',
         'quick',
         null,
+        null,
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -697,6 +700,7 @@ describe('ProjectView: tamaño de la revisión', () => {
       'change',
       'full',
       null,
+      null,
     );
   });
 
@@ -716,6 +720,7 @@ describe('ProjectView: tamaño de la revisión', () => {
       'Falla',
       'bug',
       'quick',
+      null,
       null,
     );
   });
@@ -754,6 +759,7 @@ describe('ProjectView: rama de partida', () => {
         'change',
         'quick',
         'feature/x',
+        null,
       ),
     );
     expect(getRequestBranchDraft(project.id)).toBe('');
@@ -789,6 +795,7 @@ describe('ProjectView: rama de partida', () => {
         'Algo',
         'change',
         'quick',
+        null,
         null,
       ),
     );
@@ -853,6 +860,7 @@ describe('ProjectView: rama de partida', () => {
         'change',
         'quick',
         null,
+        null,
       ),
     );
   });
@@ -881,6 +889,7 @@ describe('ProjectView: rama de partida', () => {
         'Mientras carga',
         'change',
         'quick',
+        null,
         null,
       ),
     );
@@ -913,6 +922,7 @@ describe('ProjectView: rama de partida', () => {
         'Sin ramas',
         'change',
         'quick',
+        null,
         null,
       ),
     );
@@ -970,6 +980,136 @@ describe('ProjectView: rama de partida', () => {
     await view.rerender({ ...view.props, project: first });
     await waitFor(() =>
       expect(screen.getByLabelText('Partir de')).toHaveValue('uno'),
+    );
+  });
+});
+
+function activeSkill(
+  id: string,
+  name: string,
+  roles: ActiveSkill['roles'] = ['implementer'],
+): ActiveSkill {
+  return {
+    id,
+    name,
+    description: 'Descripción',
+    origin: { kind: 'claude', label: 'Claude' },
+    hash: `hash-${id}`,
+    roles,
+    includeDocuments: false,
+    instructionsChars: 400,
+    documentsChars: 0,
+  };
+}
+
+describe('ProjectView: skills de la petición', () => {
+  it('sin skills activas no muestra el bloque', () => {
+    renderView({ project: makeProject() });
+    expect(
+      screen.queryByRole('group', { name: 'Skills' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('muestra una casilla marcada por skill y no cambia el proyecto al quitar una', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      skills: [
+        activeSkill('claude:diseno', 'Diseño'),
+        activeSkill('own:mia', 'Mía', ['drafter']),
+      ],
+    });
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+
+    const block = screen.getByRole('group', { name: 'Skills' });
+    const diseno = within(block).getByRole('checkbox', { name: 'Diseño' });
+    const mia = within(block).getByRole('checkbox', { name: 'Mía' });
+    expect(diseno).toBeChecked();
+    expect(mia).toBeChecked();
+
+    await user.click(diseno);
+    expect(diseno).not.toBeChecked();
+    expect(mia).toBeChecked();
+
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Añade envío gratis',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        'p1',
+        'Añade envío gratis',
+        'change',
+        'quick',
+        null,
+        ['own:mia'],
+      ),
+    );
+    await waitFor(() => expect(diseno).toBeChecked());
+    expect(project.skills?.map((skill) => skill.id)).toEqual([
+      'claude:diseno',
+      'own:mia',
+    ]);
+  });
+
+  it('si todas siguen marcadas envía null y con un bug también ofrece el bloque', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      skills: [activeSkill('claude:diseno', 'Diseño')],
+    });
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+
+    await user.click(screen.getByRole('radio', { name: 'Bug' }));
+    const block = screen.getByRole('group', { name: 'Skills' });
+    expect(
+      within(block).getByRole('checkbox', { name: 'Diseño' }),
+    ).toBeChecked();
+    await user.type(screen.getByLabelText('¿Qué falla?'), 'El envío falla');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        'p1',
+        'El envío falla',
+        'bug',
+        'quick',
+        null,
+        null,
+      ),
+    );
+  });
+
+  it('si se quitan todas envía una lista vacía', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      skills: [activeSkill('claude:diseno', 'Diseño')],
+    });
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+
+    const block = screen.getByRole('group', { name: 'Skills' });
+    await user.click(within(block).getByRole('checkbox', { name: 'Diseño' }));
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Sin skills',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        'p1',
+        'Sin skills',
+        'change',
+        'quick',
+        null,
+        [],
+      ),
     );
   });
 });

@@ -62,6 +62,7 @@
   } from './scope';
   import { effectiveEscalation } from './usage';
   import { choiceText } from './effort';
+  import { rolesText } from './skills';
 
   type Props = {
     runId: string;
@@ -1508,6 +1509,19 @@
 
 {#snippet summaryPanel()}
   {#if run}
+    {#if !delivered && (run.skills?.length ?? 0) > 0}
+      <section class="run-skills" aria-labelledby="run-skills-title">
+        <h2 id="run-skills-title">Skills</h2>
+        <ul class="run-skills-list">
+          {#each run.skills ?? [] as skill (skill.id)}
+            <li class="run-skill">
+              <span class="run-skill-name">{skill.name}</span>
+              <span class="run-skill-roles">para {rolesText(skill.roles)}</span>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
     {#if awaitingSpec || awaitingResult}
       {#if approval}
         {#if awaitingSpec}
@@ -1901,6 +1915,37 @@
 
   .run-panel {
     min-width: 0;
+  }
+
+  .run-skills {
+    min-width: 0;
+    max-width: 72ch;
+    margin-bottom: 16px;
+  }
+
+  .run-skills-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .run-skill {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .run-skill-name {
+    font-weight: 600;
+  }
+
+  .run-skill-roles {
+    color: var(--tenue);
   }
 
   h2 {

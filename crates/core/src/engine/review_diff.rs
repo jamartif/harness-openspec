@@ -1,12 +1,14 @@
 //! Fase de revisión del diff implementado.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
+use harness_skills::Snapshot;
 use harness_workspace::{ChangeStatus, Workspace};
 use tokio_util::sync::CancellationToken;
 
 use crate::findings::{is_env_file, validate_findings};
-use crate::model::{EventKind, Finding, Phase, Review, ReviewKind, Run, Task};
+use crate::model::{EventKind, Finding, Phase, Review, ReviewKind, Role, Run, Task};
 use crate::prompts::review as review_prompt;
 
 use super::implement::build_result;
@@ -14,6 +16,7 @@ use super::review_common::{
     collect_change_files, collect_code_files, prepare_folder, run_reviewer, validation_files,
     write_review_file,
 };
+use super::skills;
 use super::{files_outside_openspec, restore_copy, ws_help, Engine, PhaseError, PhaseResult};
 
 fn unescape_git_path(text: &str) -> String {
@@ -204,6 +207,7 @@ pub(super) async fn reviewing_diff(
     run: &mut Run,
     cancel: &CancellationToken,
     _procs: &Path,
+    snapshots: &BTreeMap<String, Snapshot>,
 ) -> PhaseResult<()> {
     let Some(head) = run.head.clone() else {
         return Err(PhaseError::help(
@@ -294,6 +298,13 @@ pub(super) async fn reviewing_diff(
     let prompt = review_prompt(ReviewKind::Diff).map_err(|err| {
         PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
     })?;
+    let (prompt, skill_names) = {
+        let selected = skills::for_role(run, snapshots, Role::Reviewer)?;
+        (
+            skills::apply(prompt, &selected)?,
+            skills::event_names(&selected),
+        )
+    };
     let reviewer = run_reviewer(
         engine,
         &run.id,
@@ -301,6 +312,7 @@ pub(super) async fn reviewing_diff(
         &folder,
         &prompt,
         run.models.reviewer.clone(),
+        &skill_names,
         cancel,
     )
     .await;

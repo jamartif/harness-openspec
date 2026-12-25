@@ -9,6 +9,7 @@ getrandom = "0.4"
 harness-agents = { path = "../agents" }
 harness-knowledge = { path = "../knowledge" }
 harness-runner = { path = "../runner" }
+harness-skills = { path = "../skills" }
 harness-workspace = { path = "../workspace" }
 regex = "1"
 serde = { version = "1", features = ["derive"] }

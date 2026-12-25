@@ -32,8 +32,16 @@ pub(super) fn choice_text(choice: &ModelChoice) -> String {
     }
 }
 
-fn call_event(label: &str, stage: &str, choice: &ModelChoice) -> String {
-    format!("{label}: {stage} ({})", choice_text(choice))
+fn call_event(label: &str, stage: &str, choice: &ModelChoice, skill_names: &[String]) -> String {
+    if stage == "inicio" && !skill_names.is_empty() {
+        format!(
+            "{label}: {stage} ({}, con skills: {})",
+            choice_text(choice),
+            skill_names.join(", ")
+        )
+    } else {
+        format!("{label}: {stage} ({})", choice_text(choice))
+    }
 }
 
 fn unknown_usage() -> Usage {
@@ -58,13 +66,14 @@ impl Engine {
         prompt: String,
         schema: Option<Value>,
         timeout: std::time::Duration,
+        skill_names: &[String],
         cancel: &CancellationToken,
     ) -> Result<AgentCall, CoreError> {
         let proc_dir = self.store.procs_dir(run_id)?;
         self.store.append_event(
             run_id,
             EventKind::Info,
-            &call_event(label, "inicio", &choice),
+            &call_event(label, "inicio", &choice, skill_names),
         )?;
 
         let request = AgentRequest {
@@ -82,8 +91,11 @@ impl Engine {
             Err(AgentError::Cancelled) => ("cancelado", CallReply::Cancelled),
             Err(err) => ("error", CallReply::Agent(err)),
         };
-        self.store
-            .append_event(run_id, EventKind::Info, &call_event(label, stage, &choice))?;
+        self.store.append_event(
+            run_id,
+            EventKind::Info,
+            &call_event(label, stage, &choice, &[]),
+        )?;
         Ok(AgentCall { reply, record })
     }
 

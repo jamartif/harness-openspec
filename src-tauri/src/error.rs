@@ -50,6 +50,10 @@ impl AppError {
         Self::new(ErrorCode::WrongPhase, message)
     }
 
+    pub fn stale(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Stale, message)
+    }
+
     pub fn invalid(message: impl Into<String>, fields: BTreeMap<String, String>) -> Self {
         Self {
             code: ErrorCode::Invalid,

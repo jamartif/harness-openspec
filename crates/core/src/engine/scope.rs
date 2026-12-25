@@ -144,6 +144,7 @@ pub(super) async fn scoping(
             "Analista del alcance",
             prompt,
             &schema,
+            &[],
             cancel,
         )
         .await?;

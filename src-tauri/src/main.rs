@@ -59,6 +59,13 @@ fn main() {
             commands::tauri_push_targets,
             commands::tauri_push_run,
             commands::tauri_open_pushed,
+            commands::tauri_project_skills,
+            commands::tauri_read_skill,
+            commands::tauri_activate_skill,
+            commands::tauri_deactivate_skill,
+            commands::tauri_save_own_skill,
+            commands::tauri_import_skill,
+            commands::tauri_delete_own_skill,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {

@@ -4,6 +4,7 @@
   import AgentPanel from './lib/AgentPanel.svelte';
   import ProjectDrift from './lib/ProjectDrift.svelte';
   import ProjectSettings from './lib/ProjectSettings.svelte';
+  import ProjectSkills from './lib/ProjectSkills.svelte';
   import ProjectUsage from './lib/ProjectUsage.svelte';
   import ProjectView from './lib/ProjectView.svelte';
   import RunView from './lib/RunView.svelte';
@@ -14,6 +15,7 @@
     listRuns,
     pickFolder,
     toAppError,
+    type ActiveSkill,
     type Project,
     type RunSummary,
   } from './lib/api';
@@ -25,6 +27,7 @@
     | { kind: 'run'; projectId: string; runId: string }
     | { kind: 'usage'; projectId: string }
     | { kind: 'drift'; projectId: string }
+    | { kind: 'skills'; projectId: string }
     | { kind: 'agents' };
 
   function readNarrow(): boolean {
@@ -62,6 +65,7 @@
       view.kind === 'settings' ||
       view.kind === 'usage' ||
       view.kind === 'drift' ||
+      view.kind === 'skills' ||
       view.kind === 'run'
     ) {
       const id = view.projectId;
@@ -315,6 +319,14 @@
     refreshRunsNow();
   }
 
+  function handleProjectSkillsChanged(skills: ActiveSkill[]) {
+    if (view.kind !== 'skills' && view.kind !== 'project') return;
+    const projectId = view.projectId;
+    projects = projects.map((project) =>
+      project.id === projectId ? { ...project, skills } : project,
+    );
+  }
+
   function handleProjectRemoved(id: string) {
     const remaining = projects.filter((project) => project.id !== id);
     projects = remaining;
@@ -324,6 +336,7 @@
         view.kind === 'settings' ||
         view.kind === 'usage' ||
         view.kind === 'drift' ||
+        view.kind === 'skills' ||
         view.kind === 'run') &&
       view.projectId === id;
     if (referencesRemoved) {
@@ -389,7 +402,8 @@
     activeProjectId={view.kind === 'project' ||
     view.kind === 'settings' ||
     view.kind === 'usage' ||
-    view.kind === 'drift'
+    view.kind === 'drift' ||
+    view.kind === 'skills'
       ? view.projectId
       : null}
     activeRunId={view.kind === 'run' ? view.runId : null}
@@ -466,6 +480,12 @@
           onBack={() => handleBackToProject(currentProject.id)}
           onPrepared={() => void handlePreparedRequest(currentProject.id)}
         />
+      {:else if view.kind === 'skills' && currentProject}
+        <ProjectSkills
+          project={currentProject}
+          onBack={() => handleBackToProject(currentProject.id)}
+          onSkillsChanged={handleProjectSkillsChanged}
+        />
       {:else if view.kind === 'run'}
         <RunView
           runId={view.runId}
@@ -494,6 +514,8 @@
             (view = { kind: 'usage', projectId: currentProject.id })}
           onOpenDrift={() =>
             (view = { kind: 'drift', projectId: currentProject.id })}
+          onOpenSkills={() =>
+            (view = { kind: 'skills', projectId: currentProject.id })}
         />
       {:else if projects.length === 0}
         <section class="screen welcome" aria-labelledby="welcome-title">
@@ -551,6 +573,7 @@
   .screen-host > :global(.project-settings),
   .screen-host > :global(.project-usage),
   .screen-host > :global(.project-drift),
+  .screen-host > :global(.project-skills),
   .screen-host > :global(.run-view) {
     flex: 1 1 auto;
     min-height: 0;

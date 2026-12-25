@@ -259,6 +259,7 @@ struct Inner {
     engine: Arc<Engine>,
     store: Store,
     projects: ProjectStore,
+    home: PathBuf,
     state: Mutex<State>,
     done: Condvar,
     changes: tokio::sync::watch::Sender<u64>,
@@ -545,6 +546,20 @@ impl RunManager {
         dirs: SearchDirs,
     ) -> Result<Self, AppError> {
         let root = root.as_ref();
+        let home = std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("no-home"));
+        Self::with_home(root, runner, dirs, home)
+    }
+
+    pub fn with_home(
+        root: impl AsRef<Path>,
+        runner: Arc<dyn AgentRunner>,
+        dirs: SearchDirs,
+        home: impl Into<PathBuf>,
+    ) -> Result<Self, AppError> {
+        let root = root.as_ref();
         ensure_data_dir(root)?;
         let store = Store::new(root);
         let projects = ProjectStore::new(root);
@@ -555,6 +570,7 @@ impl RunManager {
                 engine,
                 store,
                 projects,
+                home: home.into(),
                 state: Mutex::new(State {
                     reservations: HashMap::new(),
                     last_errors: HashMap::new(),
@@ -577,6 +593,10 @@ impl RunManager {
 
     pub fn projects(&self) -> &ProjectStore {
         &self.inner.projects
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.inner.home
     }
 
     #[cfg(test)]
@@ -711,6 +731,101 @@ impl RunManager {
         drop(drift);
         guard.finish_clean(None);
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Skills
+    // -----------------------------------------------------------------------
+
+    pub async fn project_skills(
+        &self,
+        project_id: &str,
+    ) -> Result<crate::skills::ProjectSkills, AppError> {
+        crate::skills::project_skills(
+            &self.inner.projects,
+            self.inner.projects.root(),
+            &self.inner.home,
+            project_id,
+        )
+        .await
+    }
+
+    pub async fn read_skill(
+        &self,
+        project_id: &str,
+        id: &str,
+        version: crate::skills::SkillReadVersion,
+    ) -> Result<harness_core::Snapshot, AppError> {
+        crate::skills::read_skill(
+            &self.inner.projects,
+            self.inner.projects.root(),
+            &self.inner.home,
+            project_id,
+            id,
+            version,
+        )
+        .await
+    }
+
+    pub async fn activate_skill(
+        &self,
+        project_id: &str,
+        id: &str,
+        hash: &str,
+        roles: Vec<harness_core::Role>,
+        include_documents: bool,
+    ) -> Result<Vec<crate::skills::ProjectSkill>, AppError> {
+        crate::skills::activate_skill(
+            &self.inner.projects,
+            self.inner.projects.root(),
+            &self.inner.home,
+            project_id,
+            id,
+            hash,
+            roles,
+            include_documents,
+        )
+        .await
+    }
+
+    pub async fn deactivate_skill(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<Vec<crate::skills::ProjectSkill>, AppError> {
+        crate::skills::deactivate_skill(
+            &self.inner.projects,
+            self.inner.projects.root(),
+            &self.inner.home,
+            project_id,
+            id,
+        )
+        .await
+    }
+
+    pub async fn save_own_skill(
+        &self,
+        id: Option<String>,
+        name: String,
+        description: String,
+        instructions: String,
+    ) -> Result<String, AppError> {
+        crate::skills::save_own_skill(
+            self.inner.projects.root(),
+            id,
+            name,
+            description,
+            instructions,
+        )
+        .await
+    }
+
+    pub async fn import_skill(&self, path: &str) -> Result<String, AppError> {
+        crate::skills::import_skill(self.inner.projects.root(), path).await
+    }
+
+    pub async fn delete_own_skill(&self, id: &str) -> Result<(), AppError> {
+        crate::skills::delete_own_skill(self.inner.projects.root(), id).await
     }
 
     // -----------------------------------------------------------------------
@@ -1135,6 +1250,7 @@ impl RunManager {
         kind: RunKind,
         depth: Option<Depth>,
         base_branch: Option<String>,
+        skills: Option<Vec<String>>,
     ) -> Result<String, AppError> {
         if request.trim().is_empty() {
             return Err(AppError::invalid_simple(
@@ -1154,6 +1270,12 @@ impl RunManager {
             }
             None => project.config.base_branch.clone(),
         };
+        let run_skills = crate::skills::prepare_run_skills(
+            self.inner.projects.root().to_path_buf(),
+            project.clone(),
+            skills,
+        )
+        .await?;
         let guard = self.reserve(&project.config.repo, None, START_BUSY)?;
         let mut config = project.config.clone();
         config.base_branch = base_branch;
@@ -1163,6 +1285,7 @@ impl RunManager {
             models: project.models.clone(),
             kind,
             depth: depth.unwrap_or_default(),
+            skills: run_skills,
         })?;
         let id = run.id;
         let mut guard = guard;
@@ -1406,6 +1529,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1440,6 +1564,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1452,6 +1577,7 @@ mod tests {
             "20261224-101112-ffff",
             "Haz algo",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -1492,6 +1618,7 @@ mod tests {
             RunKind::Change,
             None,
             Some("otra".to_owned()),
+            None,
         )
         .await
         .unwrap();
@@ -1526,6 +1653,7 @@ mod tests {
             RunKind::Change,
             None,
             Some("no-existe".to_owned()),
+            None,
         )
         .await
         .unwrap_err();
@@ -1557,6 +1685,7 @@ mod tests {
             RunKind::Change,
             None,
             Some("otra".to_owned()),
+            None,
         )
         .await
         .unwrap();
@@ -1608,6 +1737,7 @@ mod tests {
             RunKind::Change,
             None,
             Some("otra".to_owned()),
+            None,
         )
         .await
         .unwrap();
@@ -1655,6 +1785,7 @@ mod tests {
             &project.id,
             "Añade algo",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -1738,6 +1869,7 @@ mod tests {
                 RunKind::Change,
                 None,
                 None,
+                None,
             )
             .await
         });
@@ -1750,6 +1882,7 @@ mod tests {
                 &project_b,
                 "Segunda",
                 RunKind::Change,
+                None,
                 None,
                 None,
             )
@@ -1794,6 +1927,7 @@ mod tests {
             &project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -1868,6 +2002,7 @@ mod tests {
             &project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -2003,6 +2138,7 @@ mod tests {
             &project.id,
             response,
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -2204,6 +2340,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2281,6 +2418,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2339,6 +2477,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2383,6 +2522,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2415,6 +2555,7 @@ mod tests {
             &project.id,
             "En marcha",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -2484,6 +2625,7 @@ mod tests {
             &project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -2558,6 +2700,7 @@ mod tests {
                 models: Models::default(),
                 kind: harness_core::RunKind::Change,
                 depth: harness_core::Depth::Quick,
+                skills: Vec::new(),
             })
             .unwrap();
         let id1 = run1.id.clone();
@@ -2571,6 +2714,7 @@ mod tests {
                 models: Models::default(),
                 kind: harness_core::RunKind::Change,
                 depth: harness_core::Depth::Quick,
+                skills: Vec::new(),
             })
             .unwrap();
         let id2 = run2.id.clone();
@@ -2622,6 +2766,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2630,6 +2775,7 @@ mod tests {
             &project2.id,
             "Dos",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -2664,6 +2810,7 @@ mod tests {
             &project1.id,
             "Tarde",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -2706,6 +2853,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2724,6 +2872,7 @@ mod tests {
             &project2.id,
             "Otra",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -2788,6 +2937,7 @@ mod tests {
             &project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -2867,6 +3017,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2893,9 +3044,17 @@ mod tests {
                     started: started.clone(),
                 },
             );
-            let id = commands::start_run(&env.manager, &project.id, "Petición", kind, None, None)
-                .await
-                .unwrap();
+            let id = commands::start_run(
+                &env.manager,
+                &project.id,
+                "Petición",
+                kind,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             started.notified().await;
             assert_eq!(env.store.load(&id).unwrap().kind, kind);
             let list = commands::list_runs(&env.manager).await.unwrap();
@@ -2923,6 +3082,7 @@ mod tests {
             &project.id,
             "Antigua",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -3058,6 +3218,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3093,6 +3254,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3125,6 +3287,7 @@ mod tests {
             &project.id,
             "En marcha",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -3259,6 +3422,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3306,6 +3470,7 @@ mod tests {
             &project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
         )
@@ -3383,6 +3548,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3424,6 +3590,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3454,7 +3621,7 @@ mod tests {
             );
             let id = env
                 .manager
-                .start_run(&project.id, "Petición", RunKind::Change, None, None)
+                .start_run(&project.id, "Petición", RunKind::Change, None, None, None)
                 .await
                 .unwrap();
             env.manager.wait_idle_for_test(&id).await;
@@ -3734,6 +3901,7 @@ mod tests {
                 models: Models::default(),
                 kind: RunKind::Change,
                 depth: harness_core::Depth::Quick,
+                skills: Vec::new(),
             })
             .unwrap();
         let id = run.id.clone();
@@ -3872,6 +4040,7 @@ mod tests {
                 models: Models::default(),
                 kind: RunKind::Change,
                 depth: harness_core::Depth::Quick,
+                skills: Vec::new(),
             })
             .unwrap();
         let err = commands::push_targets(&env.manager, &pending.id)
@@ -4094,6 +4263,7 @@ mod tests {
             RunKind::Change,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -4219,7 +4389,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(restarted, "el bloqueo de la ejecución no se liberó");
-        let manager = RunManager::new(&env.root, env.runner.clone(), env.dirs.clone()).unwrap();
+        let manager = RunManager::with_home(
+            &env.root,
+            env.runner.clone(),
+            env.dirs.clone(),
+            env.tmp_path().join("home-otra"),
+        )
+        .unwrap();
         manager.push_run(&id, "origin").await.unwrap();
         assert!(env.store.load(&id).unwrap().pushed.is_some());
     }

@@ -1,20 +1,23 @@
 //! Fase de revisión de la propuesta: revisores en paralelo, dos en la revisión
 //! rápida y cuatro en la completa.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use futures::future::join_all;
+use harness_skills::Snapshot;
 use harness_workspace::Workspace;
 use tokio_util::sync::CancellationToken;
 
 use crate::findings::validate_findings;
-use crate::model::{CoreError, Depth, Phase, Review, ReviewKind, Run};
+use crate::model::{CoreError, Depth, Phase, Review, ReviewKind, Role, Run};
 use crate::prompts::{format_approved_scope, review as review_prompt, review_design_full};
 
 use super::review_common::{
     collect_change_files, collect_code_files, prepare_folder, run_reviewer, validation_files,
     write_review_file,
 };
+use super::skills;
 use super::{reset_worktree, ws_help, Engine, PhaseError, PhaseResult};
 
 struct Reviewer {
@@ -24,6 +27,8 @@ struct Reviewer {
     prompt: Result<String, CoreError>,
     /// Lo que ve en su carpeta y contra lo que se validan sus citas.
     files: Vec<(PathBuf, Vec<u8>)>,
+    /// Si recibe las skills activas para revisar.
+    with_skills: bool,
 }
 
 pub(super) async fn reviewing_spec(
@@ -31,6 +36,7 @@ pub(super) async fn reviewing_spec(
     run: &mut Run,
     cancel: &CancellationToken,
     _procs: &Path,
+    snapshots: &BTreeMap<String, Snapshot>,
 ) -> PhaseResult<()> {
     let Some(head) = run.head.clone() else {
         return Err(PhaseError::help(
@@ -144,6 +150,7 @@ pub(super) async fn reviewing_spec(
         label: "Revisor de comprensión",
         prompt: review_prompt(ReviewKind::Comprehension),
         files: comprehension,
+        with_skills: false,
     }];
     match run.depth {
         Depth::Quick => reviewers.push(Reviewer {
@@ -152,6 +159,7 @@ pub(super) async fn reviewing_spec(
             label: "Revisor de diseño",
             prompt: review_prompt(ReviewKind::Design),
             files: with_code,
+            with_skills: true,
         }),
         Depth::Full => {
             let Some(scope) = approved_scope else {
@@ -174,6 +182,7 @@ pub(super) async fn reviewing_spec(
                     label: "Revisor de simplicidad",
                     prompt: review_prompt(ReviewKind::Simplicity),
                     files: simplicity,
+                    with_skills: false,
                 },
                 Reviewer {
                     kind: ReviewKind::Design,
@@ -181,6 +190,7 @@ pub(super) async fn reviewing_spec(
                     label: "Revisor de diseño",
                     prompt: review_design_full(),
                     files: design,
+                    with_skills: true,
                 },
                 Reviewer {
                     kind: ReviewKind::Readiness,
@@ -188,6 +198,7 @@ pub(super) async fn reviewing_spec(
                     label: "Revisor de preparación",
                     prompt: review_prompt(ReviewKind::Readiness),
                     files: with_code,
+                    with_skills: false,
                 },
             ]);
         }
@@ -207,26 +218,31 @@ pub(super) async fn reviewing_spec(
         let prompt = reviewer.prompt.as_ref().map_err(|err| {
             PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
         })?;
-        prepared.push((folder, prompt));
+        let (prompt, skill_names) = if reviewer.with_skills {
+            let selected = skills::for_role(run, snapshots, Role::Reviewer)?;
+            let prompt = skills::apply(prompt.clone(), &selected)?;
+            (prompt, skills::event_names(&selected))
+        } else {
+            (prompt.clone(), Vec::new())
+        };
+        prepared.push((folder, prompt, skill_names));
     }
     let choice = run.models.reviewer.clone();
 
-    let runs = join_all(
-        reviewers
-            .iter()
-            .zip(&prepared)
-            .map(|(reviewer, (folder, prompt))| {
-                run_reviewer(
-                    engine,
-                    &run.id,
-                    reviewer.label,
-                    folder,
-                    prompt,
-                    choice.clone(),
-                    cancel,
-                )
-            }),
-    )
+    let runs = join_all(reviewers.iter().zip(&prepared).map(
+        |(reviewer, (folder, prompt, skill_names))| {
+            run_reviewer(
+                engine,
+                &run.id,
+                reviewer.label,
+                folder,
+                prompt,
+                choice.clone(),
+                skill_names,
+                cancel,
+            )
+        },
+    ))
     .await;
 
     let mut store_error: Option<CoreError> = None;

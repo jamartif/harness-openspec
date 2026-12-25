@@ -88,6 +88,7 @@ async fn approved(
             models,
             kind: RunKind::Change,
             depth: harness_core::Depth::Quick,
+            skills: Vec::new(),
         })
         .unwrap()
         .id;
