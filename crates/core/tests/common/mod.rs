@@ -534,6 +534,7 @@ impl Fixture {
                 models: harness_core::Models::default(),
                 kind,
                 depth: Depth::Quick,
+                skills: Vec::new(),
             })
             .unwrap()
     }

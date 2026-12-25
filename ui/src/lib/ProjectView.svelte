@@ -40,6 +40,7 @@
     onOpenSettings: () => void;
     onOpenUsage?: () => void;
     onOpenDrift?: () => void;
+    onOpenSkills?: () => void;
   };
 
   let {
@@ -53,6 +54,7 @@
     onOpenSettings,
     onOpenUsage,
     onOpenDrift,
+    onOpenSkills,
   }: Props = $props();
 
   const initialProject = untrack(() => project);
@@ -65,6 +67,7 @@
   let requestError = $state<string | null>(null);
   let submitting = $state(false);
   let visibleFinished = $state(10);
+  let unselectedSkillIds = $state<string[]>([]);
   let currentProjectId = initialProject.id;
   let branchesGeneration = 0;
   let destroyed = false;
@@ -87,6 +90,7 @@
       : 'Describe el cambio que quieres.',
   );
   const configDirty = $derived(hasDirtyConfigDraft(project));
+  const activeSkills = $derived(project.skills ?? []);
 
   const GROUPS: RunGroup[] = [
     'Te esperan',
@@ -132,6 +136,7 @@
         chosenBranch = getRequestBranchDraft(incoming.id);
         requestError = null;
         visibleFinished = 10;
+        unselectedSkillIds = [];
         void loadBranches(incoming.id);
       }
     });
@@ -174,6 +179,26 @@
     setRequestBranchDraft(project.id, chosenBranch);
   }
 
+  function isSkillSelected(id: string): boolean {
+    return !unselectedSkillIds.includes(id);
+  }
+
+  function toggleSkill(id: string, checked: boolean) {
+    if (checked) {
+      unselectedSkillIds = unselectedSkillIds.filter((item) => item !== id);
+    } else if (!unselectedSkillIds.includes(id)) {
+      unselectedSkillIds = [...unselectedSkillIds, id];
+    }
+  }
+
+  function selectedSkillsPayload(): string[] | null {
+    if (activeSkills.length === 0) return null;
+    const selected = activeSkills
+      .filter((skill) => isSkillSelected(skill.id))
+      .map((skill) => skill.id);
+    return selected.length === activeSkills.length ? null : selected;
+  }
+
   async function submitRequest() {
     if (submitting) return;
     if (requestText.trim() === '') return;
@@ -185,6 +210,7 @@
     const depth: Depth = kind === 'bug' ? 'quick' : requestDepth;
     const baseBranch =
       requestBranch === project.config.baseBranch ? null : requestBranch;
+    const skills = selectedSkillsPayload();
     try {
       const runId = await startRun(
         projectId,
@@ -192,6 +218,7 @@
         kind,
         depth,
         baseBranch,
+        skills,
       );
       clearRequestDraft(projectId);
       clearRequestKindDraft(projectId);
@@ -202,6 +229,7 @@
       requestKind = 'change';
       requestDepth = 'quick';
       chosenBranch = '';
+      unselectedSkillIds = [];
       if (onRunStarted) onRunStarted(runId);
       else onOpenRun(runId);
     } catch (error) {
@@ -250,6 +278,7 @@
       <button type="button" onclick={() => onOpenDrift?.()}>
         Especificaciones
       </button>
+      <button type="button" onclick={() => onOpenSkills?.()}>Skills</button>
       <button type="button" onclick={() => onOpenUsage?.()}>Uso</button>
       <button type="button" onclick={onOpenSettings}>Configuración</button>
     </div>
@@ -279,6 +308,25 @@
     {/if}
     {#if requestError}
       <p class="notice error request-error" role="alert">{requestError}</p>
+    {/if}
+    {#if activeSkills.length > 0}
+      <fieldset class="request-skills">
+        <legend>Skills</legend>
+        <div class="request-skills-list">
+          {#each activeSkills as skill (skill.id)}
+            <label class="skill-choice">
+              <input
+                type="checkbox"
+                checked={isSkillSelected(skill.id)}
+                disabled={submitting}
+                onchange={(event) =>
+                  toggleSkill(skill.id, event.currentTarget.checked)}
+              />
+              <span>{skill.name}</span>
+            </label>
+          {/each}
+        </div>
+      </fieldset>
     {/if}
     <div class="request-footer">
       <fieldset class="request-kind">
@@ -557,6 +605,50 @@
 
   .request-error {
     margin: 0;
+  }
+
+  .request-skills {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .request-skills legend {
+    margin-bottom: 2px;
+    padding: 0;
+    color: var(--tenue);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .request-skills-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    min-width: 0;
+  }
+
+  .skill-choice {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 13px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+
+  .skill-choice input {
+    flex: none;
+    width: auto;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
   }
 
   .request-footer {

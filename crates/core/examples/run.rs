@@ -549,6 +549,7 @@ async fn run(prepared: Prepared, store: &Store, engine: &Engine) -> Result<u8, S
                     models,
                     kind,
                     depth: prepared.depth,
+                    skills: Vec::new(),
                 })
                 .map_err(|err| format!("no se pudo iniciar la ejecución: {err}"))?;
             print_identity(&prepared.data_dir, &run.id);

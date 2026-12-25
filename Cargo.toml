@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/knowledge",
     "crates/runner",
+    "crates/skills",
     "crates/workspace",
     "src-tauri",
 ]

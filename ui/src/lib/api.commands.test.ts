@@ -1,25 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  activateSkill,
   addProject,
   approvalView,
   checkDocuments,
+  deactivateSkill,
   decideRun,
+  deleteOwnSkill,
   discardRun,
   getRun,
+  importSkill,
   listProjects,
   listRuns,
   openPushed,
   pauseRun,
   pickFolder,
   projectBranches,
+  projectSkills,
   projectUsage,
   pushRun,
   pushTargets,
+  readSkill,
   removeProject,
   resumeRun,
   retryRun,
   reviseRun,
   runEvents,
+  saveOwnSkill,
   startRun,
   decideScope,
   suggestCommands,
@@ -176,6 +183,7 @@ describe('comandos de la API', () => {
       kind: 'change',
       depth: 'quick',
       baseBranch: null,
+      skills: null,
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'start_run', {
       projectId: 'p1',
@@ -183,6 +191,99 @@ describe('comandos de la API', () => {
       kind: 'bug',
       depth: 'quick',
       baseBranch: null,
+      skills: null,
+    });
+  });
+
+  it('envía las skills elegidas para la petición, incluso vacías', async () => {
+    invokeMock.mockResolvedValueOnce('r1');
+    invokeMock.mockResolvedValueOnce('r2');
+
+    await startRun('p1', 'Cambio', 'change', 'quick', null, ['a', 'b']);
+    await startRun('p1', 'Cambio', 'change', 'quick', null, []);
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'start_run', {
+      projectId: 'p1',
+      request: 'Cambio',
+      kind: 'change',
+      depth: 'quick',
+      baseBranch: null,
+      skills: ['a', 'b'],
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'start_run', {
+      projectId: 'p1',
+      request: 'Cambio',
+      kind: 'change',
+      depth: 'quick',
+      baseBranch: null,
+      skills: [],
+    });
+  });
+
+  it('pide, lee, activa y quita skills del proyecto', async () => {
+    invokeMock.mockResolvedValue(undefined);
+
+    await projectSkills('p1');
+    await readSkill('p1', 'claude:diseno', 'available');
+    await readSkill('p1', 'claude:diseno', 'active');
+    await activateSkill('p1', 'claude:diseno', 'hash-1', ['drafter', 'reviewer'], true);
+    await deactivateSkill('p1', 'claude:diseno');
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'project_skills', {
+      projectId: 'p1',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'read_skill', {
+      projectId: 'p1',
+      id: 'claude:diseno',
+      version: 'available',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'read_skill', {
+      projectId: 'p1',
+      id: 'claude:diseno',
+      version: 'active',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, 'activate_skill', {
+      projectId: 'p1',
+      id: 'claude:diseno',
+      hash: 'hash-1',
+      roles: ['drafter', 'reviewer'],
+      includeDocuments: true,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(5, 'deactivate_skill', {
+      projectId: 'p1',
+      id: 'claude:diseno',
+    });
+  });
+
+  it('guarda, importa y borra skills propias', async () => {
+    invokeMock.mockResolvedValue('own:mia');
+
+    await expect(
+      saveOwnSkill(null, 'Mía', 'Descripción', 'Instrucciones'),
+    ).resolves.toBe('own:mia');
+    await expect(
+      saveOwnSkill('own:mia', 'Otra', '', 'Más'),
+    ).resolves.toBe('own:mia');
+    await expect(importSkill('/tmp/skill')).resolves.toBe('own:mia');
+    await deleteOwnSkill('own:mia');
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'save_own_skill', {
+      id: null,
+      name: 'Mía',
+      description: 'Descripción',
+      instructions: 'Instrucciones',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'save_own_skill', {
+      id: 'own:mia',
+      name: 'Otra',
+      description: '',
+      instructions: 'Más',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'import_skill', {
+      path: '/tmp/skill',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, 'delete_own_skill', {
+      id: 'own:mia',
     });
   });
 
@@ -202,6 +303,7 @@ describe('comandos de la API', () => {
       kind: 'change',
       depth: 'full',
       baseBranch: 'dev',
+      skills: null,
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'decide_scope', {
       id: 'r1',

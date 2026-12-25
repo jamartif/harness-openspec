@@ -1,11 +1,14 @@
 //! Almacén en disco de las ejecuciones.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+use harness_skills::Snapshot;
 
 use crate::drift::DriftReport;
 use crate::model::{is_valid_id, now_rfc3339, CallRecord, CoreError, Event, EventKind, Run};
@@ -77,6 +80,16 @@ impl Store {
 
     /// Crea la estructura de una ejecución nueva y guarda `run.json`.
     pub fn create(&self, run: &Run) -> Result<(), CoreError> {
+        self.create_with_skills(run, &BTreeMap::new())
+    }
+
+    /// Crea la estructura de una ejecución y guarda `skills.json` antes que
+    /// `run.json`. El archivo de skills no vuelve a cambiar.
+    pub fn create_with_skills(
+        &self,
+        run: &Run,
+        skills: &BTreeMap<String, Snapshot>,
+    ) -> Result<(), CoreError> {
         validate_id(&run.id)?;
         let run_dir = self.run_dir(&run.id)?;
         create_dir_0700(&self.runs_dir())?;
@@ -84,7 +97,17 @@ impl Store {
         create_dir_0700(&run_dir.join("workspace"))?;
         create_dir_0700(&run_dir.join("reviews"))?;
         create_dir_0700(&run_dir.join("procs"))?;
+        let mut data = serde_json::to_vec_pretty(skills)?;
+        data.push(b'\n');
+        write_atomic(&run_dir, "skills.json", &data)?;
         self.save(run)
+    }
+
+    /// Lee las instantáneas guardadas de una ejecución.
+    pub fn load_skills(&self, id: &str) -> Result<BTreeMap<String, Snapshot>, CoreError> {
+        let path = self.run_dir(id)?.join("skills.json");
+        let bytes = fs::read(path)?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     /// Guarda el estado de forma atómica: temporal en la misma carpeta, `sync_all` y `rename`.
@@ -449,6 +472,7 @@ mod tests {
             reproduction: None,
             result: None,
             knowledge: None,
+            skills: Vec::new(),
             calls: Vec::new(),
             help: None,
             attempts: Vec::new(),
@@ -548,7 +572,7 @@ mod tests {
             .collect();
         assert_eq!(
             entries_after_create,
-            ["procs", "reviews", "run.json", "workspace"]
+            ["procs", "reviews", "run.json", "skills.json", "workspace"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect()
@@ -591,6 +615,7 @@ mod tests {
         assert_eq!(mode(&store.reviews_dir(id).unwrap()), 0o700);
         assert_eq!(mode(&store.procs_dir(id).unwrap()), 0o700);
         assert_eq!(mode(&store.run_dir(id).unwrap().join("run.json")), 0o600);
+        assert_eq!(mode(&store.run_dir(id).unwrap().join("skills.json")), 0o600);
 
         store.append_event(id, EventKind::Info, "hola").unwrap();
         assert_eq!(
@@ -762,6 +787,7 @@ mod tests {
         assert_eq!(run.kind, crate::model::RunKind::Change);
         assert!(run.reproduction.is_none());
         assert!(run.knowledge.is_none());
+        assert!(run.skills.is_empty());
         assert!(run.pushed.is_none());
         assert!(run.project.documents.is_empty());
         assert!(run.project.document_exclusions.is_empty());
@@ -776,5 +802,44 @@ mod tests {
         let result = run.result.unwrap();
         assert!(!result.reproduction_changed);
         assert!(!result.checks[0].timed_out);
+    }
+
+    #[test]
+    fn skills_json_se_escribe_antes_que_run_json_y_no_cambia() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let id = "20261224-101112-a1b2";
+        let run = sample_run(id, "2026-12-24T10:11:12Z");
+        let snapshot = Snapshot {
+            name: "Guía".to_owned(),
+            description: "Descripción".to_owned(),
+            instructions: "Hazlo.".to_owned(),
+            documents: Vec::new(),
+        };
+        let mut skills = BTreeMap::new();
+        skills.insert("abc".to_owned(), snapshot.clone());
+        store.create_with_skills(&run, &skills).unwrap();
+
+        let run_dir = store.run_dir(id).unwrap();
+        let skills_path = run_dir.join("skills.json");
+        assert_eq!(mode(&skills_path), 0o600);
+        assert_eq!(store.load_skills(id).unwrap(), skills);
+        let before = fs::read(&skills_path).unwrap();
+        let entries: BTreeSet<String> = fs::read_dir(&run_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(entries.contains("skills.json"));
+        assert!(!entries.iter().any(|name| name.ends_with(".tmp")));
+        store.save(&run).unwrap();
+        assert_eq!(fs::read(&skills_path).unwrap(), before);
+
+        let again_id = "20261224-101113-a1b2";
+        let again = sample_run(again_id, "2026-12-24T10:11:13Z");
+        let again_dir = store.run_dir(again_id).unwrap();
+        create_dir_0700(&again_dir).unwrap();
+        fs::create_dir_all(again_dir.join("run.json")).unwrap();
+        assert!(store.create_with_skills(&again, &skills).is_err());
+        assert_eq!(store.load_skills(again_id).unwrap(), skills);
     }
 }

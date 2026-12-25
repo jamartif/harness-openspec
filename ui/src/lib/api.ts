@@ -92,11 +92,94 @@ export type DocumentsReport = {
   unmatchedExclusions: string[];
 };
 
+export type SkillOriginKind =
+  | 'claude'
+  | 'codex'
+  | 'copilot'
+  | 'opencode'
+  | 'shared'
+  | 'plugin'
+  | 'repository'
+  | 'own';
+
+export type SkillOrigin = {
+  kind: SkillOriginKind;
+  label: string;
+};
+
+export type SkillWarning = 'commands' | 'tools' | 'files';
+
+export type SkillProblem = 'unreadable' | 'tooLarge' | 'empty';
+
+export type SkillInfo = {
+  id: string;
+  name: string;
+  description: string;
+  origin: SkillOrigin;
+  location: string;
+  hash: string;
+  instructionsChars: number;
+  documentsChars: number;
+  documents: string[];
+  documentsTooLarge: boolean;
+  omitted: string[];
+  omittedCount: number;
+  warnings: SkillWarning[];
+  problem: SkillProblem | null;
+};
+
+export type SkillDocument = {
+  path: string;
+  text: string;
+};
+
+export type SkillSnapshot = {
+  name: string;
+  description: string;
+  instructions: string;
+  documents: SkillDocument[];
+};
+
+export type ActiveSkill = {
+  id: string;
+  name: string;
+  description: string;
+  origin: SkillOrigin;
+  hash: string;
+  roles: Role[];
+  includeDocuments: boolean;
+  instructionsChars: number;
+  documentsChars: number;
+};
+
+export type SkillStatus = 'current' | 'changed' | 'missing';
+
+export type ProjectSkill = ActiveSkill & {
+  status: SkillStatus;
+};
+
+export type ProjectSkills = {
+  available: SkillInfo[];
+  active: ProjectSkill[];
+};
+
+export type SkillReadVersion = 'available' | 'active';
+
+export type RunSkill = {
+  id: string;
+  name: string;
+  origin: SkillOrigin;
+  hash: string;
+  roles: Role[];
+  includeDocuments: boolean;
+};
+
 export type Project = {
   id: string;
   name: string;
   config: ProjectConfig;
   models: Models;
+  skills?: ActiveSkill[];
 };
 
 export type Phase =
@@ -341,6 +424,7 @@ export type Run = {
   calls: CallRecord[];
   help: Help | null;
   pushed?: Pushed | null;
+  skills?: RunSkill[];
 };
 
 export type ImplementerUsage = {
@@ -663,6 +747,7 @@ export async function startRun(
   kind: RunKind = 'change',
   depth: Depth = 'quick',
   baseBranch: string | null = null,
+  skills: string[] | null = null,
 ): Promise<string> {
   return call<string>('start_run', {
     projectId,
@@ -670,6 +755,7 @@ export async function startRun(
     kind,
     depth,
     baseBranch,
+    skills,
   });
 }
 
@@ -720,4 +806,61 @@ export async function openPushed(
   target: PushedLinkTarget,
 ): Promise<void> {
   return call<void>('open_pushed', { id, target });
+}
+
+export async function projectSkills(projectId: string): Promise<ProjectSkills> {
+  return call<ProjectSkills>('project_skills', { projectId });
+}
+
+export async function readSkill(
+  projectId: string,
+  id: string,
+  version: SkillReadVersion,
+): Promise<SkillSnapshot> {
+  return call<SkillSnapshot>('read_skill', { projectId, id, version });
+}
+
+export async function activateSkill(
+  projectId: string,
+  id: string,
+  hash: string,
+  roles: Role[],
+  includeDocuments: boolean,
+): Promise<ProjectSkill[]> {
+  return call<ProjectSkill[]>('activate_skill', {
+    projectId,
+    id,
+    hash,
+    roles,
+    includeDocuments,
+  });
+}
+
+export async function deactivateSkill(
+  projectId: string,
+  id: string,
+): Promise<ProjectSkill[]> {
+  return call<ProjectSkill[]>('deactivate_skill', { projectId, id });
+}
+
+export async function saveOwnSkill(
+  id: string | null,
+  name: string,
+  description: string,
+  instructions: string,
+): Promise<string> {
+  return call<string>('save_own_skill', {
+    id,
+    name,
+    description,
+    instructions,
+  });
+}
+
+export async function importSkill(path: string): Promise<string> {
+  return call<string>('import_skill', { path });
+}
+
+export async function deleteOwnSkill(id: string): Promise<void> {
+  return call<void>('delete_own_skill', { id });
 }

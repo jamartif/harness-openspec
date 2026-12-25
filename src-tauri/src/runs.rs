@@ -1163,6 +1163,7 @@ impl RunManager {
             models: project.models.clone(),
             kind,
             depth: depth.unwrap_or_default(),
+            skills: Vec::new(),
         })?;
         let id = run.id;
         let mut guard = guard;
@@ -2558,6 +2559,7 @@ mod tests {
                 models: Models::default(),
                 kind: harness_core::RunKind::Change,
                 depth: harness_core::Depth::Quick,
+                skills: Vec::new(),
             })
             .unwrap();
         let id1 = run1.id.clone();
@@ -2571,6 +2573,7 @@ mod tests {
                 models: Models::default(),
                 kind: harness_core::RunKind::Change,
                 depth: harness_core::Depth::Quick,
+                skills: Vec::new(),
             })
             .unwrap();
         let id2 = run2.id.clone();
@@ -3734,6 +3737,7 @@ mod tests {
                 models: Models::default(),
                 kind: RunKind::Change,
                 depth: harness_core::Depth::Quick,
+                skills: Vec::new(),
             })
             .unwrap();
         let id = run.id.clone();
@@ -3872,6 +3876,7 @@ mod tests {
                 models: Models::default(),
                 kind: RunKind::Change,
                 depth: harness_core::Depth::Quick,
+                skills: Vec::new(),
             })
             .unwrap();
         let err = commands::push_targets(&env.manager, &pending.id)

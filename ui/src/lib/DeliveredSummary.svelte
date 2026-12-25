@@ -2,6 +2,7 @@
   import { CLI_NAMES, type CallRecord, type Role, type Run } from './api';
   import { choiceText } from './effort';
   import { cost, duration, integer } from './format';
+  import { rolesText } from './skills';
   import { taskCounts } from './usage';
   import FileList from './FileList.svelte';
   import ReproductionEvidence from './ReproductionEvidence.svelte';
@@ -77,6 +78,22 @@
       Nada se sube ni se fusiona sin que lo pidas.
     {/if}
   </p>
+
+  {#if (run.skills?.length ?? 0) > 0}
+    <section class="delivery-section" aria-labelledby="delivered-skills-title">
+      <h3 id="delivered-skills-title">Skills</h3>
+      <ul class="delivered-skills">
+        {#each run.skills ?? [] as skill (skill.id)}
+          <li>
+            <span class="delivered-skill-name">{skill.name}</span>
+            <span class="delivered-skill-roles">
+              para {rolesText(skill.roles)}
+            </span>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 
   <section class="delivery-section" aria-labelledby="delivery-commands-title">
     <h3 id="delivery-commands-title">Órdenes para verla y compararla</h3>
@@ -193,6 +210,31 @@
 
   .delivery-section {
     min-width: 0;
+  }
+
+  .delivered-skills {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-wrap: anywhere;
+  }
+
+  .delivered-skills li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 6px;
+    min-width: 0;
+  }
+
+  .delivered-skill-name {
+    font-weight: 600;
+  }
+
+  .delivered-skill-roles {
+    color: var(--tenue);
   }
 
   .commands {

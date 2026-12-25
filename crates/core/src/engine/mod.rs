@@ -11,8 +11,10 @@ mod review;
 mod review_common;
 mod review_diff;
 mod scope;
+mod skills;
 mod view;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -21,12 +23,13 @@ use std::time::Duration;
 
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_runner::kill_leftovers;
+use harness_skills::Snapshot;
 use harness_workspace::{ChangedFile, Workspace, WorkspaceError};
 use tokio_util::sync::CancellationToken;
 
 use crate::model::{
     new_id, now_rfc3339, CheckResult, CoreError, Depth, EventKind, Feedback, Help, Models, Phase,
-    ProjectConfig, ResultSummary, Run, RunKind, ScopeDecision, Task,
+    ProjectConfig, ResultSummary, Run, RunKind, RunSkill, ScopeDecision, Task,
 };
 use crate::store::Store;
 
@@ -57,6 +60,7 @@ pub struct NewRun {
     pub models: Models,
     pub kind: RunKind,
     pub depth: Depth,
+    pub skills: Vec<(RunSkill, Snapshot)>,
 }
 
 /// Decisión del usuario sobre el alcance propuesto.
@@ -142,6 +146,12 @@ impl Engine {
     pub fn start(&self, new: NewRun) -> Result<Run, CoreError> {
         let id = new_id()?;
         let created_at = now_rfc3339()?;
+        let mut run_skills = Vec::with_capacity(new.skills.len());
+        let mut snapshots = BTreeMap::new();
+        for (skill, snapshot) in new.skills {
+            snapshots.insert(skill.hash.clone(), snapshot);
+            run_skills.push(skill);
+        }
         let run = Run {
             id,
             created_at,
@@ -163,6 +173,7 @@ impl Engine {
             reproduction: None,
             result: None,
             knowledge: None,
+            skills: run_skills,
             calls: Vec::new(),
             help: None,
             attempts: Vec::new(),
@@ -176,7 +187,7 @@ impl Engine {
             scoping: None,
             pushed: None,
         };
-        self.store.create(&run)?;
+        self.store.create_with_skills(&run, &snapshots)?;
         Ok(run)
     }
 
@@ -264,15 +275,21 @@ impl Engine {
         procs: &Path,
         keep_edits: &mut bool,
     ) -> PhaseResult<()> {
+        let snapshots = skills::load(&self.store, run)?;
         match phase {
             Phase::Preparing => prepare::prepare(self, run, cancel, procs).await,
             Phase::Scoping => scope::scoping(self, run, cancel, procs).await,
-            Phase::Drafting => draft::drafting(self, run, cancel, procs).await,
-            Phase::ReviewingSpec => review::reviewing_spec(self, run, cancel, procs).await,
-            Phase::Implementing { .. } => {
-                implement::implementing(self, run, phase, cancel, procs, keep_edits).await
+            Phase::Drafting => draft::drafting(self, run, cancel, procs, &snapshots).await,
+            Phase::ReviewingSpec => {
+                review::reviewing_spec(self, run, cancel, procs, &snapshots).await
             }
-            Phase::ReviewingDiff => review_diff::reviewing_diff(self, run, cancel, procs).await,
+            Phase::Implementing { .. } => {
+                implement::implementing(self, run, phase, cancel, procs, keep_edits, &snapshots)
+                    .await
+            }
+            Phase::ReviewingDiff => {
+                review_diff::reviewing_diff(self, run, cancel, procs, &snapshots).await
+            }
             Phase::Delivering => deliver::delivering(self, run, cancel, procs).await,
             _ => Ok(()),
         }

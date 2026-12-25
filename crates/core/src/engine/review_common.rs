@@ -298,6 +298,7 @@ pub(super) struct ReviewerRun {
     pub outcome: PhaseResult<ReviewOutput>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_reviewer(
     engine: &Engine,
     run_id: &str,
@@ -305,6 +306,7 @@ pub(super) async fn run_reviewer(
     folder: &Path,
     prompt: &str,
     choice: ModelChoice,
+    skill_names: &[String],
     cancel: &CancellationToken,
 ) -> ReviewerRun {
     let schema = review_schema();
@@ -321,6 +323,7 @@ pub(super) async fn run_reviewer(
                 prompt.to_owned(),
                 Some(schema.clone()),
                 engine.limits.reviewer,
+                skill_names,
                 cancel,
             )
             .await

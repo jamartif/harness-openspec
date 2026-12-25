@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use harness_agents::{AgentError, ExecCli, ModelChoice, Usage};
 use harness_knowledge::{Fragment, Unreadable};
+use harness_skills::Origin;
 use harness_workspace::{ChangedFile, WebLinks, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -122,6 +123,8 @@ pub struct Run {
     #[serde(default)]
     pub knowledge: Option<Knowledge>,
     #[serde(default)]
+    pub skills: Vec<RunSkill>,
+    #[serde(default)]
     pub calls: Vec<CallRecord>,
     #[serde(default)]
     pub help: Option<Help>,
@@ -140,6 +143,18 @@ pub struct Run {
     /// Última subida de la rama entregada, si la hay.
     #[serde(default)]
     pub pushed: Option<Pushed>,
+}
+
+/// Skill usada por una ejecución, con su contenido guardado en `skills.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSkill {
+    pub id: String,
+    pub name: String,
+    pub origin: Origin,
+    pub hash: String,
+    pub roles: Vec<Role>,
+    pub include_documents: bool,
 }
 
 /// Rama subida a un remoto, con el commit que tenía al subirla y sus enlaces.
@@ -757,6 +772,7 @@ mod tests {
                 }],
             }),
             knowledge: None,
+            skills: Vec::new(),
             calls: vec![CallRecord {
                 role: Role::Implementer,
                 choice: ModelChoice {
@@ -868,7 +884,7 @@ mod tests {
             r#""reproductionChanged":true,"#,
             r#""checks":[{"name":"tests","passed":true,"failedBefore":false,"#,
             r#""timedOut":false,"outputTail":"ok","durationMs":100}]},"#,
-            r#""knowledge":null,"#,
+            r#""knowledge":null,"skills":[],"#,
             r#""calls":[{"role":"implementer","choice":{"cli":"opencode","#,
             r#""model":"opencode-go/deepseek-v4.1-flash"},"#,
             r#""usage":{"costUsd":0.01,"inputTokens":100,"outputTokens":20,"model":null},"#,
@@ -1024,6 +1040,7 @@ mod tests {
         assert!(!run.diff_fixed);
         assert_eq!(run.result, None);
         assert_eq!(run.knowledge, None);
+        assert!(run.skills.is_empty());
         assert!(run.calls.is_empty());
         assert_eq!(run.depth, Depth::Quick);
         assert_eq!(run.scoping, None);
@@ -1159,6 +1176,26 @@ mod tests {
         assert!(!result.files[0].only_additions);
         assert!(!result.files[0].binary);
         assert!(result.extended_tests.is_empty());
+    }
+
+    #[test]
+    fn ejecucion_antigua_sin_skills_se_lee() {
+        let literal = r#"{
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición antigua",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "delivered"}
+        }"#;
+        let run: Run = serde_json::from_str(literal).unwrap();
+        assert!(run.skills.is_empty());
+        let value = serde_json::to_value(&run).unwrap();
+        assert_eq!(value["skills"], serde_json::json!([]));
     }
 
     #[test]
