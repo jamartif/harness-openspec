@@ -468,10 +468,6 @@ Sale de una petición real en Ariadna que se detuvo porque dos líneas no cumpl�
 
 **Comprobado en la ventana** (25-12-2026) sobre una copia de la petición detenida de Ariadna: con `cargo fmt --all` añadida en Configuración, «Reintentar» arregló el formato, pasó las cinco comprobaciones y terminó la tarea en 2 min 20 s sin llamar al agente.
 
-#### 6.12 Siguientes mejoras
-
-1. Traer también las comprobaciones de GitHub que fallan en una *pull request*, para corregirlas como los comentarios.
-
 ### Fase 7 — Integraciones
 
 #### 7.1 Leer tareas de Azure DevOps
@@ -515,10 +511,20 @@ Terminado: `correct-pull-request-comments`
 
 **Comprobado en la ventana** (25-12-2026) con una *pull request* real en el repositorio del harness: dos comentarios corregidos por un agente y subidos a la misma rama. Cerrada después.
 
+#### 7.5 Corregir las comprobaciones que fallan en GitHub
+
+Terminado: `correct-failed-checks`
+
+- «Corregir» muestra, junto a los comentarios, las comprobaciones que fallan en el último commit de la *pull request*. De las de GitHub Actions enseña la orden que falló y el final de su registro, sin fechas ni pasos de limpieza.
+- La petición pide arreglar la causa, sin desactivar ni debilitar la comprobación. La app no vuelve a lanzar nada en GitHub: lo hace la propia subida.
+- Lee como mucho cinco registros y no los guarda.
+
+**Comprobado en la ventana** (25-12-2026) con una comprobación fallida real en el repositorio del harness: un agente corrigió el fallo y un comentario en la misma petición, y la comprobación pasó al subirla.
+
 #### Después
 
 - Publicar comentarios y estados, siempre con confirmación.
-- También: creación de *pull requests*.
+- Crear *pull requests* en Azure DevOps. Necesita un token con permiso de escritura.
 
 ## 8. Riesgos
 

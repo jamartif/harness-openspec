@@ -315,12 +315,12 @@
   }
 
   .check-log {
-    margin: 4px 0 0;
+    margin: 4px 0 0 22px;
     min-width: 0;
   }
 
   .check-missing {
-    margin: 4px 0 0;
+    margin: 4px 0 0 22px;
     color: var(--tenue);
     font-size: 12.5px;
     overflow-wrap: anywhere;

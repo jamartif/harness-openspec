@@ -1189,6 +1189,25 @@ describe('DeliveredDecision: corregir comentarios', () => {
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
+  it('no repite el aviso de comprobaciones con el formulario abierto', async () => {
+    const user = userEvent.setup();
+    renderDecision({
+      run: pushedRun({
+        pullRequest: makePullRequest({
+          checks: { passed: 0, pending: 0, failed: ['verify'] },
+        }),
+      }),
+      onPullRequestComments: vi.fn().mockResolvedValue(commentsData()),
+    });
+    const notice = '1 comprobación falla en GitHub:';
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Corregir' }));
+    await screen.findByRole('checkbox', { name: 'src/a.rs, línea 10, ana' });
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    expect(screen.getByText(notice)).toBeInTheDocument();
+  });
+
   it('al reabrir vuelve a leer los comentarios y conserva los elegidos', async () => {
     const user = userEvent.setup();
     const onPullRequestComments = vi.fn().mockResolvedValue(commentsData());

@@ -180,7 +180,10 @@
   const prErrorInfo = $derived(parseError(pullRequestError));
   const correctionErrorInfo = $derived(parseError(correctionError));
   const failedChecks = $derived(savedPullRequest?.checks.failed ?? []);
-  const hasFailedChecks = $derived(failedChecks.length > 0);
+  // Con el formulario de corrección abierto ya salen en su lista.
+  const hasFailedChecks = $derived(
+    failedChecks.length > 0 && !correctionOpen,
+  );
   const currentRemote = $derived(
     targets.find((remote) => remote.name === selectedRemote) ?? null,
   );
