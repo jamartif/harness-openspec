@@ -20,6 +20,7 @@ import {
 import type {
   ApprovalView,
   Change,
+  PullRequestInfo,
   ResultSummary,
   Review,
   Run,
@@ -44,6 +45,9 @@ const {
   pushTargetsMock,
   pushRunMock,
   openPushedMock,
+  pullRequestDraftMock,
+  createPullRequestMock,
+  refreshPullRequestMock,
 } = vi.hoisted(() => ({
   getRunMock: vi.fn(),
   runEventsMock: vi.fn(),
@@ -59,6 +63,9 @@ const {
   pushTargetsMock: vi.fn(),
   pushRunMock: vi.fn(),
   openPushedMock: vi.fn(),
+  pullRequestDraftMock: vi.fn(),
+  createPullRequestMock: vi.fn(),
+  refreshPullRequestMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
@@ -79,6 +86,9 @@ vi.mock('./api', async (importOriginal) => {
     pushTargets: pushTargetsMock,
     pushRun: pushRunMock,
     openPushed: openPushedMock,
+    pullRequestDraft: pullRequestDraftMock,
+    createPullRequest: createPullRequestMock,
+    refreshPullRequest: refreshPullRequestMock,
   };
 });
 
@@ -243,6 +253,9 @@ beforeEach(() => {
   pushTargetsMock.mockReset();
   pushRunMock.mockReset();
   openPushedMock.mockReset();
+  pullRequestDraftMock.mockReset();
+  createPullRequestMock.mockReset();
+  refreshPullRequestMock.mockReset();
   resetModels();
   listModelsMock.mockResolvedValue(defaultModelLists());
 
@@ -257,6 +270,16 @@ beforeEach(() => {
   pushTargetsMock.mockResolvedValue([]);
   pushRunMock.mockResolvedValue(undefined);
   openPushedMock.mockResolvedValue(undefined);
+  pullRequestDraftMock.mockResolvedValue({
+    title: 'Añadir envío gratis',
+    body: '## Por qué\n\nTexto propuesto.',
+    repo: 'equipo/proyecto',
+    base: 'main',
+    head: 'harness/r1',
+    problem: null,
+  });
+  createPullRequestMock.mockResolvedValue(undefined);
+  refreshPullRequestMock.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -2658,9 +2681,9 @@ describe('RunView: entrega', () => {
         commit: 'abc123',
         at: '2026-12-24T10:05:00Z',
         links: {
-          branch: 'https://github.com/equipo/proyecto/tree/harness/r1',
+          branch: 'https://gitlab.com/equipo/proyecto/-/tree/harness/r1',
           pullRequest:
-            'https://github.com/equipo/proyecto/compare/main...harness/r1?expand=1',
+            'https://gitlab.com/equipo/proyecto/-/merge_requests/new?merge_request%5Bsource_branch%5D=harness%2Fr1',
         },
       },
     });
@@ -4428,5 +4451,346 @@ describe('RunView: propuesta sin revisar', () => {
       scope: 'spec',
     });
     expect(decideRunMock.mock.calls[0][1]).not.toHaveProperty('skipReview');
+  });
+});
+
+describe('RunView: pull request en GitHub', () => {
+  const githubRemote = {
+    name: 'origin',
+    url: 'https://github.com/equipo/proyecto.git',
+  };
+
+  function githubRun(overrides: Partial<Run> = {}): Run {
+    return makeRun({
+      id: 'r1',
+      phase: { name: 'delivered' },
+      project: makeConfig({ repo: '/tmp/proyecto', baseBranch: 'main' }),
+      pushed: {
+        remote: 'origin',
+        commit: 'abc123',
+        at: '2026-12-24T10:00:00Z',
+        links: {
+          branch: 'https://github.com/equipo/proyecto/tree/harness/r1',
+          pullRequest:
+            'https://github.com/equipo/proyecto/compare/main...harness/r1',
+        },
+      },
+      ...overrides,
+    });
+  }
+
+  function makePr(overrides: Partial<PullRequestInfo> = {}): PullRequestInfo {
+    return {
+      number: 7,
+      url: 'https://github.com/equipo/proyecto/pull/7',
+      state: 'open',
+      draft: false,
+      review: 'approved',
+      checks: { passed: 3, pending: 1, failed: [] },
+      repo: 'equipo/proyecto',
+      checkedAt: '2026-12-24T10:10:00Z',
+      ...overrides,
+    };
+  }
+
+  it('pide el borrador al pulsar, crea con el texto editado y recarga la ejecución', async () => {
+    const user = userEvent.setup();
+    pushTargetsMock.mockResolvedValue([githubRemote]);
+    const saved = githubRun({ pullRequest: makePr({ number: 8 }) });
+    getRunMock
+      .mockResolvedValueOnce(
+        makeRunDetails({ run: githubRun(), working: false }),
+      )
+      .mockResolvedValue(makeRunDetails({ run: saved, working: false }));
+    pullRequestDraftMock.mockResolvedValueOnce({
+      title: 'Título propuesto',
+      body: 'Cuerpo propuesto',
+      repo: 'equipo/proyecto',
+      base: 'main',
+      head: 'harness/r1',
+      problem: null,
+    });
+
+    renderRun();
+    const open = await screen.findByRole('button', {
+      name: 'Crear pull request',
+    });
+    expect(pullRequestDraftMock).not.toHaveBeenCalled();
+
+    await user.click(open);
+    expect(pullRequestDraftMock).toHaveBeenCalledTimes(1);
+    expect(pullRequestDraftMock).toHaveBeenCalledWith('r1');
+    const title = await screen.findByLabelText('Título');
+    expect(title).toHaveValue('Título propuesto');
+    const body = screen.getByLabelText('Descripción');
+    expect(body).toHaveValue('Cuerpo propuesto');
+    expect(
+      screen.getByText(
+        'Se publicará en equipo/proyecto, de harness/r1 a main, con tu sesión de GitHub.',
+      ),
+    ).toBeInTheDocument();
+
+    await user.clear(title);
+    await user.type(title, 'Título editado');
+    await user.clear(body);
+    await user.type(body, 'Cuerpo editado');
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Crear como borrador' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Crear' }));
+
+    await waitFor(() =>
+      expect(createPullRequestMock).toHaveBeenCalledWith(
+        'r1',
+        'Título editado',
+        'Cuerpo editado',
+        true,
+      ),
+    );
+    await waitFor(() => expect(getRunMock).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Pull request #8')).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText('Título'),
+    ).not.toBeInTheDocument();
+    expect(refreshPullRequestMock).not.toHaveBeenCalled();
+  });
+
+  it('muestra el error de gh al fallar el borrador con Detalle de gh y abrir en el navegador', async () => {
+    const user = userEvent.setup();
+    pushTargetsMock.mockResolvedValue([githubRemote]);
+    getRunMock.mockResolvedValue(
+      makeRunDetails({ run: githubRun(), working: false }),
+    );
+    pullRequestDraftMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudo pedir el borrador.\nfatal: gh falló',
+    });
+
+    renderRun();
+    await user.click(
+      await screen.findByRole('button', { name: 'Crear pull request' }),
+    );
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('No se pudo pedir el borrador.');
+    expect(alert).toHaveTextContent('Detalle de gh');
+    expect(alert.querySelector('pre')?.textContent).toBe('fatal: gh falló');
+    expect(screen.queryByLabelText('Título')).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Abrir en el navegador' }),
+    );
+    expect(openPushedMock).toHaveBeenCalledWith('r1', 'pullRequest');
+  });
+
+  it('si falla al crear conserva el texto, muestra Detalle de gh y permite reintentar', async () => {
+    const user = userEvent.setup();
+    pushTargetsMock.mockResolvedValue([githubRemote]);
+    getRunMock.mockResolvedValue(
+      makeRunDetails({ run: githubRun(), working: false }),
+    );
+    createPullRequestMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudo crear la pull request.\ngh: sin sesión',
+    });
+
+    renderRun();
+    await user.click(
+      await screen.findByRole('button', { name: 'Crear pull request' }),
+    );
+    const title = await screen.findByLabelText('Título');
+    await user.type(title, ' editado');
+    await user.click(screen.getByRole('button', { name: 'Crear' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('No se pudo crear la pull request.');
+    expect(alert).toHaveTextContent('Detalle de gh');
+    expect(alert.querySelector('pre')?.textContent).toBe('gh: sin sesión');
+    expect(screen.getByLabelText('Título')).toHaveValue(
+      'Añadir envío gratis editado',
+    );
+    expect(screen.getByRole('button', { name: 'Crear' })).not.toBeDisabled();
+    await user.click(
+      screen.getByRole('button', { name: 'Abrir en el navegador' }),
+    );
+    expect(openPushedMock).toHaveBeenCalledWith('r1', 'pullRequest');
+  });
+
+  it('al abrir una pull request abierta la actualiza una sola vez en silencio', async () => {
+    const user = userEvent.setup();
+    const first = githubRun({ pullRequest: makePr() });
+    const second = githubRun({
+      pullRequest: makePr({
+        checks: { passed: 4, pending: 0, failed: [] },
+        checkedAt: '2026-12-24T10:11:00Z',
+      }),
+    });
+    getRunMock
+      .mockResolvedValueOnce(makeRunDetails({ run: first, working: false }))
+      .mockResolvedValue(makeRunDetails({ run: second, working: false }));
+
+    renderRun();
+    expect(await screen.findByText('Pull request #7')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(refreshPullRequestMock).toHaveBeenCalledTimes(1),
+    );
+    expect(refreshPullRequestMock).toHaveBeenCalledWith('r1');
+    await waitFor(() => expect(getRunMock).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByText(
+        'Abierta · 4 comprobaciones pasan · Aprobada',
+      ),
+    ).toBeInTheDocument();
+    await flushMicrotasks();
+    expect(refreshPullRequestMock).toHaveBeenCalledTimes(1);
+    expect(getRunMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Abrir en GitHub' }));
+    expect(openPushedMock).toHaveBeenCalledWith('r1', 'pullRequest');
+  });
+
+  it('si falla la actualización automática no muestra el error ni recarga', async () => {
+    getRunMock.mockResolvedValue(
+      makeRunDetails({
+        run: githubRun({ pullRequest: makePr() }),
+        working: false,
+      }),
+    );
+    refreshPullRequestMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudo actualizar.\nfatal: sin red',
+    });
+
+    renderRun();
+    expect(await screen.findByText('Pull request #7')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(refreshPullRequestMock).toHaveBeenCalledTimes(1),
+    );
+    await flushMicrotasks();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText('Detalle de gh')).not.toBeInTheDocument();
+    expect(screen.getByText(/Abierta/)).toBeInTheDocument();
+    expect(getRunMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('no actualiza sola una pull request cerrada, fusionada o inexistente', async () => {
+    const scenarios: Run[] = [
+      githubRun({
+        pullRequest: makePr({
+          state: 'closed',
+          review: null,
+          checks: { passed: 0, pending: 0, failed: [] },
+        }),
+      }),
+      githubRun({
+        pullRequest: makePr({
+          state: 'merged',
+          review: null,
+          checks: { passed: 0, pending: 0, failed: [] },
+        }),
+      }),
+      githubRun(),
+    ];
+    for (const run of scenarios) {
+      getRunMock.mockReset();
+      getRunMock.mockResolvedValue(
+        makeRunDetails({ run, working: false }),
+      );
+      refreshPullRequestMock.mockClear();
+      const view = renderRun();
+      await waitFor(() => expect(getRunMock).toHaveBeenCalledTimes(1));
+      await flushMicrotasks();
+      expect(refreshPullRequestMock).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+
+  it('Actualizar manual muestra el error de gh, conserva el estado y recarga al reintentar', async () => {
+    const user = userEvent.setup();
+    const closed = githubRun({
+      pullRequest: makePr({
+        state: 'closed',
+        review: null,
+        checks: { passed: 0, pending: 0, failed: [] },
+      }),
+    });
+    const merged = githubRun({
+      pullRequest: makePr({
+        state: 'merged',
+        review: null,
+        checks: { passed: 0, pending: 0, failed: [] },
+      }),
+    });
+    getRunMock
+      .mockResolvedValueOnce(makeRunDetails({ run: closed, working: false }))
+      .mockResolvedValue(makeRunDetails({ run: merged, working: false }));
+    refreshPullRequestMock
+      .mockRejectedValueOnce({
+        code: 'other',
+        message: 'No se pudo actualizar.\nfatal: gh sin sesión',
+      })
+      .mockResolvedValueOnce(undefined);
+
+    renderRun();
+    expect(await screen.findByText('Cerrada')).toBeInTheDocument();
+    const update = screen.getByRole('button', { name: 'Actualizar' });
+    expect(refreshPullRequestMock).not.toHaveBeenCalled();
+
+    await user.click(update);
+    await waitFor(() =>
+      expect(refreshPullRequestMock).toHaveBeenCalledTimes(1),
+    );
+    expect(refreshPullRequestMock).toHaveBeenLastCalledWith('r1');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('No se pudo actualizar.');
+    expect(alert).toHaveTextContent('Detalle de gh');
+    expect(alert.querySelector('pre')?.textContent).toBe('fatal: gh sin sesión');
+    expect(screen.getByText('Cerrada')).toBeInTheDocument();
+    expect(update).not.toBeDisabled();
+    expect(getRunMock).toHaveBeenCalledTimes(1);
+
+    await user.click(update);
+    await waitFor(() =>
+      expect(refreshPullRequestMock).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() => expect(getRunMock).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Fusionada')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('una actualización automática tardía de otra ejecución no afecta a la nueva', async () => {
+    const pending = deferred<void>();
+    refreshPullRequestMock.mockReturnValueOnce(pending.promise);
+    getRunMock.mockImplementation((id: string) => {
+      if (id === 'r1') {
+        return Promise.resolve(
+          makeRunDetails({
+            run: githubRun({ id: 'r1', pullRequest: makePr() }),
+            working: false,
+          }),
+        );
+      }
+      return Promise.resolve(
+        makeRunDetails({ run: githubRun({ id: 'r2' }), working: false }),
+      );
+    });
+
+    const view = renderRun({ runId: 'r1' });
+    expect(await screen.findByText('Pull request #7')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(refreshPullRequestMock).toHaveBeenCalledWith('r1'),
+    );
+    await view.rerender({ runId: 'r2' });
+    expect(
+      await screen.findByRole('button', { name: 'Crear pull request' }),
+    ).toBeInTheDocument();
+    const callsBefore = getRunMock.mock.calls.length;
+
+    pending.resolve(undefined);
+    await flushMicrotasks();
+    expect(getRunMock).toHaveBeenCalledTimes(callsBefore);
+    expect(
+      screen.getByRole('button', { name: 'Crear pull request' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Pull request #7')).not.toBeInTheDocument();
   });
 });

@@ -6,6 +6,7 @@ import {
   approvalView,
   checkDocuments,
   connectWorkItems,
+  createPullRequest,
   deactivateSkill,
   decideRun,
   deleteAgent,
@@ -24,9 +25,11 @@ import {
   projectBranches,
   projectSkills,
   projectUsage,
+  pullRequestDraft,
   pushRun,
   pushTargets,
   readSkill,
+  refreshPullRequest,
   removeProject,
   resumeRun,
   retryRun,
@@ -465,6 +468,53 @@ describe('comandos de la API', () => {
     await expect(pushRun('r1', 'origin')).rejects.toEqual({
       code: 'busy',
       message: 'Ya se está subiendo la rama.',
+    });
+  });
+
+  it('pide el borrador, crea y actualiza la pull request con los argumentos exactos', async () => {
+    const draft = {
+      title: 'Añadir envío gratis',
+      body: '## Por qué\n\nTexto.',
+      repo: 'equipo/proyecto',
+      base: 'main',
+      head: 'harness/r1',
+      problem: null,
+    };
+    invokeMock.mockResolvedValueOnce(draft);
+    invokeMock.mockResolvedValueOnce(undefined);
+    invokeMock.mockResolvedValueOnce(undefined);
+
+    await expect(pullRequestDraft('r1')).resolves.toEqual(draft);
+    await expect(
+      createPullRequest('r1', 'Añadir envío gratis', '## Por qué\n\nTexto.', true),
+    ).resolves.toBeUndefined();
+    await expect(refreshPullRequest('r1')).resolves.toBeUndefined();
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'pull_request_draft', {
+      id: 'r1',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'create_pull_request', {
+      id: 'r1',
+      title: 'Añadir envío gratis',
+      body: '## Por qué\n\nTexto.',
+      draft: true,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'refresh_pull_request', {
+      id: 'r1',
+    });
+  });
+
+  it('propaga el error de crear o actualizar la pull request como el de subir', async () => {
+    invokeMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'Falta iniciar sesión en GitHub.\ngh auth login',
+    });
+
+    await expect(
+      createPullRequest('r1', 'Título', '', false),
+    ).rejects.toEqual({
+      code: 'other',
+      message: 'Falta iniciar sesión en GitHub.\ngh auth login',
     });
   });
 

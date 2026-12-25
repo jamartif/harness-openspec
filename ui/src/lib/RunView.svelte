@@ -3,6 +3,7 @@
   import {
     CLI_NAMES,
     approvalView,
+    createPullRequest,
     decideRun,
     decideScope,
     discardRun,
@@ -10,8 +11,10 @@
     getRun,
     openPushed,
     pauseRun,
+    pullRequestDraft,
     pushRun,
     pushTargets,
+    refreshPullRequest,
     resumeRun,
     retryRun,
     reviseRun,
@@ -22,6 +25,7 @@
     type FindingRef,
     type Models,
     type Phase,
+    type PullRequestDraft,
     type PushedLinkTarget,
     type Remote,
     type Review,
@@ -67,6 +71,7 @@
   } from './scope';
   import { effectiveEscalation } from './usage';
   import { choiceText } from './effort';
+  import { isGitHubPushed } from './pullRequest';
   import { rolesText } from './skills';
 
   type Props = {
@@ -133,6 +138,8 @@
   let pushingFromDetails = $state(false);
   let pushInFlight = $state(false);
   let pushError = $state<string | null>(null);
+  let pullRequestError = $state<string | null>(null);
+  let refreshingPullRequest = $state(false);
   let pushRemotes = $state<Remote[]>([]);
   let nowMs = $state(Date.now());
   let copyMessage = $state<string | null>(null);
@@ -170,6 +177,7 @@
   let pushSettled = false;
   let pushTargetsRequestedFor: string | null = null;
   let pushTargetsRequestId = 0;
+  let autoRefreshCheckedFor: string | null = null;
 
   function clearPollTimer() {
     if (pollTimer !== null) {
@@ -913,6 +921,16 @@
         nowMs = Date.now();
         syncClock();
         detailsOk = true;
+        if (autoRefreshCheckedFor !== details.run.id) {
+          autoRefreshCheckedFor = details.run.id;
+          if (
+            details.run.phase.name === 'delivered' &&
+            isGitHubPushed(details.run.pushed) &&
+            details.run.pullRequest?.state === 'open'
+          ) {
+            void autoRefreshPullRequest(details.run.id, gen);
+          }
+        }
         maybeLoadPushTargets(details.run, gen);
         const nextPhaseKey = JSON.stringify(details.run.phase);
         if (
@@ -1076,6 +1094,9 @@
     pushInFlight = false;
     pushSettled = false;
     pushError = null;
+    pullRequestError = null;
+    refreshingPullRequest = false;
+    autoRefreshCheckedFor = null;
     pushRemotes = [];
     pushTargetsRequestedFor = null;
     pushTargetsRequestId += 1;
@@ -1523,6 +1544,83 @@
     }
   }
 
+  async function handlePullRequestDraft(
+    id: string,
+  ): Promise<PullRequestDraft | null> {
+    if (!run || id !== currentRunId) return null;
+    const gen = generation;
+    pullRequestError = null;
+    try {
+      const result = await pullRequestDraft(id);
+      if (destroyed || gen !== generation || id !== currentRunId) return null;
+      return result;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        pullRequestError = toAppError(error).message;
+      }
+      return null;
+    }
+  }
+
+  async function handleCreatePullRequest(
+    id: string,
+    title: string,
+    body: string,
+    draft: boolean,
+  ): Promise<boolean> {
+    if (!run || id !== currentRunId) return false;
+    const gen = generation;
+    pullRequestError = null;
+    try {
+      await createPullRequest(id, title, body, draft);
+      if (destroyed || gen !== generation || id !== currentRunId) return false;
+      requestCycle(gen, { followUp: true, invalidateCycle: true });
+      return true;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        pullRequestError = toAppError(error).message;
+      }
+      return false;
+    }
+  }
+
+  async function handleRefreshPullRequest(id: string): Promise<boolean> {
+    if (refreshingPullRequest || !run || id !== currentRunId) return false;
+    const gen = generation;
+    refreshingPullRequest = true;
+    pullRequestError = null;
+    try {
+      await refreshPullRequest(id);
+      if (destroyed || gen !== generation || id !== currentRunId) return false;
+      requestCycle(gen, { followUp: true, invalidateCycle: true });
+      return true;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        pullRequestError = toAppError(error).message;
+      }
+      return false;
+    } finally {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        refreshingPullRequest = false;
+      }
+    }
+  }
+
+  async function autoRefreshPullRequest(id: string, gen: number) {
+    refreshingPullRequest = true;
+    try {
+      await refreshPullRequest(id);
+    } catch {
+      return;
+    } finally {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        refreshingPullRequest = false;
+      }
+    }
+    if (destroyed || gen !== generation || id !== currentRunId) return;
+    requestCycle(gen, { followUp: true, invalidateCycle: true });
+  }
+
   async function copyCommands() {
     copyMessage = null;
     copyError = null;
@@ -1924,11 +2022,16 @@
         targets={pushRemotes}
         pushing={pushInFlight || pushingFromDetails}
         error={pushError}
+        pullRequestError={pullRequestError}
+        refreshingPullRequest={refreshingPullRequest}
         noticeCount={barNotices.length}
         notices={barNoticesSnippet}
         copyActions={deliveredActions}
         onPush={handlePush}
         onOpen={handleOpenPushed}
+        onPullRequestDraft={handlePullRequestDraft}
+        onCreatePullRequest={handleCreatePullRequest}
+        onRefreshPullRequest={handleRefreshPullRequest}
       />
     {:else if discarded}
       <!-- Sin barra tras descartar. -->

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use harness_agents::{AgentError, ExecCli, ModelChoice, Usage};
 use harness_knowledge::{Fragment, Unreadable};
 use harness_skills::Origin;
-use harness_workspace::{ChangedFile, WebLinks, WorkspaceError};
+use harness_workspace::{ChangedFile, PullRequest, WebLinks, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -152,6 +152,9 @@ pub struct Run {
     /// Última subida de la rama entregada, si la hay.
     #[serde(default)]
     pub pushed: Option<Pushed>,
+    /// Última información conocida de la pull request, si la hay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullInfo>,
 }
 
 /// Skill usada por una ejecución, con su contenido guardado en `skills.json`.
@@ -213,6 +216,16 @@ pub struct Pushed {
     pub at: String,
     #[serde(default)]
     pub links: Option<WebLinks>,
+}
+
+/// Última información conocida de la pull request de la rama entregada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullInfo {
+    #[serde(flatten)]
+    pub pull: PullRequest,
+    pub repo: String,
+    pub checked_at: String,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -934,6 +947,7 @@ mod tests {
                 amendments: vec!["Sin cupones".to_owned()],
             }),
             pushed: None,
+            pull_request: None,
         }
     }
 
@@ -1462,6 +1476,65 @@ mod tests {
         });
         let value = serde_json::to_value(&run).unwrap();
         assert_eq!(value["pushed"]["links"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn ejecucion_antigua_sin_pull_request_se_lee_y_pull_info_se_aplana() {
+        let literal = r#"{
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición antigua",
+            "project": {"repo": "/tmp/proyecto", "baseBranch": "main"},
+            "models": {
+                "drafter": {"cli": "claude", "model": "claude-opus-5-6"},
+                "reviewer": {"cli": "claude", "model": "claude-opus-5-6"},
+                "implementer": {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}
+            },
+            "phase": {"name": "delivered"}
+        }"#;
+        let mut run: Run = serde_json::from_str(literal).unwrap();
+        assert_eq!(run.pull_request, None);
+        let value = serde_json::to_value(&run).unwrap();
+        assert!(value.get("pullRequest").is_none());
+
+        let info = PullInfo {
+            pull: PullRequest {
+                number: 7,
+                url: "https://github.com/O/R/pull/7".to_owned(),
+                state: harness_workspace::PullState::Open,
+                draft: true,
+                review: Some(harness_workspace::PullReview::ChangesRequested),
+                checks: harness_workspace::PullChecks {
+                    passed: 2,
+                    pending: 1,
+                    failed: vec!["clippy".to_owned()],
+                },
+            },
+            repo: "O/R".to_owned(),
+            checked_at: "2026-12-24T10:12:00Z".to_owned(),
+        };
+        let info_value = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            info_value,
+            json!({
+                "number": 7,
+                "url": "https://github.com/O/R/pull/7",
+                "state": "open",
+                "draft": true,
+                "review": "changesRequested",
+                "checks": {"passed": 2, "pending": 1, "failed": ["clippy"]},
+                "repo": "O/R",
+                "checkedAt": "2026-12-24T10:12:00Z"
+            })
+        );
+        let parsed: PullInfo = serde_json::from_value(info_value).unwrap();
+        assert_eq!(parsed, info);
+
+        run.pull_request = Some(info.clone());
+        let value = serde_json::to_value(&run).unwrap();
+        assert_eq!(value["pullRequest"], serde_json::to_value(&info).unwrap());
+        let parsed: Run = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.pull_request, Some(info));
     }
 
     #[test]

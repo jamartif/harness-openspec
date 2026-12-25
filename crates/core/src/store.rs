@@ -490,6 +490,7 @@ mod tests {
             depth: Default::default(),
             scoping: None,
             pushed: None,
+            pull_request: None,
         }
     }
 
@@ -806,6 +807,7 @@ mod tests {
         assert!(run.skills.is_empty());
         assert!(run.agents.is_empty());
         assert!(run.pushed.is_none());
+        assert!(run.pull_request.is_none());
         assert!(run.project.documents.is_empty());
         assert!(run.project.document_exclusions.is_empty());
         assert!(!run.baseline[0].timed_out);

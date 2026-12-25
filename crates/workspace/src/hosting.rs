@@ -61,7 +61,7 @@ fn encode_query(value: &str) -> String {
     encode(value, false, false)
 }
 
-fn parse_remote(url: &str) -> Option<(String, String)> {
+pub(crate) fn parse_remote(url: &str) -> Option<(String, String)> {
     let clean = strip_credentials(url.trim());
     let (host, path) = if let Some(rest) = clean.strip_prefix("https://") {
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -91,7 +91,7 @@ fn parse_remote(url: &str) -> Option<(String, String)> {
     Some((host, path.to_owned()))
 }
 
-fn components(path: &str) -> Vec<&str> {
+pub(crate) fn components(path: &str) -> Vec<&str> {
     path.split('/').filter(|part| !part.is_empty()).collect()
 }
 

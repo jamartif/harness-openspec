@@ -19,13 +19,13 @@
    - «## Por qué» y «## Qué cambia»: `overview.why` y `overview.what`; sin resumen, el cuerpo de la propuesta no se copia.
    - «## Tareas»: una línea por tarea con su título.
    - «## Comprobaciones»: una línea por comprobación del resultado, `- \`orden\`: pasa | falla | falla, igual que antes del cambio`, según lo que guarda `CheckResult`.
-   - «## Para revisar»: tests existentes modificados, si los hay.
+   - «## Para revisar»: «Tests existentes modificados:» y la lista, si los hay.
    - No incluye la petición original, los modelos, los costes, los hallazgos ni rutas de este equipo.
 6. **Comandos.**
    - `pull_request_draft { id } -> { title, body, repo, base, head, problem }`. Solo mira datos locales. `problem` es `notInstalled` o nulo.
    - `create_pull_request { id, title, body, draft }`, sin valor de vuelta. Título vacío o de más de 256 caracteres, o cuerpo de más de 60.000: datos no válidos.
    - `refresh_pull_request { id }`, sin valor de vuelta.
-   - Solo en `Delivered`, con `pushed` y un remoto de GitHub; si no, error explicado. El repositorio se saca de la dirección actual del remoto al que se subió. Crear y actualizar usan la misma marca de trabajo en curso que la subida (una acción de red por ejecución), se cancelan al cerrar la app y guardan bajo el cerrojo de la ejecución como `save_pushed`. Sucesos: `Info` «Pull request #N creada en <slug>» o «… enlazada», `Warning` con el motivo si falla crear. Actualizar no añade sucesos.
+   - Solo en `Delivered`, con `pushed` y un remoto de GitHub; si no, error explicado. El repositorio se saca de la dirección actual del remoto al que se subió. Crear y actualizar usan la misma marca de trabajo en curso que la subida (una acción de red por ejecución), se cancelan al cerrar la app y guardan bajo el cerrojo de la ejecución como `save_pushed`. Sucesos: `Info` «Pull request #N de <slug> creada o enlazada», `Warning` con el motivo si falla crear. Actualizar no añade sucesos.
    - Si al actualizar ya no se encuentra ninguna, se conserva lo guardado y se explica.
    - `open_pushed` con `pullRequest` abre la guardada si existe.
    - Ningún agente recibe acceso a estas acciones.

@@ -93,8 +93,8 @@ pub fn strip_credentials(text: &str) -> String {
     result
 }
 
-fn clean_detail(raw: &str) -> String {
-    let sanitized = strip_credentials(raw);
+pub(crate) fn clean_detail(raw: &str) -> String {
+    let sanitized = hide_github_tokens(&strip_credentials(raw));
     let lines: Vec<&str> = sanitized.lines().collect();
     let start = lines.len().saturating_sub(MAX_DETAIL_LINES);
     let mut detail = lines[start..].join("\n");
@@ -104,6 +104,54 @@ fn clean_detail(raw: &str) -> String {
         detail = detail.chars().skip(chars - MAX_DETAIL_CHARS).collect();
     }
     detail
+}
+
+fn hide_github_tokens(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut result = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if let Some(end) = github_token_end(bytes, index) {
+            result.push_str(&text[copied..index]);
+            result.push_str("***");
+            index = end;
+            copied = end;
+        } else {
+            index += text[index..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    result.push_str(&text[copied..]);
+    result
+}
+
+fn github_token_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let rest = &bytes[start..];
+    let prefix_len = if starts_with_ignore_ascii_case(rest, b"github_pat_") {
+        11
+    } else if rest.len() >= 4
+        && rest[0].eq_ignore_ascii_case(&b'g')
+        && rest[1].eq_ignore_ascii_case(&b'h')
+        && rest[2].is_ascii_alphabetic()
+        && rest[3] == b'_'
+    {
+        4
+    } else {
+        return None;
+    };
+    let mut end = start + prefix_len;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
+    }
+    (end > start + prefix_len).then_some(end)
+}
+
+fn starts_with_ignore_ascii_case(bytes: &[u8], prefix: &[u8]) -> bool {
+    bytes.len() >= prefix.len()
+        && bytes[..prefix.len()]
+            .iter()
+            .zip(prefix)
+            .all(|(byte, expected)| byte.eq_ignore_ascii_case(expected))
 }
 
 /// Clasifica la salida de git; en la duda, `Other`.

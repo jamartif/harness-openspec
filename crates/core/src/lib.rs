@@ -7,6 +7,7 @@ pub mod findings;
 pub mod model;
 pub mod openspec;
 pub mod prompts;
+pub mod pull_request;
 pub mod spec_changes;
 pub mod store;
 pub mod suggest;
@@ -32,9 +33,9 @@ pub use model::{
     is_valid_id, new_id, now_rfc3339, AgentKind, AgentOverride, Alternative, ApprovalView,
     AttemptRecord, CallRecord, Change, Check, CheckResult, CoreError, Depth, Diagnosis, Document,
     Event, EventKind, Feedback, Finding, FindingRef, Help, Knowledge, KnowledgeFragment, Models,
-    Overview, Phase, ProjectConfig, Pushed, Reproduction, ResolvedFinding, ResultSummary, Review,
-    ReviewKind, ReviewStage, Role, Run, RunAgent, RunKind, RunSkill, ScopeDecision, ScopeProposal,
-    ScopeQuestion, Scoping, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
+    Overview, Phase, ProjectConfig, PullInfo, Pushed, Reproduction, ResolvedFinding, ResultSummary,
+    Review, ReviewKind, ReviewStage, Role, Run, RunAgent, RunKind, RunSkill, ScopeDecision,
+    ScopeProposal, ScopeQuestion, Scoping, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
@@ -52,6 +53,7 @@ pub use prompts::{
     review_with_context, review_with_follow_up, scope, scope_feedback_from_comment,
     search_documents,
 };
+pub use pull_request::pull_request_text;
 pub use spec_changes::{check_delta_targets, spec_changes, SpecChange, SpecChangeKind};
 pub use store::{RunLock, Store};
 pub use suggest::{suggest, suggest_wants, Suggestion};

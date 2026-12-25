@@ -544,6 +544,30 @@ export type Pushed = {
   links: PushedLinks | null;
 };
 
+export type PullRequestInfo = {
+  number: number;
+  url: string;
+  state: 'open' | 'closed' | 'merged';
+  draft: boolean;
+  review?: 'approved' | 'changesRequested' | 'required' | null;
+  checks: {
+    passed: number;
+    pending: number;
+    failed: string[];
+  };
+  repo: string;
+  checkedAt: string;
+};
+
+export type PullRequestDraft = {
+  title: string;
+  body: string;
+  repo: string;
+  base: string;
+  head: string;
+  problem: 'notInstalled' | null;
+};
+
 export type PushedLinkTarget = keyof PushedLinks;
 
 export type Run = {
@@ -577,6 +601,7 @@ export type Run = {
   calls: CallRecord[];
   help: Help | null;
   pushed?: Pushed | null;
+  pullRequest?: PullRequestInfo | null;
   skills?: RunSkill[];
   agents?: RunAgent[];
 };
@@ -974,6 +999,25 @@ export async function openPushed(
   target: PushedLinkTarget,
 ): Promise<void> {
   return call<void>('open_pushed', { id, target });
+}
+
+export async function pullRequestDraft(
+  id: string,
+): Promise<PullRequestDraft> {
+  return call<PullRequestDraft>('pull_request_draft', { id });
+}
+
+export async function createPullRequest(
+  id: string,
+  title: string,
+  body: string,
+  draft: boolean,
+): Promise<void> {
+  return call<void>('create_pull_request', { id, title, body, draft });
+}
+
+export async function refreshPullRequest(id: string): Promise<void> {
+  return call<void>('refresh_pull_request', { id });
 }
 
 export async function projectSkills(projectId: string): Promise<ProjectSkills> {

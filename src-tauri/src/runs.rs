@@ -5,15 +5,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use harness_agents::{AgentRunner, SearchDirs};
+use harness_agents::{locate, AgentRunner, SearchDirs};
 use harness_core::{
-    now_rfc3339, usage_report, AgentOverride, ApprovalView, CoreError, Decision, Depth,
-    DriftProgress, DriftReport, Engine, Event, EventKind, FindingRef, Models, NewRun, Phase,
-    Pushed, ReviewStage, Run, RunKind, Scope, ScopeChoice, ScopeDecision, Store, UsageReport,
+    now_rfc3339, pull_request_text, usage_report, AgentOverride, ApprovalView, CoreError, Decision,
+    Depth, DriftProgress, DriftReport, Engine, Event, EventKind, FindingRef, Models, NewRun, Phase,
+    PullInfo, Pushed, ReviewStage, Run, RunKind, Scope, ScopeChoice, ScopeDecision, Store,
+    UsageReport,
 };
 use harness_workspace::{
-    branch_commit, list_remotes, push_branch, strip_credentials, web_links, PushReason, Remote,
-    WebLinks,
+    branch_commit, create_pull, find_pull, github_repo, list_remotes, push_branch,
+    strip_credentials, web_links, GhCli, GhError, GhReason, GitHubRepo, NewPull, PullRequest,
+    PushReason, Remote, WebLinks,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -47,7 +49,7 @@ const NO_SPECS: &str =
 const UNREADABLE_REPORT: &str = "No se pudo leer el último informe. Vuelve a comprobar.";
 const CLOSING: &str = "La aplicación se está cerrando y no acepta más trabajo.";
 const CLEAN_BUSY: &str = "Hay una ejecución en marcha en este proyecto. No se puede limpiar ahora.";
-const PUSH_BUSY: &str = "Ya se está subiendo la rama de esta ejecución.";
+const PUSH_BUSY: &str = "Ya hay una subida o una consulta a GitHub en marcha en esta ejecución.";
 const PUSH_WRONG_PHASE: &str = "Solo se puede subir la rama de una ejecución entregada.";
 const PUSH_SAVE_WAIT: Duration = Duration::from_secs(3);
 const PUSH_SAVE_RETRY: Duration = Duration::from_millis(100);
@@ -411,8 +413,78 @@ fn insert_push(inner: &Arc<Inner>, state: &mut State, id: &str) -> Result<PushGu
     })
 }
 
+/// Texto propuesto y destino de la pull request, antes de crearla.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestDraft {
+    pub title: String,
+    pub body: String,
+    pub repo: String,
+    pub base: String,
+    pub head: String,
+    pub problem: Option<PullRequestProblem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestProblem {
+    NotInstalled,
+}
+
+const PULL_TITLE_MAX: usize = 256;
+const PULL_BODY_MAX: usize = 60_000;
+const PULL_NOT_PUSHED: &str = "Sube antes la rama para crear la pull request.";
+const PULL_NOT_GITHUB: &str = "La rama no se ha subido a un repositorio de GitHub.";
+const PULL_MISSING: &str =
+    "GitHub no encuentra la pull request de esta rama. Se conserva lo último que se supo.";
+
+fn gh_cli(dirs: &SearchDirs) -> Option<GhCli> {
+    Some(GhCli {
+        program: locate("gh", dirs)?,
+        search_path: std::env::join_paths(dirs.as_slice()).ok()?,
+    })
+}
+
+fn gh_error(error: GhError, repo: &str) -> AppError {
+    let reason = match error.reason {
+        GhReason::NotInstalled => {
+            "No se encuentra la CLI de GitHub (gh). Instálala e inicia sesión con gh auth login."
+                .to_owned()
+        }
+        GhReason::Auth => {
+            "GitHub no reconoce tu sesión. Ejecuta gh auth login y vuelve a intentarlo.".to_owned()
+        }
+        GhReason::NoAccess => format!(
+            "Tu cuenta de GitHub no tiene acceso a {repo} o no puede crear pull requests ahí."
+        ),
+        GhReason::NoChanges => {
+            "La rama no tiene cambios respecto a la de destino, así que no hay nada que proponer."
+                .to_owned()
+        }
+        GhReason::BaseMissing => {
+            format!("La rama de destino no está en {repo}. Súbela y vuelve a intentarlo.")
+        }
+        GhReason::Network => {
+            "No se ha podido conectar con GitHub. Comprueba la red y vuelve a intentarlo."
+                .to_owned()
+        }
+        GhReason::TimedOut => "GitHub ha tardado demasiado en responder.".to_owned(),
+        GhReason::Cancelled => "Se ha cancelado la consulta a GitHub.".to_owned(),
+        GhReason::Other => "GitHub ha rechazado la petición.".to_owned(),
+    };
+    let detail = error.detail.trim();
+    if detail.is_empty() {
+        AppError::other(reason)
+    } else {
+        AppError::other(format!("{reason}\n{detail}"))
+    }
+}
+
 /// Enlace guardado en la ejecución para abrir la rama o la pull request.
 pub fn pushed_link(run: &Run, target: OpenTarget) -> Result<String, AppError> {
+    if let (OpenTarget::PullRequest, Some(info)) = (target, run.pull_request.as_ref()) {
+        return checked_link(&info.pull.url);
+    }
     let Some(pushed) = run.pushed.as_ref() else {
         return Err(AppError::other("Todavía no se ha subido la rama."));
     };
@@ -423,11 +495,15 @@ pub fn pushed_link(run: &Run, target: OpenTarget) -> Result<String, AppError> {
         OpenTarget::Branch => &links.branch,
         OpenTarget::PullRequest => &links.pull_request,
     };
+    checked_link(link)
+}
+
+fn checked_link(link: &str) -> Result<String, AppError> {
     if !link.starts_with("https://") || link.chars().any(|ch| ch.is_control() || ch.is_whitespace())
     {
         return Err(AppError::other("El enlace guardado no es válido."));
     }
-    Ok(link.clone())
+    Ok(link.to_owned())
 }
 
 fn push_reason_message(remote: &str, reason: PushReason) -> String {
@@ -1253,11 +1329,7 @@ impl RunManager {
         if run.phase != Phase::Delivered {
             return Err(AppError::wrong_phase(PUSH_WRONG_PHASE));
         }
-        let guard = {
-            let mut state = lock_state(&self.inner);
-            insert_push(&self.inner, &mut state, id)?
-        };
-        bump_changes(&self.inner);
+        let guard = self.start_push(id)?;
 
         let repo = run.project.repo.clone();
         let branch = format!("harness/{}", run.id);
@@ -1355,6 +1427,166 @@ impl RunManager {
             EventKind::Warning,
             &format!("La rama se ha subido a {remote}, pero no se pudo guardar: {detail}"),
         );
+    }
+
+    /// Ejecución entregada y repositorio de GitHub al que se subió su rama.
+    async fn github_target(&self, id: &str) -> Result<(Run, GitHubRepo), AppError> {
+        let run = self.inner.store.load(id)?;
+        if run.phase != Phase::Delivered {
+            return Err(AppError::wrong_phase(PULL_NOT_PUSHED));
+        }
+        let Some(pushed) = run.pushed.as_ref() else {
+            return Err(AppError::other(PULL_NOT_PUSHED));
+        };
+        let repo = list_remotes(&run.project.repo)
+            .await
+            .into_iter()
+            .find(|remote| remote.name == pushed.remote)
+            .and_then(|remote| github_repo(&remote.url))
+            .ok_or_else(|| AppError::other(PULL_NOT_GITHUB))?;
+        Ok((run, repo))
+    }
+
+    pub async fn pull_request_draft(
+        &self,
+        id: &str,
+        dirs: &SearchDirs,
+    ) -> Result<PullRequestDraft, AppError> {
+        let (run, repo) = self.github_target(id).await?;
+        let (title, body) = pull_request_text(&run);
+        Ok(PullRequestDraft {
+            title,
+            body,
+            repo: repo.slug(),
+            base: run.project.base_branch.clone(),
+            head: format!("harness/{}", run.id),
+            problem: gh_cli(dirs)
+                .is_none()
+                .then_some(PullRequestProblem::NotInstalled),
+        })
+    }
+
+    pub async fn create_pull_request(
+        &self,
+        id: &str,
+        title: &str,
+        body: &str,
+        draft: bool,
+        dirs: &SearchDirs,
+    ) -> Result<(), AppError> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().any(char::is_control) {
+            return Err(AppError::invalid_simple("Escribe el título en una línea."));
+        }
+        if title.chars().count() > PULL_TITLE_MAX || body.chars().count() > PULL_BODY_MAX {
+            return Err(AppError::invalid_simple(
+                "El título o la descripción son demasiado largos.",
+            ));
+        }
+        let (run, repo) = self.github_target(id).await?;
+        let slug = repo.slug();
+        let guard = self.start_push(id)?;
+        let result = match gh_cli(dirs) {
+            Some(cli) => {
+                let new = NewPull {
+                    head: format!("harness/{}", run.id),
+                    base: run.project.base_branch.clone(),
+                    title: title.to_owned(),
+                    body: body.to_owned(),
+                    draft,
+                };
+                let proc_dir = self.inner.store.procs_dir(id).ok();
+                create_pull(&cli, &repo, new, &guard.token, proc_dir.as_deref()).await
+            }
+            None => Err(GhError {
+                reason: GhReason::NotInstalled,
+                detail: String::new(),
+            }),
+        };
+        match result {
+            Ok(pull) => {
+                let message = format!("Pull request #{} de {slug} creada o enlazada", pull.number);
+                self.save_pull(id, pull, &slug, Some(&message)).await
+            }
+            Err(error) => {
+                let error = gh_error(error, &slug);
+                let reason = error.message.lines().next().unwrap_or_default().to_owned();
+                let _ = self
+                    .inner
+                    .store
+                    .append_event(id, EventKind::Warning, &reason);
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn refresh_pull_request(&self, id: &str, dirs: &SearchDirs) -> Result<(), AppError> {
+        let (run, repo) = self.github_target(id).await?;
+        let slug = repo.slug();
+        let guard = self.start_push(id)?;
+        let cli = gh_cli(dirs).ok_or_else(|| {
+            gh_error(
+                GhError {
+                    reason: GhReason::NotInstalled,
+                    detail: String::new(),
+                },
+                &slug,
+            )
+        })?;
+        let proc_dir = self.inner.store.procs_dir(id).ok();
+        let head = format!("harness/{}", run.id);
+        let found = find_pull(&cli, &repo, &head, &guard.token, proc_dir.as_deref())
+            .await
+            .map_err(|error| gh_error(error, &slug))?
+            .ok_or_else(|| AppError::other(PULL_MISSING))?;
+        self.save_pull(id, found, &slug, None).await
+    }
+
+    fn start_push(&self, id: &str) -> Result<PushGuard, AppError> {
+        let guard = {
+            let mut state = lock_state(&self.inner);
+            insert_push(&self.inner, &mut state, id)?
+        };
+        bump_changes(&self.inner);
+        Ok(guard)
+    }
+
+    async fn save_pull(
+        &self,
+        id: &str,
+        pull: PullRequest,
+        repo: &str,
+        event: Option<&str>,
+    ) -> Result<(), AppError> {
+        let checked_at = now_rfc3339().map_err(AppError::from)?;
+        let deadline = Instant::now() + PUSH_SAVE_WAIT;
+        let lock = loop {
+            match self.inner.store.lock(id) {
+                Err(CoreError::Busy) if Instant::now() < deadline => {
+                    tokio::time::sleep(PUSH_SAVE_RETRY).await;
+                }
+                other => break other,
+            }
+        };
+        let url = pull.url.clone();
+        let saved = lock.and_then(|_lock| {
+            let mut run = self.inner.store.load(id)?;
+            run.pull_request = Some(PullInfo {
+                pull,
+                repo: repo.to_owned(),
+                checked_at,
+            });
+            self.inner.store.save(&run)?;
+            if let Some(event) = event {
+                self.inner.store.append_event(id, EventKind::Info, event)?;
+            }
+            Ok(())
+        });
+        saved.map_err(|err| {
+            AppError::other(format!(
+                "La pull request está en {url}, pero no se pudo guardar en la app.\n{err}"
+            ))
+        })
     }
 
     pub async fn resolve_pushed_link(
@@ -4621,6 +4853,230 @@ mod tests {
             .iter()
             .all(|event| !event.message.contains("usuario") && !event.message.contains("token")));
         std::env::set_var("PATH", original_path);
+    }
+
+    struct FakeGh {
+        dir: PathBuf,
+        dirs: SearchDirs,
+    }
+
+    impl FakeGh {
+        fn new(env: &TestEnv, name: &str, script: &str) -> Self {
+            let dir = env.tmp_path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let gh = Self {
+                dirs: SearchDirs::new(vec![
+                    dir.clone(),
+                    PathBuf::from("/bin"),
+                    PathBuf::from("/usr/bin"),
+                ]),
+                dir,
+            };
+            gh.script(script);
+            gh
+        }
+
+        fn script(&self, script: &str) {
+            let path = self.dir.join("gh");
+            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn pull_json(state: &str, conclusion: &str) -> String {
+        json!([{
+            "number": 7,
+            "url": "https://github.com/O/R/pull/7",
+            "state": state,
+            "isDraft": false,
+            "isCrossRepository": false,
+            "statusCheckRollup": [
+                {"name": "lint", "status": "COMPLETED", "conclusion": conclusion}
+            ]
+        }])
+        .to_string()
+    }
+
+    async fn pushed_to(env: &TestEnv, url: &str) -> String {
+        let (_, id, commit) = delivered_run(env).await;
+        git_ok(&env.repo, &["remote", "add", "origin", url]);
+        let mut run = env.store.load(&id).unwrap();
+        run.pushed = Some(Pushed {
+            remote: "origin".to_owned(),
+            commit,
+            at: now_rfc3339().unwrap(),
+            links: web_links(url, &format!("harness/{id}"), "main"),
+        });
+        env.store.save(&run).unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn pull_request_se_crea_se_guarda_y_se_actualiza() {
+        let env = TestEnv::new();
+        let id = pushed_to(&env, "https://usuario:token@github.com/O/R.git").await;
+        let gh = FakeGh::new(&env, "gh-falso", "exit 0");
+
+        let draft = commands::pull_request_draft(&env.manager, &id, &gh.dirs)
+            .await
+            .unwrap();
+        assert_eq!(draft.repo, "O/R");
+        assert_eq!(draft.base, "main");
+        assert_eq!(draft.head, format!("harness/{id}"));
+        assert_eq!(draft.problem, None);
+        let missing = SearchDirs::new(vec![env.tmp_path().join("vacia")]);
+        let draft = commands::pull_request_draft(&env.manager, &id, &missing)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&draft).unwrap()["problem"],
+            json!("notInstalled")
+        );
+
+        // La lista solo la encuentra después de crearla.
+        gh.script(&format!(
+            "if [ \"$2\" = create ]; then\n  printf '%s\\n' \"$@\" > {0}/args; cat > {0}/body\n  echo https://github.com/O/R/pull/7\nelif [ -f {0}/args ]; then\n  echo {1}\nelse\n  echo '[]'\nfi",
+            shell_quote(&gh.dir.to_string_lossy()),
+            shell_quote(&pull_json("OPEN", "SUCCESS"))
+        ));
+        let changes = env.manager.subscribe_changes();
+        commands::create_pull_request(
+            &env.manager,
+            &id,
+            " Título ",
+            "Cuerpo\ncon líneas",
+            true,
+            &gh.dirs,
+        )
+        .await
+        .unwrap();
+        assert!(changes.has_changed().unwrap());
+        let args = fs::read_to_string(gh.dir.join("args")).unwrap();
+        assert!(args.lines().any(|line| line == "--title=Título"));
+        assert!(args.lines().any(|line| line == "--draft"));
+        assert_eq!(
+            fs::read_to_string(gh.dir.join("body")).unwrap(),
+            "Cuerpo\ncon líneas"
+        );
+        let info = env.store.load(&id).unwrap().pull_request.unwrap();
+        assert_eq!(
+            (
+                info.pull.number,
+                info.pull.checks.passed,
+                info.repo.as_str()
+            ),
+            (7, 1, "O/R")
+        );
+        assert_eq!(
+            env.manager
+                .resolve_pushed_link(&id, OpenTarget::PullRequest)
+                .await
+                .unwrap(),
+            "https://github.com/O/R/pull/7"
+        );
+
+        gh.script(&format!(
+            "echo {}",
+            shell_quote(&pull_json("MERGED", "FAILURE"))
+        ));
+        let events = env.store.events(&id).unwrap().len();
+        commands::refresh_pull_request(&env.manager, &id, &gh.dirs)
+            .await
+            .unwrap();
+        let info = env.store.load(&id).unwrap().pull_request.unwrap();
+        assert_eq!(info.pull.state, harness_workspace::PullState::Merged);
+        assert_eq!(info.pull.checks.failed, ["lint"]);
+        assert_eq!(env.store.events(&id).unwrap().len(), events);
+
+        gh.script("echo '[]'");
+        let err = commands::refresh_pull_request(&env.manager, &id, &gh.dirs)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, PULL_MISSING);
+        assert_eq!(
+            env.store.load(&id).unwrap().pull_request.unwrap(),
+            info,
+            "se conserva lo último"
+        );
+    }
+
+    #[tokio::test]
+    async fn pull_request_explica_los_fallos_y_no_guarda_nada() {
+        let env = TestEnv::new();
+        let id = pushed_to(&env, "git@github.com:O/R.git").await;
+        let gh = FakeGh::new(
+            &env,
+            "gh-falso",
+            "echo 'To get started, please run: gh auth login' >&2; exit 4",
+        );
+        for (title, body) in [
+            ("  ", String::new()),
+            ("dos\nlíneas", String::new()),
+            ("largo", "x".repeat(60_001)),
+        ] {
+            let err =
+                commands::create_pull_request(&env.manager, &id, title, &body, false, &gh.dirs)
+                    .await
+                    .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Invalid);
+        }
+        let err = commands::create_pull_request(&env.manager, &id, "T", "", false, &gh.dirs)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.message.lines().next().unwrap(),
+            "GitHub no reconoce tu sesión. Ejecuta gh auth login y vuelve a intentarlo."
+        );
+        assert!(err.message.lines().count() > 1);
+        assert!(env.store.load(&id).unwrap().pull_request.is_none());
+        let last = env.store.events(&id).unwrap().pop().unwrap();
+        assert_eq!(last.kind, EventKind::Warning);
+        assert!(!last.message.contains('\n'));
+
+        let started = gh.dir.join("empezado");
+        gh.script(&format!(
+            "touch {}; exec sleep 30",
+            shell_quote(&started.to_string_lossy())
+        ));
+        let manager = env.manager.clone();
+        let (task_id, dirs) = (id.clone(), gh.dirs.clone());
+        let task = tokio::spawn(async move {
+            commands::create_pull_request(&manager, &task_id, "T", "", false, &dirs).await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("gh debe arrancar");
+        let busy = commands::create_pull_request(&env.manager, &id, "T", "", false, &gh.dirs)
+            .await
+            .unwrap_err();
+        assert_eq!(busy.code, ErrorCode::Busy);
+        let manager = env.manager.clone();
+        tokio::task::spawn_blocking(move || manager.shutdown(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert!(task.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn pull_request_solo_con_la_rama_en_github() {
+        let env = TestEnv::new();
+        let id = pushed_to(&env, "git@gitlab.com:O/R.git").await;
+        let gh = FakeGh::new(&env, "gh-falso", "exit 0");
+        let err = commands::pull_request_draft(&env.manager, &id, &gh.dirs)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, PULL_NOT_GITHUB);
+        let mut run = env.store.load(&id).unwrap();
+        run.pushed = None;
+        env.store.save(&run).unwrap();
+        let err = commands::pull_request_draft(&env.manager, &id, &gh.dirs)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, PULL_NOT_PUSHED);
     }
 
     async fn puente_subida_con_otra_ejecucion() {
