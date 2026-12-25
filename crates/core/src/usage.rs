@@ -129,8 +129,12 @@ fn add_call(models: &mut Vec<ModelUsage>, call: &CallRecord) {
     entry.duration_ms = entry.duration_ms.saturating_add(call.duration_ms);
 }
 
-fn choice_key(choice: &ModelChoice) -> (String, &str) {
-    (choice.cli.to_string(), &choice.model)
+fn choice_key(choice: &ModelChoice) -> (String, &str, Option<&str>) {
+    (
+        choice.cli.to_string(),
+        &choice.model,
+        choice.effort.as_deref(),
+    )
 }
 
 fn role_order(role: Role) -> u8 {
@@ -230,6 +234,7 @@ mod tests {
         ModelChoice {
             cli: ExecCli::OpenCode,
             model: "opencode-go/flash".to_owned(),
+            effort: None,
         }
     }
 
@@ -237,6 +242,7 @@ mod tests {
         ModelChoice {
             cli: ExecCli::Claude,
             model: "claude-fuerte".to_owned(),
+            effort: None,
         }
     }
 
@@ -348,5 +354,74 @@ mod tests {
         assert_eq!(report.mixed_runs, 0);
         assert_eq!(report.implementers.len(), 1);
         assert_eq!(report.implementers[0].choice, weak());
+    }
+
+    #[test]
+    fn dos_esfuerzos_del_mismo_modelo_tienen_filas_distintas() {
+        let low = ModelChoice {
+            effort: Some("low".to_owned()),
+            ..weak()
+        };
+        let high = ModelChoice {
+            effort: Some("high".to_owned()),
+            ..weak()
+        };
+        let models = Models {
+            implementer: low.clone(),
+            ..Models::default()
+        };
+        let run_low = run(
+            models.clone(),
+            vec![attempt(&low, &low, 1, false, true)],
+            vec![call(&low, true)],
+        );
+        let mut models_high = models;
+        models_high.implementer = high.clone();
+        let run_high = run(
+            models_high,
+            vec![attempt(&high, &high, 1, false, true)],
+            vec![call(&high, true)],
+        );
+
+        let report = usage_report(&[run_low, run_high], &[]);
+
+        assert_eq!(report.mixed_runs, 0);
+        assert_eq!(report.implementers.len(), 2);
+        assert!(report.implementers.iter().any(|entry| entry.choice == low));
+        assert!(report.implementers.iter().any(|entry| entry.choice == high));
+        assert_eq!(
+            report
+                .models
+                .iter()
+                .filter(|entry| entry.role == Role::Implementer)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn cambio_de_esfuerzo_a_medias_hace_mixta_la_ejecucion() {
+        let low = ModelChoice {
+            effort: Some("low".to_owned()),
+            ..weak()
+        };
+        let high = ModelChoice {
+            effort: Some("high".to_owned()),
+            ..weak()
+        };
+        let models = Models {
+            implementer: high.clone(),
+            ..Models::default()
+        };
+        let run = run(
+            models,
+            vec![attempt(&high, &high, 1, false, true)],
+            vec![call(&low, false), call(&high, true)],
+        );
+
+        let report = usage_report(&[run], &[]);
+
+        assert_eq!(report.mixed_runs, 1);
+        assert!(report.implementers.is_empty());
     }
 }

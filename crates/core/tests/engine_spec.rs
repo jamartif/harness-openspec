@@ -836,6 +836,7 @@ async fn modelo_no_disponible_pide_ayuda_y_retry_usa_el_nuevo() {
         drafter: ModelChoice {
             cli: ExecCli::OpenCode,
             model: "otro-modelo".to_owned(),
+            effort: None,
         },
         reviewer: harness_core::Models::default().reviewer,
         implementer: harness_core::Models::default().implementer,

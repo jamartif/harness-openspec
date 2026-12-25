@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use harness_agents::valid_effort;
 use harness_core::{
     new_id, suggest, suggest_wants, Check, Models, ProjectConfig, Store, DEFAULT_CHECK_TIMEOUT_SECS,
 };
@@ -470,8 +471,20 @@ pub(crate) fn normalize_models(models: &mut Models, fields: &mut BTreeMap<String
             continue;
         };
         choice.model = choice.model.trim().to_owned();
+        choice.effort = choice
+            .effort
+            .take()
+            .map(|effort| effort.trim().to_owned())
+            .filter(|effort| !effort.is_empty());
+        let key = format!("models.{role}");
         if choice.model.is_empty() {
-            fields.insert(format!("models.{role}"), "Elige un modelo.".to_owned());
+            fields.insert(key, "Elige un modelo.".to_owned());
+        } else if choice
+            .effort
+            .as_deref()
+            .is_some_and(|effort| !valid_effort(effort))
+        {
+            fields.insert(key, "Elige otro esfuerzo.".to_owned());
         }
     }
     if models.escalation.as_ref() == Some(&models.implementer)
@@ -479,7 +492,7 @@ pub(crate) fn normalize_models(models: &mut Models, fields: &mut BTreeMap<String
     {
         fields.insert(
             "models.escalation".to_owned(),
-            "Elige un modelo distinto del que implementa.".to_owned(),
+            "Elige un modelo distinto del que implementa, o el mismo con otro esfuerzo.".to_owned(),
         );
     }
 }
@@ -1340,7 +1353,7 @@ mod tests {
         let fields = err.fields.unwrap();
         assert_eq!(
             fields["models.escalation"],
-            "Elige un modelo distinto del que implementa."
+            "Elige un modelo distinto del que implementa, o el mismo con otro esfuerzo."
         );
         assert_eq!(
             fields["tokenLimit"],
@@ -1361,5 +1374,86 @@ mod tests {
         let updated = store.update(valid).await.unwrap();
         assert_eq!(updated.models.escalation.unwrap().model, "fuerte");
         assert_eq!(updated.config.token_limit, Some(10_000));
+    }
+
+    #[tokio::test]
+    async fn esfuerzos_se_validan_normalizan_y_refuerzo_admite_otro_esfuerzo() {
+        let env = TestEnv::new();
+        let store = ProjectStore::new(&env.root);
+        let project = store.add(env.repo.to_str().unwrap()).await.unwrap().project;
+
+        let mut invalid = project.clone();
+        invalid.models.drafter.effort = Some("  --alto".to_owned());
+        invalid.models.reviewer.effort = Some("ALTO".to_owned());
+        invalid.models.implementer.effort = Some("a".repeat(33));
+        let err = store.update(invalid).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        let fields = err.fields.expect("campos");
+        for role in ["drafter", "reviewer", "implementer"] {
+            assert_eq!(
+                fields.get(&format!("models.{role}")).map(String::as_str),
+                Some("Elige otro esfuerzo."),
+                "{fields:?}"
+            );
+        }
+        assert_eq!(fields.len(), 3);
+
+        let mut valid = project.clone();
+        valid.models.drafter.effort = Some(" high ".to_owned());
+        valid.models.reviewer.effort = Some("   ".to_owned());
+        valid.models.implementer.effort = Some("low".to_owned());
+        let mut escalation = valid.models.implementer.clone();
+        escalation.effort = Some("high".to_owned());
+        valid.models.escalation = Some(escalation.clone());
+        let saved = store.update(valid).await.unwrap();
+        assert_eq!(saved.models.drafter.effort.as_deref(), Some("high"));
+        assert_eq!(saved.models.reviewer.effort, None);
+        assert_eq!(saved.models.escalation, Some(escalation.clone()));
+        assert_eq!(saved.models.effective_escalation(), Some(&escalation));
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap()["models"]["reviewer"],
+            json!({"cli": "claude", "model": "claude-opus-5-6"})
+        );
+
+        let mut same = saved.clone();
+        same.models.escalation = Some(saved.models.implementer.clone());
+        let err = store.update(same).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(
+            err.fields.unwrap()["models.escalation"],
+            "Elige un modelo distinto del que implementa, o el mismo con otro esfuerzo."
+        );
+    }
+
+    #[test]
+    fn projects_json_antiguo_sin_esfuerzo_se_lee_y_se_guarda_sin_el_campo() {
+        let root = tempdir().unwrap();
+        let store = ProjectStore::new(root.path());
+        let literal = r#"[
+            {
+                "id": "20261224-101112-a1b2",
+                "name": "Viejo",
+                "config": {
+                    "repo": "/tmp/proyecto",
+                    "baseBranch": "main",
+                    "setup": [],
+                    "checks": [],
+                    "checkTimeoutSecs": 1800
+                },
+                "models": {
+                    "drafter": {"cli": "claude", "model": "d"},
+                    "reviewer": {"cli": "claude", "model": "r"},
+                    "implementer": {"cli": "opencode", "model": "i"}
+                }
+            }
+        ]"#;
+        fs::write(store.path(), literal).unwrap();
+        let projects = store.list().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].models.drafter.effort, None);
+        assert_eq!(projects[0].models.reviewer.effort, None);
+        assert_eq!(projects[0].models.implementer.effort, None);
+        let saved = serde_json::to_string(&projects[0]).unwrap();
+        assert!(!saved.contains("effort"));
     }
 }

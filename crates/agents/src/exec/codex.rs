@@ -52,7 +52,12 @@ pub(crate) fn root_for_program(program: &Path) -> PathBuf {
 }
 
 /// Argumentos exactos de Codex.
-pub(crate) fn build_args(access: Access, model: &str, d: &Path) -> Vec<OsString> {
+pub(crate) fn build_args(
+    access: Access,
+    model: &str,
+    effort: Option<&str>,
+    d: &Path,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "exec",
         "--json",
@@ -67,7 +72,7 @@ pub(crate) fn build_args(access: Access, model: &str, d: &Path) -> Vec<OsString>
     .collect();
     args.push(OsString::from("-m"));
     args.push(OsString::from(model));
-    for config in [
+    let mut configs = vec![
         r#"default_permissions="harness""#.to_owned(),
         format!(
             "permissions.harness.filesystem={}",
@@ -78,7 +83,11 @@ pub(crate) fn build_args(access: Access, model: &str, d: &Path) -> Vec<OsString>
         "project_doc_max_bytes=0".to_owned(),
         "skills.include_instructions=false".to_owned(),
         r#"web_search="disabled""#.to_owned(),
-    ] {
+    ];
+    if let Some(effort) = effort {
+        configs.push(format!(r#"model_reasoning_effort="{effort}""#));
+    }
+    for config in configs {
         args.push(OsString::from("-c"));
         args.push(OsString::from(config));
     }
@@ -291,7 +300,7 @@ mod tests {
             .collect()
     }
 
-    fn expected_args(access: Access, model: &str, d: &str) -> Vec<String> {
+    fn expected_args(access: Access, model: &str, effort: Option<&str>, d: &str) -> Vec<String> {
         let mode = match access {
             Access::ReadOnly => "read",
             Access::EditFiles => "write",
@@ -330,6 +339,18 @@ mod tests {
                 "skills.include_instructions=false",
                 "-c",
                 "web_search=\"disabled\"",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        if let Some(effort) = effort {
+            args.extend([
+                "-c".to_owned(),
+                format!(r#"model_reasoning_effort="{effort}""#),
+            ]);
+        }
+        args.extend(
+            [
                 "--disable",
                 "apps",
                 "--disable",
@@ -358,12 +379,16 @@ mod tests {
     fn argumentos_exactos_solo_lectura_y_edicion() {
         let d = Path::new("/ruta/codex");
         assert_eq!(
-            args_as_strings(build_args(Access::ReadOnly, "gpt-5.6", d)),
-            expected_args(Access::ReadOnly, "gpt-5.6", "/ruta/codex")
+            args_as_strings(build_args(Access::ReadOnly, "gpt-5.6", None, d)),
+            expected_args(Access::ReadOnly, "gpt-5.6", None, "/ruta/codex")
         );
         assert_eq!(
-            args_as_strings(build_args(Access::EditFiles, "auto", d)),
-            expected_args(Access::EditFiles, "auto", "/ruta/codex")
+            args_as_strings(build_args(Access::EditFiles, "auto", None, d)),
+            expected_args(Access::EditFiles, "auto", None, "/ruta/codex")
+        );
+        assert_eq!(
+            args_as_strings(build_args(Access::EditFiles, "auto", Some("high"), d)),
+            expected_args(Access::EditFiles, "auto", Some("high"), "/ruta/codex")
         );
     }
 

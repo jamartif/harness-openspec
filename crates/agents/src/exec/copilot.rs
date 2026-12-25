@@ -11,7 +11,12 @@ use super::{
 };
 
 /// Argumentos exactos de Copilot según el acceso.
-pub(crate) fn build_args(access: Access, model: &str, usage_file: &Path) -> Vec<OsString> {
+pub(crate) fn build_args(
+    access: Access,
+    model: &str,
+    effort: Option<&str>,
+    usage_file: &Path,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "--model",
         model,
@@ -59,6 +64,10 @@ pub(crate) fn build_args(access: Access, model: &str, usage_file: &Path) -> Vec<
     }
     for rule in ["read(.env)", "read(.env.*)", "write(.env)", "write(.env.*)"] {
         args.push(OsString::from(rule));
+    }
+    if let Some(effort) = effort {
+        args.push(OsString::from("--reasoning-effort"));
+        args.push(OsString::from(effort));
     }
     args
 }
@@ -319,7 +328,7 @@ mod tests {
             .collect()
     }
 
-    fn expected_args(access: Access, usage: &str) -> Vec<String> {
+    fn expected_args(access: Access, effort: Option<&str>, usage: &str) -> Vec<String> {
         let mut args = vec![
             "--model",
             "auto",
@@ -355,6 +364,9 @@ mod tests {
             args.push("write");
         }
         args.extend(["read(.env)", "read(.env.*)", "write(.env)", "write(.env.*)"]);
+        if let Some(effort) = effort {
+            args.extend(["--reasoning-effort", effort]);
+        }
         args.into_iter().map(str::to_owned).collect()
     }
 
@@ -394,12 +406,16 @@ mod tests {
     fn argumentos_exactos_solo_lectura_y_edicion() {
         let usage = Path::new("/temporal/uso/usage.json");
         assert_eq!(
-            args_as_strings(build_args(Access::ReadOnly, "auto", usage)),
-            expected_args(Access::ReadOnly, "/temporal/uso/usage.json")
+            args_as_strings(build_args(Access::ReadOnly, "auto", None, usage)),
+            expected_args(Access::ReadOnly, None, "/temporal/uso/usage.json")
         );
         assert_eq!(
-            args_as_strings(build_args(Access::EditFiles, "auto", usage)),
-            expected_args(Access::EditFiles, "/temporal/uso/usage.json")
+            args_as_strings(build_args(Access::EditFiles, "auto", None, usage)),
+            expected_args(Access::EditFiles, None, "/temporal/uso/usage.json")
+        );
+        assert_eq!(
+            args_as_strings(build_args(Access::ReadOnly, "auto", Some("high"), usage)),
+            expected_args(Access::ReadOnly, Some("high"), "/temporal/uso/usage.json")
         );
     }
 

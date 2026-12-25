@@ -42,10 +42,10 @@ Opciones:
   --docs CARPETA          Carpeta de documentos del proyecto; se puede repetir.
   --data DIR              Carpeta de datos. Por omisión:
                           ~/Library/Application Support/harness-openspec-cli
-  --drafter cli:modelo    Agente que redacta la propuesta.
-  --reviewer cli:modelo   Agente que revisa la propuesta y el diff.
-  --implementer cli:modelo Agente que implementa las tareas.
-  --escalation cli:modelo Modelo de refuerzo: un tercer intento tras dos fallos.
+  --drafter cli:modelo[#esfuerzo]    Agente que redacta la propuesta.
+  --reviewer cli:modelo[#esfuerzo]   Agente que revisa la propuesta y el diff.
+  --implementer cli:modelo[#esfuerzo] Agente que implementa las tareas.
+  --escalation cli:modelo[#esfuerzo] Modelo de refuerzo: un tercer intento tras dos fallos.
   --token-limit N         Parar al llegar a N tokens; r permite seguir.
                           Las CLI admitidas son claude, codex, copilot y opencode.
   --resume <id>           Reanuda una ejecución guardada; requiere --data.
@@ -1327,8 +1327,12 @@ fn print_usage(run: &Run) {
             None => "desconocido".to_owned(),
         };
         let state = if call.ok { "ok" } else { "fallida" };
+        let effort = match &call.choice.effort {
+            Some(effort) => format!(", esfuerzo {}", clean(effort)),
+            None => String::new(),
+        };
         println!(
-            "  - función: {role} | CLI: {} | modelo: {} | duración: {} ms | tokens: {tokens} | coste: {cost} | estado: {state}",
+            "  - función: {role} | CLI: {} | modelo: {}{effort} | duración: {} ms | tokens: {tokens} | coste: {cost} | estado: {state}",
             call.choice.cli,
             clean(&call.choice.model),
             call.duration_ms

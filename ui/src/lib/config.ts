@@ -1,6 +1,7 @@
 import { CLI_NAMES } from './api';
 import type { Check, ExecCli, ModelChoice, Models, Project } from './api';
 import { clearProjectDraft, getProjectDraft } from './drafts';
+import { normalizeEffort } from './effort';
 
 export const CONFIG_DRAFT_FIELD = 'config';
 
@@ -35,12 +36,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+function copyChoice(choice: ModelChoice): ModelChoice {
+  const effort = normalizeEffort(choice.effort);
+  return effort === null
+    ? { cli: choice.cli, model: choice.model }
+    : { cli: choice.cli, model: choice.model, effort };
+}
+
 export function cloneModels(models: Models): Models {
   return {
-    drafter: { ...models.drafter },
-    reviewer: { ...models.reviewer },
-    implementer: { ...models.implementer },
-    escalation: models.escalation ? { ...models.escalation } : null,
+    drafter: copyChoice(models.drafter),
+    reviewer: copyChoice(models.reviewer),
+    implementer: copyChoice(models.implementer),
+    escalation: models.escalation ? copyChoice(models.escalation) : null,
   };
 }
 
@@ -96,7 +104,10 @@ function parseChoice(value: unknown): ModelChoice | null {
   if (!isRecord(value)) return null;
   if (!isExecCli(value.cli)) return null;
   if (typeof value.model !== 'string') return null;
-  return { cli: value.cli, model: value.model };
+  const effort = normalizeEffort(value.effort);
+  return effort === null
+    ? { cli: value.cli, model: value.model }
+    : { cli: value.cli, model: value.model, effort };
 }
 
 function parseStringList(value: unknown): string[] | null {
@@ -182,8 +193,14 @@ export function readConfigDraft(projectId: string): ConfigFormState | null {
 
 function choiceSignature(
   choice: ModelChoice | null | undefined,
-): ModelChoice | null {
-  return choice ? { cli: choice.cli, model: choice.model } : null;
+): { cli: ExecCli; model: string; effort: string | null } | null {
+  return choice
+    ? {
+        cli: choice.cli,
+        model: choice.model,
+        effort: normalizeEffort(choice.effort),
+      }
+    : null;
 }
 
 export function formSignature(form: ConfigFormState): string {
@@ -199,18 +216,9 @@ export function formSignature(form: ConfigFormState): string {
     documents: form.documents,
     documentExclusions: form.documentExclusions,
     models: {
-      drafter: {
-        cli: form.models.drafter.cli,
-        model: form.models.drafter.model,
-      },
-      reviewer: {
-        cli: form.models.reviewer.cli,
-        model: form.models.reviewer.model,
-      },
-      implementer: {
-        cli: form.models.implementer.cli,
-        model: form.models.implementer.model,
-      },
+      drafter: choiceSignature(form.models.drafter),
+      reviewer: choiceSignature(form.models.reviewer),
+      implementer: choiceSignature(form.models.implementer),
       escalation: choiceSignature(form.models.escalation),
     },
     tokenLimit: formTokenLimit(form),
@@ -234,18 +242,9 @@ export function projectSignature(source: Project): string {
       ? source.config.documentExclusions
       : [],
     models: {
-      drafter: {
-        cli: source.models.drafter.cli,
-        model: source.models.drafter.model,
-      },
-      reviewer: {
-        cli: source.models.reviewer.cli,
-        model: source.models.reviewer.model,
-      },
-      implementer: {
-        cli: source.models.implementer.cli,
-        model: source.models.implementer.model,
-      },
+      drafter: choiceSignature(source.models.drafter),
+      reviewer: choiceSignature(source.models.reviewer),
+      implementer: choiceSignature(source.models.implementer),
       escalation: choiceSignature(source.models.escalation),
     },
     tokenLimit: source.config.tokenLimit ?? null,

@@ -30,6 +30,7 @@
     secondsFromMinutes,
     type ConfigFormState,
   } from './config';
+  import { normalizeEffort } from './effort';
   import { mergeSuggestions } from './suggestions';
   import { unreadableReasonText } from './knowledge';
   import ConfirmDialog from './ConfirmDialog.svelte';
@@ -453,8 +454,11 @@
     key: 'drafter' | 'reviewer' | 'implementer',
     choice: ModelChoice,
   ) {
-    form.models[key].cli = choice.cli;
-    form.models[key].model = choice.model;
+    const effort = normalizeEffort(choice.effort);
+    form.models[key] =
+      effort === null
+        ? { cli: choice.cli, model: choice.model }
+        : { cli: choice.cli, model: choice.model, effort };
   }
 
   function discardChanges() {
@@ -967,6 +971,7 @@
                     errorId={errorId(key)}
                     cliId={`settings-cli-${role.key}`}
                     modelId={`settings-model-${role.key}`}
+                    effortId={`settings-effort-${role.key}`}
                     hideLabels
                     disabled={saving}
                     onChange={(choice) => updateModel(role.key, choice)}

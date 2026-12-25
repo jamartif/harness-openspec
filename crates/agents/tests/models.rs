@@ -29,9 +29,32 @@ impl Fake {
         self.set_response(name, stdout, stderr);
         let sleep = if sleep_after { "/bin/sleep 30\n" } else { "" };
         let file = |suffix: &str| shell_quote(&self.out.join(format!("{name}.{suffix}")));
+        let opencode_guard = if name == "opencode" {
+            format!(
+                concat!(
+                    "if [ \"$1\" = 'serve' ]; then\n",
+                    "  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > {serve_args}\n",
+                    "  /usr/bin/env > {serve_env}\n",
+                    "  exit 0\n",
+                    "fi\n",
+                    "if [ \"$1\" = 'api' ]; then\n",
+                    "  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > {api_args}\n",
+                    "  /usr/bin/env > {api_env}\n",
+                    "  exit 1\n",
+                    "fi\n",
+                ),
+                serve_args = shell_quote(&self.out.join("opencode.serve.args.txt")),
+                serve_env = shell_quote(&self.out.join("opencode.serve.env.txt")),
+                api_args = shell_quote(&self.out.join("opencode.api.args.txt")),
+                api_env = shell_quote(&self.out.join("opencode.api.env.txt")),
+            )
+        } else {
+            String::new()
+        };
         let script = format!(
             concat!(
                 "#!/bin/sh\n",
+                "{opencode_guard}",
                 "for a in \"$@\"; do\n",
                 "  printf '%s\\n' \"$a\"\n",
                 "done > {args}\n",
@@ -77,6 +100,7 @@ impl Fake {
             stderr = file("stderr.txt"),
             sleep = sleep,
             code = code,
+            opencode_guard = opencode_guard,
         );
         self.write_script(name, &script);
     }
@@ -196,6 +220,22 @@ fn model(id: &str, name: &str) -> ModelOption {
     ModelOption {
         id: id.to_owned(),
         name: name.to_owned(),
+        efforts: None,
+        default_effort: None,
+    }
+}
+
+fn model_with_efforts(
+    id: &str,
+    name: &str,
+    efforts: Option<&[&str]>,
+    default_effort: Option<&str>,
+) -> ModelOption {
+    ModelOption {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        efforts: efforts.map(|levels| levels.iter().map(|level| (*level).to_owned()).collect()),
+        default_effort: default_effort.map(str::to_owned),
     }
 }
 
@@ -222,7 +262,12 @@ async fn claude_argumentos_entrada_estandar_entorno_y_directorio_vacio() {
         result[0],
         CliModels {
             cli: ExecCli::Claude,
-            models: vec![model("claude-haiku-5-5", "Haiku 5.5")],
+            models: vec![model_with_efforts(
+                "claude-haiku-5-5",
+                "Haiku 5.5",
+                Some(&[]),
+                None
+            )],
             problem: None,
         }
     );
@@ -354,8 +399,8 @@ async fn claude_con_fake_salta_lineas_previas_y_aplica_default_y_duplicados() {
     assert_eq!(
         result[0].models,
         [
-            model("claude-sonnet-5-6", "Sonnet"),
-            model("claude-opus-5-6", "claude-opus-5-6"),
+            model_with_efforts("claude-sonnet-5-6", "Sonnet", Some(&[]), None),
+            model_with_efforts("claude-opus-5-6", "claude-opus-5-6", Some(&[]), None),
         ]
     );
     assert_eq!(result[0].problem, None);
@@ -551,7 +596,15 @@ async fn consulta_las_dos_cli_a_la_vez() {
     assert!(start.elapsed() < Duration::from_secs(1));
     assert_eq!(result[0].problem, None);
     assert_eq!(result[3].problem, None);
-    assert_eq!(result[0].models, [model("claude-haiku-5-5", "Haiku")]);
+    assert_eq!(
+        result[0].models,
+        [model_with_efforts(
+            "claude-haiku-5-5",
+            "Haiku",
+            Some(&[]),
+            None
+        )]
+    );
     assert_eq!(
         result[3].models,
         [model("proveedor/modelo", "proveedor/modelo")]
@@ -575,7 +628,15 @@ async fn usa_la_primera_version_instalada_como_al_hacer_el_trabajo() {
 
     let dirs = SearchDirs::new(vec![primero.bin.clone(), segundo.bin.clone()]);
     let result = list_models(&dirs, TIMEOUT).await;
-    assert_eq!(result[0].models, [model("claude-primera", "Primera")]);
+    assert_eq!(
+        result[0].models,
+        [model_with_efforts(
+            "claude-primera",
+            "Primera",
+            Some(&[]),
+            None
+        )]
+    );
     assert!(primero.ran("claude"));
     assert!(!segundo.ran("claude"));
 }
@@ -594,7 +655,12 @@ async fn json_serializado_usa_camel_case_y_problem_null() {
         json!([
             {
                 "cli": "claude",
-                "models": [{"id": "claude-haiku-5-5", "name": "Haiku 5.5"}],
+                "models": [{
+                    "id": "claude-haiku-5-5",
+                    "name": "Haiku 5.5",
+                    "efforts": [],
+                    "defaultEffort": null
+                }],
                 "problem": null
             },
             {
@@ -641,7 +707,15 @@ async fn datos_de_la_cuenta_no_aparecen_en_el_resultado_ni_en_errores() {
     let serialized = serde_json::to_string(&result).unwrap();
     assert!(!serialized.contains(correo));
     assert!(!serialized.contains("Cuenta Privada"));
-    assert_eq!(result[0].models, [model("claude-haiku-5-5", "Haiku 5.5")]);
+    assert_eq!(
+        result[0].models,
+        [model_with_efforts(
+            "claude-haiku-5-5",
+            "Haiku 5.5",
+            Some(&[]),
+            None
+        )]
+    );
 
     fake.install("claude", 1, &salida, correo, false);
     let failed = list_models(&fake.dirs(), TIMEOUT).await;
@@ -853,4 +927,383 @@ async fn copilot_respuesta_de_error_o_sin_respuesta_es_failed() {
     fake.install_script("copilot", script);
     let result = list_models(&fake.dirs(), TIMEOUT).await;
     assert_eq!(result[2].problem, Some(ModelsProblem::Failed));
+}
+
+fn install_opencode_fake(fake: &Fake) {
+    let out = &fake.out;
+    let file = |name: &str| shell_quote(&out.join(name));
+    let script = format!(
+        concat!(
+            "#!/bin/sh\n",
+            "out={out}\n",
+            "record() {{\n",
+            "  for a in \"$@\"; do printf '%s\\n' \"$a\"; done\n",
+            "}}\n",
+            "case \"$1\" in\n",
+            "models)\n",
+            "  record \"$@\" > {models_args}\n",
+            "  /usr/bin/env > {models_env}\n",
+            "  /bin/pwd > {models_cwd}\n",
+            "  if [ -f \"$out/models.sleep\" ]; then /bin/sleep \"$(/bin/cat \"$out/models.sleep\")\"; fi\n",
+            "  if [ -f \"$out/models.out\" ]; then /bin/cat \"$out/models.out\"; fi\n",
+            "  code=0; if [ -f \"$out/models.code\" ]; then code=$(/bin/cat \"$out/models.code\"); fi\n",
+            "  exit \"$code\"\n",
+            "  ;;\n",
+            "serve)\n",
+            "  record \"$@\" > {serve_args}\n",
+            "  /usr/bin/env > {serve_env}\n",
+            "  /bin/pwd > {serve_cwd}\n",
+            "  printf '%s\\n' \"$$\" > {serve_pid}\n",
+            "  if [ -f \"$out/serve.line\" ]; then /bin/cat \"$out/serve.line\"; fi\n",
+            "  if [ -f \"$out/serve.sleep\" ]; then /bin/sleep \"$(/bin/cat \"$out/serve.sleep\")\"; fi\n",
+            "  code=0; if [ -f \"$out/serve.code\" ]; then code=$(/bin/cat \"$out/serve.code\"); fi\n",
+            "  exit \"$code\"\n",
+            "  ;;\n",
+            "api)\n",
+            "  printf '%s\\n' '--' >> {api_args}\n",
+            "  record \"$@\" >> {api_args}\n",
+            "  /usr/bin/env >> {api_env}\n",
+            "  /bin/pwd >> {api_cwd}\n",
+            "  count=0; if [ -f \"$out/api.count\" ]; then count=$(/bin/cat \"$out/api.count\"); fi\n",
+            "  printf '%s\\n' \"$((count + 1))\" > {api_count}\n",
+            "  if [ -f \"$out/api.sleep\" ]; then /bin/sleep \"$(/bin/cat \"$out/api.sleep\")\"; fi\n",
+            "  body=\"$out/api.body\"\n",
+            "  if [ \"$count\" = '0' ] && [ -f \"$out/api.empty\" ]; then body=\"$out/api.empty\"; fi\n",
+            "  if [ -f \"$body\" ]; then /bin/cat \"$body\"; fi\n",
+            "  code=0; if [ -f \"$out/api.code\" ]; then code=$(/bin/cat \"$out/api.code\"); fi\n",
+            "  exit \"$code\"\n",
+            "  ;;\n",
+            "esac\n",
+            "exit 1\n",
+        ),
+        out = shell_quote(&fake.out),
+        models_args = file("models.args.txt"),
+        models_env = file("models.env.txt"),
+        models_cwd = file("models.cwd.txt"),
+        serve_args = file("serve.args.txt"),
+        serve_env = file("serve.env.txt"),
+        serve_cwd = file("serve.cwd.txt"),
+        serve_pid = file("serve.pid"),
+        api_args = file("api.args.txt"),
+        api_env = file("api.env.txt"),
+        api_cwd = file("api.cwd.txt"),
+        api_count = file("api.count"),
+    );
+    fake.install_script("opencode", &script);
+    fs::write(
+        fake.out.join("models.out"),
+        "proveedor/modelo-a\nproveedor/modelo-b\n",
+    )
+    .unwrap();
+}
+
+fn process_alive(pid: &str) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", pid])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn server_pid(fake: &Fake) -> String {
+    fs::read_to_string(fake.out.join("serve.pid"))
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+fn env_lines(path: &Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn env_value(lines: &[String], key: &str) -> Option<String> {
+    lines.iter().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name == key).then(|| value.to_owned())
+    })
+}
+
+#[tokio::test]
+async fn opencode_servidor_temporal_lee_niveles_con_data_vacia_al_principio_y_se_cierra() {
+    let fake = Fake::new();
+    install_opencode_fake(&fake);
+    fs::write(
+        fake.out.join("serve.line"),
+        "server listening on http://127.0.0.1:43210\n",
+    )
+    .unwrap();
+    fs::write(fake.out.join("serve.sleep"), "30").unwrap();
+    fs::write(fake.out.join("api.empty"), "{\"data\":[]}\n").unwrap();
+    let respuesta = json!({
+        "data": [
+            {
+                "providerID": "proveedor",
+                "id": "modelo-a",
+                "variants": [
+                    {"id": "low"},
+                    {"id": "MAYUS"},
+                    {"id": "low"},
+                    {"id": "xhigh"},
+                    {"id": "-malo"}
+                ],
+                "experimental": {"defaultVariant": "xhigh"}
+            },
+            {
+                "providerID": "proveedor",
+                "id": "modelo-b",
+                "variants": [{"id": "thinking"}],
+                "experimental": {"defaultVariant": "no-existe"}
+            }
+        ],
+        "headers": {"authorization": "SECRETO_QUE_NO_SE_LEE"}
+    })
+    .to_string();
+    fs::write(fake.out.join("api.body"), respuesta).unwrap();
+
+    let result = list_models(&fake.dirs(), Duration::from_secs(3)).await;
+
+    assert_eq!(
+        result[3],
+        CliModels {
+            cli: ExecCli::OpenCode,
+            models: vec![
+                model_with_efforts(
+                    "proveedor/modelo-a",
+                    "proveedor/modelo-a",
+                    Some(&["low", "xhigh"]),
+                    Some("xhigh")
+                ),
+                model_with_efforts(
+                    "proveedor/modelo-b",
+                    "proveedor/modelo-b",
+                    Some(&["thinking"]),
+                    None
+                ),
+            ],
+            problem: None,
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(fake.out.join("api.count"))
+            .unwrap()
+            .trim(),
+        "2"
+    );
+    let api_args = fs::read_to_string(fake.out.join("api.args.txt")).unwrap();
+    assert!(api_args.contains("--server\nhttp://127.0.0.1:43210\n"));
+    assert!(api_args.contains("GET\n/api/model"));
+    assert!(!api_args.contains("http://localhost"));
+    let serve_args = fs::read_to_string(fake.out.join("serve.args.txt")).unwrap();
+    assert_eq!(
+        serve_args.lines().collect::<Vec<_>>(),
+        ["serve", "--hostname", "127.0.0.1", "--port", "0"]
+    );
+    let serve_env = env_lines(&fake.out.join("serve.env.txt"));
+    let api_env = env_lines(&fake.out.join("api.env.txt"));
+    let password = env_value(&serve_env, "OPENCODE_PASSWORD").expect("contraseña del servidor");
+    assert_eq!(password.len(), 64);
+    assert!(password.chars().all(|ch| ch.is_ascii_hexdigit()));
+    assert_eq!(
+        env_value(&api_env, "OPENCODE_PASSWORD"),
+        Some(password.clone())
+    );
+    assert!(!serve_args.contains(&password));
+    assert!(!api_args.contains(&password));
+    assert_eq!(
+        env_value(&serve_env, "OPENCODE_CONFIG_CONTENT"),
+        env_value(&api_env, "OPENCODE_CONFIG_CONTENT")
+    );
+    let models_cwd = fs::read_to_string(fake.out.join("models.cwd.txt")).unwrap();
+    assert_eq!(
+        fs::read_to_string(fake.out.join("serve.cwd.txt")).unwrap(),
+        models_cwd
+    );
+    assert_eq!(
+        env_value(&serve_env, "XDG_CONFIG_HOME"),
+        env_value(
+            &env_lines(&fake.out.join("models.env.txt")),
+            "XDG_CONFIG_HOME"
+        )
+    );
+    assert!(!model_text(&result).contains("SECRETO_QUE_NO_SE_LEE"));
+    let pid = server_pid(&fake);
+    assert!(!process_alive(&pid), "el servidor {pid} sigue vivo");
+}
+
+fn model_text(result: &[CliModels]) -> String {
+    serde_json::to_string(&result[3]).unwrap()
+}
+
+#[tokio::test]
+async fn opencode_servidor_sin_direccion_agota_su_plazo_y_se_cierra() {
+    let fake = Fake::new();
+    install_opencode_fake(&fake);
+    fs::write(fake.out.join("serve.sleep"), "30").unwrap();
+    let start = Instant::now();
+    let result = list_models(&fake.dirs(), Duration::from_millis(1000)).await;
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(result[3].problem, None);
+    assert_eq!(
+        result[3].models,
+        [
+            model("proveedor/modelo-a", "proveedor/modelo-a"),
+            model("proveedor/modelo-b", "proveedor/modelo-b"),
+        ]
+    );
+    assert!(!fake.out.join("api.count").exists());
+    let pid = server_pid(&fake);
+    assert!(!process_alive(&pid), "el servidor {pid} sigue vivo");
+}
+
+#[tokio::test]
+async fn opencode_direccion_que_no_es_127_0_0_1_se_rechaza() {
+    let fake = Fake::new();
+    install_opencode_fake(&fake);
+    fs::write(
+        fake.out.join("serve.line"),
+        "server listening on http://localhost:43210\n",
+    )
+    .unwrap();
+    fs::write(fake.out.join("serve.sleep"), "30").unwrap();
+    let start = Instant::now();
+    let result = list_models(&fake.dirs(), Duration::from_millis(1000)).await;
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(result[3].problem, None);
+    assert_eq!(
+        result[3].models,
+        [
+            model("proveedor/modelo-a", "proveedor/modelo-a"),
+            model("proveedor/modelo-b", "proveedor/modelo-b"),
+        ]
+    );
+    assert!(!fake.out.join("api.count").exists());
+    let pid = server_pid(&fake);
+    assert!(!process_alive(&pid), "el servidor {pid} sigue vivo");
+}
+
+#[tokio::test]
+async fn opencode_api_que_falla_siempre_deja_modelos_sin_niveles_y_cierra_el_servidor() {
+    let fake = Fake::new();
+    install_opencode_fake(&fake);
+    fs::write(
+        fake.out.join("serve.line"),
+        "server listening on http://127.0.0.1:43210\n",
+    )
+    .unwrap();
+    fs::write(fake.out.join("serve.sleep"), "30").unwrap();
+    fs::write(fake.out.join("api.code"), "1").unwrap();
+    fs::write(
+        fake.out.join("api.body"),
+        "{\"data\":[{\"providerID\":\"p\",\"id\":\"m\"}]}",
+    )
+    .unwrap();
+    let start = Instant::now();
+    let result = list_models(&fake.dirs(), Duration::from_millis(1000)).await;
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(result[3].problem, None);
+    assert_eq!(
+        result[3].models,
+        [
+            model("proveedor/modelo-a", "proveedor/modelo-a"),
+            model("proveedor/modelo-b", "proveedor/modelo-b"),
+        ]
+    );
+    assert!(fake.out.join("api.count").exists());
+    let api_count = fs::read_to_string(fake.out.join("api.count"))
+        .unwrap()
+        .trim()
+        .parse::<u32>()
+        .unwrap();
+    assert!(api_count >= 2, "llamadas a api: {api_count}");
+    let api_args = fs::read_to_string(fake.out.join("api.args.txt")).unwrap();
+    let serve_env = env_lines(&fake.out.join("serve.env.txt"));
+    let password = env_value(&serve_env, "OPENCODE_PASSWORD").unwrap();
+    assert!(!api_args.contains(&password));
+    let pid = server_pid(&fake);
+    assert!(!process_alive(&pid), "el servidor {pid} sigue vivo");
+}
+
+#[tokio::test]
+async fn opencode_lista_que_falla_cancela_el_servidor_sin_esperar_los_niveles() {
+    let fake = Fake::new();
+    install_opencode_fake(&fake);
+    fs::write(
+        fake.out.join("serve.line"),
+        "server listening on http://127.0.0.1:43210\n",
+    )
+    .unwrap();
+    fs::write(fake.out.join("serve.sleep"), "30").unwrap();
+    fs::write(fake.out.join("models.sleep"), "0.1").unwrap();
+    fs::write(fake.out.join("models.code"), "1").unwrap();
+    fs::write(fake.out.join("api.sleep"), "30").unwrap();
+    let start = Instant::now();
+    let result = list_models(&fake.dirs(), Duration::from_secs(5)).await;
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(result[3].problem, Some(ModelsProblem::Failed));
+    assert!(result[3].models.is_empty());
+    if fake.out.join("serve.pid").exists() {
+        let pid = server_pid(&fake);
+        assert!(!process_alive(&pid), "el servidor {pid} sigue vivo");
+    }
+}
+
+/// Fake cuyo servidor responde primero `first` y después `next`.
+fn install_partial_catalog(first: &str, next: &str) -> Fake {
+    let fake = Fake::new();
+    install_opencode_fake(&fake);
+    fs::write(
+        fake.out.join("serve.line"),
+        "server listening on http://127.0.0.1:43210\n",
+    )
+    .unwrap();
+    fs::write(fake.out.join("serve.sleep"), "30").unwrap();
+    fs::write(fake.out.join("api.empty"), first).unwrap();
+    fs::write(fake.out.join("api.body"), next).unwrap();
+    fake
+}
+
+const SOLO_A: &str =
+    r#"{"data":[{"providerID":"proveedor","id":"modelo-a","variants":[{"id":"low"}]}]}"#;
+
+fn opencode_efforts(result: &[CliModels]) -> Vec<Option<Vec<String>>> {
+    result[3]
+        .models
+        .iter()
+        .map(|model| model.efforts.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn opencode_espera_a_que_el_catalogo_cubra_toda_la_lista() {
+    let completo = r#"{"data":[{"providerID":"proveedor","id":"modelo-a","variants":[{"id":"low"}]},{"providerID":"proveedor","id":"modelo-b","variants":[]}]}"#;
+    let fake = install_partial_catalog(SOLO_A, completo);
+
+    let result = list_models(&fake.dirs(), Duration::from_secs(5)).await;
+
+    assert_eq!(
+        opencode_efforts(&result),
+        [Some(vec!["low".to_owned()]), Some(Vec::new())]
+    );
+    assert!(!process_alive(&server_pid(&fake)));
+}
+
+#[tokio::test]
+async fn opencode_modelo_que_no_aparece_en_el_catalogo_queda_sin_saber() {
+    let fake = install_partial_catalog(SOLO_A, SOLO_A);
+    let started = std::time::Instant::now();
+
+    let result = list_models(&fake.dirs(), Duration::from_secs(8)).await;
+
+    assert_eq!(
+        opencode_efforts(&result),
+        [Some(vec!["low".to_owned()]), None]
+    );
+    assert!(started.elapsed() < Duration::from_secs(6));
+    assert!(!process_alive(&server_pid(&fake)));
 }

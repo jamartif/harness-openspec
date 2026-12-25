@@ -19,7 +19,7 @@ use crate::prompts::{
     implement, reproduce, reproduction_note, review_reproduction as review_reproduction_prompt,
 };
 
-use super::calls::{agent_help, CallReply};
+use super::calls::{agent_help, choice_text, CallReply};
 use super::review_common::{
     collect_change_files, collect_reproduction_code_files, prepare_folder, run_reviewer,
     write_review_file,
@@ -691,10 +691,9 @@ pub(super) async fn implementing(
                 (
                     3,
                     format!(
-                        "La tarea {} falló en el segundo intento; lo intenta el modelo de refuerzo ({}, {})",
+                        "La tarea {} falló en el segundo intento; lo intenta el modelo de refuerzo ({})",
                         task_index + 1,
-                        choice.cli,
-                        choice.model
+                        choice_text(&choice)
                     ),
                 )
             } else {

@@ -24,8 +24,16 @@ pub(super) struct AgentCall {
     pub record: CallRecord,
 }
 
+/// Detalle de la elección para los eventos: sin esfuerzo, como antes.
+pub(super) fn choice_text(choice: &ModelChoice) -> String {
+    match &choice.effort {
+        Some(effort) => format!("{}, {}, esfuerzo {effort}", choice.cli, choice.model),
+        None => format!("{}, {}", choice.cli, choice.model),
+    }
+}
+
 fn call_event(label: &str, stage: &str, choice: &ModelChoice) -> String {
-    format!("{label}: {stage} ({}, {})", choice.cli, choice.model)
+    format!("{label}: {stage} ({})", choice_text(choice))
 }
 
 fn unknown_usage() -> Usage {

@@ -1,4 +1,5 @@
 import type { AttemptRecord, ModelChoice, Models, Run } from './api';
+import { sameChoice } from './effort';
 import { cost, integer } from './format';
 
 function unreported(count: number): string {
@@ -27,10 +28,7 @@ export function costText(value: number | null, missing: number): string {
 export function effectiveEscalation(models: Models): ModelChoice | null {
   const escalation = models.escalation;
   if (!escalation) return null;
-  const { cli, model } = models.implementer;
-  return escalation.cli === cli && escalation.model === model
-    ? null
-    : escalation;
+  return sameChoice(escalation, models.implementer) ? null : escalation;
 }
 
 export type TaskCounts = {

@@ -66,6 +66,7 @@ async fn ask(
         choice: ModelChoice {
             cli,
             model: model.to_owned(),
+            effort: None,
         },
         access,
         cwd: work.to_path_buf(),

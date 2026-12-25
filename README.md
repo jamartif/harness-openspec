@@ -6,7 +6,7 @@ Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el
 
 ## Qué hace hoy
 
-1. Añades una carpeta con un repositorio git. La app lee sus manifiestos y su integración continua y propone los comandos de preparación y las comprobaciones (por ejemplo, `npm test`); los revisas y guardas, junto con la rama de partida y el modelo de cada función, que eliges entre los que ofrece cada CLI instalada.
+1. Añades una carpeta con un repositorio git. La app lee sus manifiestos y su integración continua y propone los comandos de preparación y las comprobaciones (por ejemplo, `npm test`); los revisas y guardas, junto con la rama de partida y el modelo de cada función, que eliges entre los que ofrece cada CLI instalada. Si el modelo admite varios niveles de esfuerzo, también eliges cuánto razona.
 2. Si quieres, indicas carpetas de **documentos** del proyecto (Markdown, texto, PDF con texto y DOCX). La app busca en ellas antes de redactar, la propuesta cita en qué se apoya y te avisa si un documento contradice al código. Los originales no se modifican.
 3. Eliges «Cambio» o «Bug» y lo escribes con tus palabras. Parte de la rama de la configuración, salvo que elijas otra en «Partir de» para esa petición. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación. Para un cambio grande, elige la revisión «Completa»: primero apruebas el alcance y después revisan cuatro agentes (comprensión, simplicidad, diseño y preparación).
 4. Apruebas la propuesta o pides cambios, con un comentario o marcando hallazgos de la revisión. Si el agente ha supuesto algo, puedes responder a cada duda y la propuesta se rehace con tus respuestas. Si el cambio modifica una especificación, ves qué líneas se quitan y cuáles se añaden.
@@ -16,7 +16,7 @@ Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el
 
 Con un **bug**, la propuesta lleva además el diagnóstico (qué se espera, qué ocurre y la causa). Después de aprobarla, lo primero que se escribe es un test que lo reproduce: la app comprueba que falla con el código actual y otro agente revisa que falle por ese motivo. El arreglo no puede cambiar ese test. Si no se puede automatizar, la propuesta explica por qué y tú decides.
 
-Si una tarea falla dos veces y has elegido un **modelo de refuerzo**, ese modelo la intenta una vez más. Si no, o si también falla, la app se detiene y te deja reintentar, cambiar de modelo, corregir la propuesta o descartar.
+Si una tarea falla dos veces y has elegido un **modelo de refuerzo**, ese modelo la intenta una vez más. Puede ser el mismo que implementa con más esfuerzo. Si no, o si también falla, la app se detiene y te deja reintentar, cambiar de modelo, corregir la propuesta o descartar.
 
 El color rosa señala siempre lo que espera tu decisión, y el icono del Dock muestra cuántas ejecuciones te esperan.
 
@@ -40,7 +40,7 @@ Lectura de Jira y Azure DevOps. Consulta [docs/PLAN.md](docs/PLAN.md) para el al
 - Los PDF escaneados no se leen: se señalan como no legibles.
 - Los fragmentos de documentos relacionados con la petición se envían al proveedor del modelo que redacta.
 - Codex y GitHub Copilot no informan del coste; el resumen muestra sus tokens.
-- Los modelos de GitHub Copilot dependen de la cuenta: algunas solo ofrecen `auto`. En ese caso, el resumen dice qué modelo respondió.
+- Los modelos de GitHub Copilot dependen de la cuenta: algunas solo ofrecen `auto`. En ese caso, el resumen dice qué modelo respondió. Copilot no publica qué niveles de esfuerzo admite cada modelo, así que ahí no se puede elegir.
 - La sesión de GitHub Copilot siempre aparece como desconocida, porque su CLI no ofrece consulta de sesión.
 - «Sesión no iniciada» significa que no hay una sesión guardada visible para la app. Si la CLI usa una credencial externa, la app no lo puede saber.
 - Las CLI instaladas con un gestor de versiones de Node pueden no encontrarse si quedan fuera de las carpetas de búsqueda conocidas.
@@ -152,7 +152,7 @@ cargo run --locked -p harness-core --example run -- \
   --check "tests=node --test"
 ```
 
-Con `--bug`, la petición describe un bug y sigue el flujo de reproducción. Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer`, `--implementer` y `--escalation` (`cli:modelo`, con `claude`, `codex`, `copilot` u `opencode`) añadir documentos con `--docs CARPETA`, limitar los tokens con `--token-limit N` y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
+Con `--bug`, la petición describe un bug y sigue el flujo de reproducción. Se pueden repetir `--setup "COMANDO"` y `--check "NOMBRE=COMANDO"`, elegir modelos con `--drafter`, `--reviewer`, `--implementer` y `--escalation` (`cli:modelo` o `cli:modelo#esfuerzo`, con `claude`, `codex`, `copilot` u `opencode`) añadir documentos con `--docs CARPETA`, limitar los tokens con `--token-limit N` y usar `--data CARPETA` para cambiar la carpeta de datos. Sin `--data`, los datos quedan en `~/Library/Application Support/harness-openspec-cli`; la rama entregada se llama `harness/<id>` y no cambia la rama activa ni los archivos del repositorio.
 
 Durante la ejecución se ven los eventos con su hora y tipo. Cuando el motor espera aprobación muestra la propuesta o el resultado y admite estas órdenes por la entrada estándar:
 

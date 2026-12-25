@@ -275,14 +275,17 @@ impl Default for Models {
             drafter: ModelChoice {
                 cli: ExecCli::Claude,
                 model: "claude-opus-5-6".to_owned(),
+                effort: None,
             },
             reviewer: ModelChoice {
                 cli: ExecCli::Claude,
                 model: "claude-opus-5-6".to_owned(),
+                effort: None,
             },
             implementer: ModelChoice {
                 cli: ExecCli::OpenCode,
                 model: "opencode-go/deepseek-v4.1-flash".to_owned(),
+                effort: None,
             },
             escalation: None,
         }
@@ -759,6 +762,7 @@ mod tests {
                 choice: ModelChoice {
                     cli: ExecCli::OpenCode,
                     model: "opencode-go/deepseek-v4.1-flash".to_owned(),
+                    effort: None,
                 },
                 usage: Usage {
                     cost_usd: Some(0.01),
@@ -1251,6 +1255,62 @@ mod tests {
         assert_eq!(project.check_timeout_secs, 1800);
         assert!(project.documents.is_empty());
         assert!(project.document_exclusions.is_empty());
+    }
+
+    #[test]
+    fn eleccion_sin_esfuerzo_no_serializa_el_campo_y_la_antigua_se_lee() {
+        let choice = ModelChoice {
+            cli: ExecCli::Claude,
+            model: "claude-opus-5-6".to_owned(),
+            effort: None,
+        };
+        let value = serde_json::to_value(&choice).unwrap();
+        assert_eq!(value, json!({"cli": "claude", "model": "claude-opus-5-6"}));
+        let old: ModelChoice = serde_json::from_value(json!({
+            "cli": "claude",
+            "model": "claude-opus-5-6"
+        }))
+        .unwrap();
+        assert_eq!(old, choice);
+
+        let with_effort = ModelChoice {
+            cli: ExecCli::Claude,
+            model: "claude-opus-5-6".to_owned(),
+            effort: Some("high".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(&with_effort).unwrap(),
+            json!({"cli": "claude", "model": "claude-opus-5-6", "effort": "high"})
+        );
+        let parsed: ModelChoice = serde_json::from_value(
+            json!({"cli": "claude", "model": "claude-opus-5-6", "effort": "high"}),
+        )
+        .unwrap();
+        assert_eq!(parsed, with_effort);
+    }
+
+    #[test]
+    fn refuerzo_mismo_modelo_y_mismo_esfuerzo_no_es_efectivo() {
+        let low = ModelChoice {
+            effort: Some("low".to_owned()),
+            ..Models::default().implementer
+        };
+        let high = ModelChoice {
+            effort: Some("high".to_owned()),
+            ..low.clone()
+        };
+        let same = Models {
+            implementer: low.clone(),
+            escalation: Some(low.clone()),
+            ..Models::default()
+        };
+        assert_eq!(same.effective_escalation(), None);
+        let other = Models {
+            implementer: low,
+            escalation: Some(high.clone()),
+            ..Models::default()
+        };
+        assert_eq!(other.effective_escalation(), Some(&high));
     }
 
     #[test]

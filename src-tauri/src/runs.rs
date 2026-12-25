@@ -4271,4 +4271,40 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.message, "El enlace guardado no es válido.");
     }
+
+    #[test]
+    fn validacion_de_modelos_rechaza_esfuerzo_invalido_y_admite_mismo_modelo_con_otro() {
+        let mut models = Models::default();
+        models.drafter.effort = Some("--malo".to_owned());
+        let err = validate_models(models).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(
+            err.fields.unwrap()["models.drafter"],
+            "Elige otro esfuerzo."
+        );
+
+        let mut models = Models::default();
+        models.implementer.effort = Some("low".to_owned());
+        models.escalation = Some(models.implementer.clone());
+        let err = validate_models(models).unwrap_err();
+        assert_eq!(
+            err.fields.unwrap()["models.escalation"],
+            "Elige un modelo distinto del que implementa, o el mismo con otro esfuerzo."
+        );
+
+        let mut models = Models::default();
+        models.implementer.effort = Some("low".to_owned());
+        let mut escalation = models.implementer.clone();
+        escalation.effort = Some("high".to_owned());
+        models.escalation = Some(escalation);
+        let valid = validate_models(models).unwrap();
+        assert_eq!(valid.implementer.effort.as_deref(), Some("low"));
+        assert_eq!(
+            valid
+                .escalation
+                .as_ref()
+                .and_then(|choice| choice.effort.as_deref()),
+            Some("high")
+        );
+    }
 }

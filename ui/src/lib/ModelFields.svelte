@@ -7,6 +7,7 @@
     type ModelOption,
     type ModelsProblem,
   } from './api';
+  import { effortLabel, normalizeEffort } from './effort';
   import { loadModels, modelsState, reloadModels } from './models.svelte';
 
   type RoleName = 'redactar' | 'revisar' | 'implementar' | 'refuerzo';
@@ -18,6 +19,7 @@
     errorId?: string;
     cliId: string;
     modelId: string;
+    effortId?: string;
     hideLabels?: boolean;
     disabled?: boolean;
     onChange: (choice: ModelChoice) => void;
@@ -30,6 +32,7 @@
     errorId,
     cliId,
     modelId,
+    effortId,
     hideLabels = false,
     disabled = false,
     onChange,
@@ -37,18 +40,30 @@
 
   const CLI_OPTIONS = Object.entries(CLI_NAMES) as Array<[ExecCli, string]>;
 
+  type Remembered = { model: string; effort: string | null };
+
   const initialChoice = untrack(() => ({
     cli: choice.cli,
     model: choice.model,
+    effort: normalizeEffort(choice.effort),
   }));
-  let remembered = $state<Record<ExecCli, string>>({
-    claude: initialChoice.cli === 'claude' ? initialChoice.model : '',
-    codex: initialChoice.cli === 'codex' ? initialChoice.model : '',
-    copilot: initialChoice.cli === 'copilot' ? initialChoice.model : '',
-    opencode: initialChoice.cli === 'opencode' ? initialChoice.model : '',
+  const initialRemembered = (): Record<ExecCli, Remembered> => ({
+    claude: { model: '', effort: null },
+    codex: { model: '', effort: null },
+    copilot: { model: '', effort: null },
+    opencode: { model: '', effort: null },
+    [initialChoice.cli]: {
+      model: initialChoice.model,
+      effort: initialChoice.effort,
+    },
   });
+  let remembered = $state<Record<ExecCli, Remembered>>(initialRemembered());
 
   let modelSelect = $state<HTMLSelectElement>();
+  let effortSelect = $state<HTMLSelectElement>();
+  let effortNotice = $state<string | null>(null);
+
+  const resolvedEffortId = $derived(effortId ?? `${modelId}-effort`);
 
   onMount(() => {
     void loadModels();
@@ -139,6 +154,69 @@
     choice.model !== '' && !options.some((model) => model.id === choice.model),
   );
 
+  const selectedModel = $derived(
+    options.find((model) => model.id === choice.model),
+  );
+  const modelEfforts = $derived<string[] | null>(
+    selectedModel?.efforts ?? null,
+  );
+  const defaultEffort = $derived<string | null>(
+    selectedModel?.defaultEffort ?? null,
+  );
+  const currentEffort = $derived(normalizeEffort(choice.effort));
+  const showEffort = $derived(
+    (modelEfforts !== null && modelEfforts.length > 0) ||
+      currentEffort !== null,
+  );
+
+  const effortOptions = $derived.by(() => {
+    const items: Array<{ value: string; label: string }> = [
+      {
+        value: '',
+        label:
+          defaultEffort === null
+            ? 'El del modelo'
+            : `El del modelo (${effortLabel(defaultEffort).toLowerCase()})`,
+      },
+    ];
+    const known = modelEfforts ?? [];
+    for (const id of known) {
+      items.push({ value: id, label: effortLabel(id) });
+    }
+    if (currentEffort !== null && !known.includes(currentEffort)) {
+      const suffix = modelEfforts === null ? '' : ' (no disponible)';
+      items.push({
+        value: currentEffort,
+        label: `${effortLabel(currentEffort)}${suffix}`,
+      });
+    }
+    return items;
+  });
+
+  const effortOptionSignature = $derived(
+    effortOptions
+      .map((option) => `${option.value}\u0000${option.label}`)
+      .join('\u0001'),
+  );
+
+  function choiceFor(
+    cli: ExecCli,
+    model: string,
+    effort: string | null,
+  ): ModelChoice {
+    return effort === null ? { cli, model } : { cli, model, effort };
+  }
+
+  /** Sin etiqueta a la vista, un nivel suelto no dice de qué es. */
+  function visibleEffort(label: string): string {
+    if (!hideLabels) return label;
+    return `Esfuerzo: ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+  }
+
+  function modelLabel(id: string): string {
+    return labeled.find((item) => item.id === id)?.label ?? id;
+  }
+
   $effect(() => {
     void choice.cli;
     void hasModels;
@@ -154,15 +232,54 @@
     }
   });
 
+  $effect(() => {
+    void choice.cli;
+    void choice.model;
+    void currentEffort;
+    void showEffort;
+    void effortOptionSignature;
+    const desired = currentEffort ?? '';
+    if (!effortSelect || !showEffort) return;
+    effortSelect.value = desired;
+    if (effortSelect.value !== desired) {
+      const index = Array.from(effortSelect.options).findIndex(
+        (option) => option.value === desired,
+      );
+      if (index >= 0) effortSelect.selectedIndex = index;
+    }
+  });
+
   function updateModel(value: string) {
-    remembered[choice.cli] = value;
-    onChange({ cli: choice.cli, model: value });
+    const cli = choice.cli;
+    const current = normalizeEffort(choice.effort);
+    const target = options.find((model) => model.id === value);
+    const known = target?.efforts ?? null;
+    let nextEffort = current;
+    let notice: string | null = null;
+    if (current !== null) {
+      if (known !== null && known.includes(current)) {
+        nextEffort = current;
+      } else {
+        nextEffort = null;
+        const label = modelLabel(value) || value;
+        const effort = effortLabel(current);
+        notice =
+          known === null
+            ? `No se sabe si ${label} admite el esfuerzo «${effort}»: se usará el del modelo.`
+            : `${label} no admite el esfuerzo «${effort}»: se usará el del modelo.`;
+      }
+    }
+    remembered[cli] = { model: value, effort: nextEffort };
+    effortNotice = notice;
+    onChange(choiceFor(cli, value, nextEffort));
   }
 
   function handleCliChange(event: Event) {
     const cli = (event.currentTarget as HTMLSelectElement).value as ExecCli;
     if (cli === choice.cli) return;
-    onChange({ cli, model: remembered[cli] ?? '' });
+    const previous = remembered[cli] ?? { model: '', effort: null };
+    effortNotice = null;
+    onChange(choiceFor(cli, previous.model, previous.effort));
   }
 
   function handleModelSelect(event: Event) {
@@ -171,6 +288,15 @@
 
   function handleModelInput(event: Event) {
     updateModel((event.currentTarget as HTMLInputElement).value);
+  }
+
+  function handleEffortChange(event: Event) {
+    const effort = normalizeEffort(
+      (event.currentTarget as HTMLSelectElement).value,
+    );
+    remembered[choice.cli] = { model: choice.model, effort };
+    effortNotice = null;
+    onChange(choiceFor(choice.cli, choice.model, effort));
   }
 </script>
 
@@ -265,14 +391,44 @@
       <p id={errorId} class="field-error">{error}</p>
     {/if}
   </div>
+
+  {#if showEffort}
+    <div class="field effort-field">
+      <label
+        class={hideLabels ? 'visually-hidden' : undefined}
+        for={resolvedEffortId}
+      >
+        Esfuerzo para {role}
+      </label>
+      <select
+        id={resolvedEffortId}
+        bind:this={effortSelect}
+        value={currentEffort ?? ''}
+        disabled={disabled}
+        onchange={handleEffortChange}
+      >
+        {#each effortOptions as option (option.value)}
+          <option value={option.value}>{visibleEffort(option.label)}</option>
+        {/each}
+      </select>
+    </div>
+  {/if}
+
+  {#if effortNotice}
+    <p class="hint effort-notice" role="status">{effortNotice}</p>
+  {/if}
 </div>
 
 <style>
   .model-fields {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1.9fr);
     align-items: start;
     gap: 10px;
+    min-width: 0;
+  }
+
+  .model-fields > .field {
     min-width: 0;
   }
 
@@ -280,7 +436,22 @@
     margin: 0;
   }
 
+  .effort-notice {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+
   .retry-button {
     align-self: flex-start;
+  }
+
+  @media (max-width: 759.98px) {
+    .model-fields {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr);
+    }
+
+    .effort-field {
+      grid-column: 1 / -1;
+    }
   }
 </style>

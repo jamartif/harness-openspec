@@ -9,6 +9,7 @@
     type ProjectUsage,
     type Role,
   } from './api';
+  import { choiceText, normalizeEffort } from './effort';
   import { duration, integer } from './format';
   import { costText, tokensText } from './usage';
 
@@ -56,6 +57,10 @@
 
   function cliName(choice: ModelChoice): string {
     return CLI_NAMES[choice.cli] ?? choice.cli;
+  }
+
+  function choiceKey(choice: ModelChoice): string {
+    return `${choice.cli}\u0000${choice.model}\u0000${normalizeEffort(choice.effort) ?? ''}`;
   }
 </script>
 
@@ -122,10 +127,10 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {#each report.implementers as row (`${row.choice.cli}:${row.choice.model}`)}
+                  {#each report.implementers as row (choiceKey(row.choice))}
                     <tr>
                       <th scope="row">
-                        <code>{row.choice.model}</code> con {cliName(row.choice)}
+                        <code>{choiceText(row.choice)}</code> con {cliName(row.choice)}
                       </th>
                       <td>{integer(row.runs)}</td>
                       <td>{integer(row.delivered)}</td>
@@ -189,11 +194,11 @@
               </tr>
             </thead>
             <tbody>
-              {#each report.models as row (`${row.role}:${row.choice.cli}:${row.choice.model}`)}
+              {#each report.models as row (`${row.role}\u0000${choiceKey(row.choice)}`)}
                 <tr>
                   <th scope="row">{ROLE_LABELS[row.role] ?? row.role}</th>
                   <td>
-                    <code>{row.choice.model}</code> con {cliName(row.choice)}
+                    <code>{choiceText(row.choice)}</code> con {cliName(row.choice)}
                   </td>
                   <td>{integer(row.calls)}</td>
                   <td>{integer(row.failed)}</td>
