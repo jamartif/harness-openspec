@@ -427,6 +427,15 @@ if [ -n "$CARGO_HOME_ORIGINAL" ]; then
   export CARGO_HOME="$CARGO_HOME_ORIGINAL"
 fi
 
+# 10. build-dmg.sh rechaza una etiqueta que no es la versión de la app, sin construir.
+if salida_dmg="$("$(dirname "$0")/build-dmg.sh" "v0.0.0-otra" "$TEST_ROOT/dmg" 2>&1)"; then
+  echo "FALLO: build-dmg.sh acepta una etiqueta distinta de la versión" >&2
+  FALLOS=$((FALLOS + 1))
+elif [[ "$salida_dmg" != *"la etiqueta es «v0.0.0-otra»"* ]] || [ -e "$TEST_ROOT/dmg" ]; then
+  echo "FALLO: build-dmg.sh no explica la etiqueta o empieza a construir: $salida_dmg" >&2
+  FALLOS=$((FALLOS + 1))
+fi
+
 if [ "$FALLOS" -ne 0 ]; then
   echo "Han fallado $FALLOS comprobación(es)." >&2
   exit 1
