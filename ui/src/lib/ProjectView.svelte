@@ -336,6 +336,7 @@
         <span>Partir de</span>
         <select
           id="request-branch"
+          title={requestBranch}
           value={requestBranch}
           onchange={(event) => updateBranch(event.currentTarget.value)}
         >
@@ -633,11 +634,11 @@
   }
 
   .branch-field {
-    display: flex;
+    display: grid;
     flex: 0 1 auto;
-    flex-wrap: wrap;
+    grid-template-columns: auto minmax(0, 16.5rem);
     align-items: center;
-    gap: 4px 6px;
+    gap: 6px;
     min-width: 0;
     max-width: 100%;
     color: var(--tenue);
@@ -649,9 +650,8 @@
   }
 
   .branch-field select {
-    width: auto;
+    width: 100%;
     min-width: 0;
-    max-width: min(9rem, 100%);
     min-height: 30px;
     padding: 0.2rem 1.7rem 0.2rem 0.5rem;
     font-size: 13px;

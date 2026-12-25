@@ -382,6 +382,8 @@ En el segundo cambio de Ariadna se pidió en el texto partir de otra rama. La ap
 - La rama de partida se elige en la propia petición; por defecto, la del proyecto. Se ve siempre en la cabecera de la ejecución.
 - El agente sabe de qué rama parte. Si la petición nombra otra, la app lo avisa antes de empezar: en la prueba real, el agente no lo hizo.
 
+**Comprobado en la ventana** (25-12-2026, con Codex y Claude Sonnet): aviso de rama y cambio con un botón; ejecución desde la rama elegida; tres dudas con su cuadro; una respuesta que se conserva al salir y volver, y una propuesta rehecha con ella. Contradecía un documento y la propuesta lo señaló.
+
 #### 6.4 Pulido
 
 - Destacar al aprobar lo que la propuesta da por bueno sin haberlo comprobado.

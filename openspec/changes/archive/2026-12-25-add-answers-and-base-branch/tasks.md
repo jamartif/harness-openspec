@@ -10,4 +10,4 @@
 
 ## 3. Cierre
 
-- [ ] 3.1 (Orquestador) Recorrido en la ventana: petición desde otra rama, responder a una duda y ver la propuesta rehecha
+- [x] 3.1 (Orquestador) Recorrido en la ventana: petición desde otra rama, responder a una duda y ver la propuesta rehecha
