@@ -331,14 +331,14 @@ Se añaden según las vas diciendo. El orden se decide al empezar cada una.
 
 #### 6.1 Skills y agentes, existentes y propios
 
-Cambios previstos: `add-skills`, `add-custom-agents`
+Terminado: `add-skills` · Previsto: `add-custom-agents`
 
 Hoy los agentes trabajan sin tus skills ni tus agentes: se desactivan a propósito para que nada ajeno cambie sus permisos ni contamine a los revisores. Se podrán usar, pero solo los que elijas.
 
 **Skills:** instrucciones especializadas, como diseño de interfaz o accesibilidad.
 
-- **De dónde salen:** las instaladas para Claude, Codex, Copilot y OpenCode, incluidas las de plugins; las del repositorio; y las que crees o importes en la app.
-- **Dónde se activan:** por proyecto y función (redactar, implementar, revisar), y se pueden cambiar en cada petición. La app puede sugerir cuáles encajan; decides tú.
+- **De dónde salen:** las instaladas para Claude, Codex, Copilot y OpenCode, incluidas las de los plugins de Claude (los de Codex quedan fuera: su carpeta es una caché y no dice cuáles están instalados); las del repositorio; y las que crees o importes en la app.
+- **Dónde se activan:** por proyecto y función (redactar, implementar, revisar), y se pueden cambiar en cada petición. Queda para más adelante que la app sugiera cuáles encajan.
 - **Cómo llegan al agente:** las entrega la app, no la CLI. Así una misma skill sirve con las cuatro CLI y el resto de tu configuración sigue desactivado.
 
 **Agentes:** un papel con nombre, instrucciones, CLI y modelo, y las skills que use.

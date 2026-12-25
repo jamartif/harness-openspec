@@ -479,26 +479,32 @@ pub async fn activate_skill(
     let project = projects.get(project_id)?;
     let existing = project.skills.iter().find(|skill| skill.id == id).cloned();
 
-    let candidate = if existing.as_ref().is_some_and(|skill| skill.hash == hash) {
-        let active = existing.clone().expect("skill activa");
-        let data_root = data_root.to_path_buf();
-        let roles = roles.clone();
-        blocking(move || {
-            let snapshot = load_copy(&data_root, &active)?;
-            let mut next = active.clone();
-            next.name = snapshot.name.clone();
-            next.description = snapshot.description.clone();
-            next.roles = roles;
-            next.include_documents = include_documents;
-            next.instructions_chars = snapshot.instructions.chars().count();
-            next.documents_chars = snapshot
-                .documents
-                .iter()
-                .map(|document| document.text.chars().count())
-                .sum();
-            Ok(next)
-        })
-        .await?
+    // Si la copia activa está dañada se vuelve al original, que la repone.
+    let copy = match existing.filter(|skill| skill.hash == hash) {
+        Some(active) => {
+            let data_root = data_root.to_path_buf();
+            blocking(move || {
+                Ok(load_copy(&data_root, &active)
+                    .ok()
+                    .map(|copy| (active, copy)))
+            })
+            .await?
+        }
+        None => None,
+    };
+    let candidate = if let Some((active, snapshot)) = copy {
+        let mut next = active;
+        next.name = snapshot.name.clone();
+        next.description = snapshot.description.clone();
+        next.roles = roles;
+        next.include_documents = include_documents;
+        next.instructions_chars = snapshot.instructions.chars().count();
+        next.documents_chars = snapshot
+            .documents
+            .iter()
+            .map(|document| document.text.chars().count())
+            .sum();
+        next
     } else {
         let data_root = data_root.to_path_buf();
         let home = home.to_path_buf();
@@ -730,6 +736,14 @@ pub async fn save_own_skill(
         let own_root = data_root.join("own-skills");
         ensure_private_dir(&own_root)?;
         let content = render_skill_md(&name, &description, &instructions);
+        // El límite de lectura cuenta también la cabecera.
+        if content.len() > MAX_INSTRUCTIONS_BYTES {
+            let fields = BTreeMap::from([(
+                "instructions".to_owned(),
+                "Las instrucciones no pueden superar los 64 KiB.".to_owned(),
+            )]);
+            return Err(AppError::invalid("Revisa los campos marcados.", fields));
+        }
         if let Some(id) = id {
             let folder = resolve_own_id(&own_root, &id, true)?;
             write_atomic(&folder, "SKILL.md", content.as_bytes())?;
@@ -2018,5 +2032,42 @@ mod tests {
         started.notified().await;
         assert!(env.store.load(&id).unwrap().skills.is_empty());
         finish_started(&env, &id).await;
+    }
+
+    #[tokio::test]
+    async fn volver_a_activar_repone_una_copia_danada() {
+        let env = TestEnv::new();
+        let project_id = add_project(&env).await;
+        write_skill(&env.home.join(".claude/skills/guia"), "guia", "G", "Hazlo.");
+        let id = "claude:guia";
+        activate_with(&env, &project_id, id, vec![Role::Drafter], false)
+            .await
+            .unwrap();
+        let hash = find_info(&env, &project_id, id).await.hash;
+        let copy = env.root.join("skills").join(format!("{hash}.json"));
+        fs::write(&copy, "roto").unwrap();
+
+        activate_with(&env, &project_id, id, vec![Role::Drafter], false)
+            .await
+            .unwrap();
+
+        let snapshot: Snapshot = serde_json::from_slice(&fs::read(&copy).unwrap()).unwrap();
+        assert_eq!(snapshot.hash(), hash);
+    }
+
+    #[tokio::test]
+    async fn propia_que_no_cabe_con_su_cabecera_no_se_guarda() {
+        let env = TestEnv::new();
+        let instructions = "a".repeat(MAX_INSTRUCTIONS_BYTES);
+        let err = commands::save_own_skill(
+            &env.manager,
+            None,
+            "Guía".to_owned(),
+            String::new(),
+            instructions,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.fields.unwrap().contains_key("instructions"));
     }
 }
