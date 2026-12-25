@@ -1,13 +1,17 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import {
+    listProjects,
     projectBranches,
     startRun,
     toAppError,
+    type AzureDevOpsStatus,
     type Depth,
+    type ImportedWorkItem,
     type Project,
     type RunSummary,
   } from './api';
+  import AzureWorkItems from './AzureWorkItems.svelte';
   import { otherBranchMentioned } from './branches';
   import {
     clearRequestBranchDraft,
@@ -42,6 +46,7 @@
     onOpenDrift?: () => void;
     onOpenSkills?: () => void;
     onOpenAgents?: () => void;
+    onProjectUpdated?: (project: Project) => void;
   };
 
   let {
@@ -57,7 +62,19 @@
     onOpenDrift,
     onOpenSkills,
     onOpenAgents,
+    onProjectUpdated,
   }: Props = $props();
+
+  type AzureConnection = { organization: string; project: string };
+
+  function connectionFromProject(value: Project): AzureConnection | null {
+    return value.azureDevops
+      ? {
+          organization: value.azureDevops.organization,
+          project: value.azureDevops.project,
+        }
+      : null;
+  }
 
   const initialProject = untrack(() => project);
   let requestText = $state(getRequestDraft(initialProject.id));
@@ -74,6 +91,10 @@
   let currentProjectId = initialProject.id;
   let branchesGeneration = 0;
   let destroyed = false;
+  let azureOpen = $state(false);
+  let azureConnection = $state<AzureConnection | null>(
+    connectionFromProject(initialProject),
+  );
 
   onDestroy(() => {
     destroyed = true;
@@ -142,7 +163,22 @@
         visibleFinished = 10;
         unselectedSkillIds = [];
         unselectedAgentIds = [];
+        azureOpen = false;
+        azureConnection = connectionFromProject(incoming);
         void loadBranches(incoming.id);
+      }
+    });
+  });
+
+  $effect(() => {
+    const target = project.azureDevops;
+    const projectId = project.id;
+    untrack(() => {
+      if (target && projectId === currentProjectId) {
+        azureConnection = {
+          organization: target.organization,
+          project: target.project,
+        };
       }
     });
   });
@@ -182,6 +218,39 @@
   function updateBranch(value: string) {
     chosenBranch = value === project.config.baseBranch ? '' : value;
     setRequestBranchDraft(project.id, chosenBranch);
+  }
+
+  async function refreshProjectAfterAzureChange() {
+    if (!onProjectUpdated) return;
+    try {
+      const list = await listProjects();
+      const updated = list.find((item) => item.id === project.id);
+      if (updated) onProjectUpdated(updated);
+    } catch {
+      // El panel ya refleja el estado local de la conexión.
+    }
+  }
+
+  function handleAzureStatus(next: AzureDevOpsStatus) {
+    azureConnection = next.configured
+      ? {
+          organization: next.configured.organization,
+          project: next.configured.project,
+        }
+      : null;
+    void refreshProjectAfterAzureChange();
+  }
+
+  async function applyImportedWorkItem(imported: ImportedWorkItem) {
+    requestText = imported.requestText;
+    setRequestDraft(project.id, imported.requestText);
+    const kind: RequestKind =
+      imported.item.suggestedKind === 'bug' ? 'bug' : 'change';
+    requestKind = kind;
+    setRequestKindDraft(project.id, kind);
+    azureOpen = false;
+    await tick();
+    document.querySelector<HTMLTextAreaElement>('#request-text')?.focus();
   }
 
   function isSkillSelected(id: string): boolean {
@@ -314,6 +383,33 @@
   </header>
 
   <form class="request-card" onsubmit={handleSubmit}>
+    <div class="request-import-bar">
+      <button
+        type="button"
+        aria-expanded={azureOpen}
+        onclick={() => {
+          azureOpen = !azureOpen;
+        }}
+      >
+        {azureOpen ? 'Cerrar Azure DevOps' : 'Importar de Azure DevOps'}
+      </button>
+      {#if azureConnection}
+        <span class="azure-target muted">
+          {azureConnection.organization}/{azureConnection.project}
+        </span>
+      {/if}
+    </div>
+    {#if azureOpen}
+      <AzureWorkItems
+        {project}
+        currentDraft={requestText}
+        onImport={applyImportedWorkItem}
+        onStatusChange={handleAzureStatus}
+        onClose={() => {
+          azureOpen = false;
+        }}
+      />
+    {/if}
     <label class="visually-hidden" for="request-text">{requestLabel}</label>
     <textarea
       id="request-text"
@@ -625,6 +721,26 @@
     border: 1px solid var(--linea);
     border-radius: 14px;
     background: var(--hoja);
+  }
+
+  .request-import-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--linea);
+  }
+
+  .azure-target {
+    min-width: 0;
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+
+  .request-card :global(.azure-work-items) {
+    margin-bottom: 2px;
   }
 
   .request-input {

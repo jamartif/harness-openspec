@@ -227,6 +227,68 @@ export type RunSkill = {
   includeDocuments: boolean;
 };
 
+export type AzureTarget = {
+  organization: string;
+  project: string;
+  baseUrl?: string | null;
+};
+
+export type AzureConnectionInfo = {
+  organization: string;
+  project: string;
+  webUrl: string;
+};
+
+export type AzureDevOpsStatus = {
+  configured: AzureConnectionInfo | null;
+  hasToken: boolean;
+  suggestedUrl: string | null;
+};
+
+export type SuggestedKind = 'change' | 'bug';
+
+export type WorkItemSummary = {
+  id: number;
+  title: string;
+  itemType: string;
+  state: string;
+  assignedTo: string | null;
+  suggestedKind: SuggestedKind;
+  webUrl: string;
+};
+
+export type WorkItemLink = {
+  label: string;
+  url: string;
+};
+
+export type WorkItemAttachment = {
+  name: string;
+  sizeBytes: number | null;
+};
+
+export type WorkItem = {
+  provider: 'azuredevops';
+  id: number;
+  title: string;
+  itemType: string;
+  state: string;
+  assignedTo: string | null;
+  suggestedKind: SuggestedKind;
+  description: string;
+  reproSteps: string;
+  acceptanceCriteria: string;
+  tags: string[];
+  webUrl: string;
+  links: WorkItemLink[];
+  attachments: WorkItemAttachment[];
+};
+
+export type ImportedWorkItem = {
+  item: WorkItem;
+  requestText: string;
+};
+
 export type Project = {
   id: string;
   name: string;
@@ -234,6 +296,7 @@ export type Project = {
   models: Models;
   skills?: ActiveSkill[];
   agents?: ProjectAgent[];
+  azureDevops?: AzureTarget | null;
 };
 
 export type Phase =
@@ -946,4 +1009,50 @@ export async function deleteAgent(
   id: string,
 ): Promise<ProjectAgent[]> {
   return call<ProjectAgent[]>('delete_agent', { projectId, id });
+}
+
+export async function azureDevopsStatus(
+  projectId: string,
+): Promise<AzureDevOpsStatus> {
+  return call<AzureDevOpsStatus>('azure_devops_status', { projectId });
+}
+
+export async function saveAzureDevops(
+  projectId: string,
+  url: string,
+  token: string | null,
+): Promise<AzureDevOpsStatus> {
+  return call<AzureDevOpsStatus>('save_azure_devops', {
+    projectId,
+    url,
+    token,
+  });
+}
+
+export async function disconnectAzureDevops(
+  projectId: string,
+): Promise<AzureDevOpsStatus> {
+  return call<AzureDevOpsStatus>('disconnect_azure_devops', { projectId });
+}
+
+export async function searchAzureWorkItems(
+  projectId: string,
+  query: string,
+  includeClosed: boolean,
+): Promise<WorkItemSummary[]> {
+  return call<WorkItemSummary[]>('search_azure_work_items', {
+    projectId,
+    query,
+    includeClosed,
+  });
+}
+
+export async function getAzureWorkItem(
+  projectId: string,
+  workItemId: number,
+): Promise<ImportedWorkItem> {
+  return call<ImportedWorkItem>('get_azure_work_item', {
+    projectId,
+    workItemId,
+  });
 }

@@ -19,11 +19,35 @@ import {
 } from './drafts';
 import { formFromProject } from './config';
 import { makeConfig, makeProject, makeRunSummary } from '../test/fixtures';
-import type { ActiveSkill, Project, ProjectAgent, RunSummary } from './api';
+import type {
+  ActiveSkill,
+  AzureDevOpsStatus,
+  ImportedWorkItem,
+  Project,
+  ProjectAgent,
+  RunSummary,
+  WorkItem,
+  WorkItemSummary,
+} from './api';
 
-const { startRunMock, projectBranchesMock } = vi.hoisted(() => ({
+const {
+  startRunMock,
+  projectBranchesMock,
+  listProjectsMock,
+  azureDevopsStatusMock,
+  saveAzureDevopsMock,
+  disconnectAzureDevopsMock,
+  searchAzureWorkItemsMock,
+  getAzureWorkItemMock,
+} = vi.hoisted(() => ({
   startRunMock: vi.fn(),
   projectBranchesMock: vi.fn(),
+  listProjectsMock: vi.fn(),
+  azureDevopsStatusMock: vi.fn(),
+  saveAzureDevopsMock: vi.fn(),
+  disconnectAzureDevopsMock: vi.fn(),
+  searchAzureWorkItemsMock: vi.fn(),
+  getAzureWorkItemMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
@@ -32,6 +56,12 @@ vi.mock('./api', async (importOriginal) => {
     ...actual,
     startRun: startRunMock,
     projectBranches: projectBranchesMock,
+    listProjects: listProjectsMock,
+    azureDevopsStatus: azureDevopsStatusMock,
+    saveAzureDevops: saveAzureDevopsMock,
+    disconnectAzureDevops: disconnectAzureDevopsMock,
+    searchAzureWorkItems: searchAzureWorkItemsMock,
+    getAzureWorkItem: getAzureWorkItemMock,
   };
 });
 
@@ -59,6 +89,12 @@ beforeEach(() => {
   startRunMock.mockReset();
   projectBranchesMock.mockReset();
   projectBranchesMock.mockResolvedValue({ branches: [] });
+  listProjectsMock.mockReset();
+  azureDevopsStatusMock.mockReset();
+  saveAzureDevopsMock.mockReset();
+  disconnectAzureDevopsMock.mockReset();
+  searchAzureWorkItemsMock.mockReset();
+  getAzureWorkItemMock.mockReset();
 });
 
 afterEach(() => {
@@ -76,6 +112,7 @@ function renderView(
     onRunStarted?: (id: string) => void;
     onOpenSettings?: () => void;
     onOpenAgents?: () => void;
+    onProjectUpdated?: (project: Project) => void;
   } = {},
 ) {
   const project = options.project ?? makeProject();
@@ -83,6 +120,7 @@ function renderView(
   const onRunStarted = options.onRunStarted;
   const onOpenSettings = options.onOpenSettings ?? vi.fn();
   const onOpenAgents = options.onOpenAgents ?? vi.fn();
+  const onProjectUpdated = options.onProjectUpdated;
   const props = {
     project,
     runs: options.runs ?? [],
@@ -93,6 +131,7 @@ function renderView(
     onRunStarted,
     onOpenSettings,
     onOpenAgents,
+    onProjectUpdated,
   };
   const view = render(ProjectView, props);
   return {
@@ -101,6 +140,7 @@ function renderView(
     onOpenRun,
     onOpenSettings,
     onOpenAgents,
+    onProjectUpdated,
     props,
   };
 }
@@ -1253,5 +1293,324 @@ describe('ProjectView: agentes de la petición', () => {
         [],
       ),
     );
+  });
+});
+
+function azureConnected(): AzureDevOpsStatus {
+  return {
+    configured: {
+      organization: 'org',
+      project: 'proyecto',
+      webUrl: 'https://dev.azure.com/org/proyecto',
+    },
+    hasToken: true,
+    suggestedUrl: null,
+  };
+}
+
+function azureSummary(
+  overrides: Partial<WorkItemSummary> = {},
+): WorkItemSummary {
+  return {
+    id: 42,
+    title: 'El envío falla',
+    itemType: 'Bug',
+    state: 'Active',
+    assignedTo: 'Ana',
+    suggestedKind: 'bug',
+    webUrl: 'https://dev.azure.com/org/proyecto/_workitems/edit/42',
+    ...overrides,
+  };
+}
+
+function azureBug(overrides: Partial<WorkItem> = {}): WorkItem {
+  return {
+    provider: 'azuredevops',
+    id: 42,
+    title: 'El envío falla',
+    itemType: 'Bug',
+    state: 'Active',
+    assignedTo: 'Ana',
+    suggestedKind: 'bug',
+    description: 'Falla al pagar.',
+    reproSteps: '1. Abre el carrito\n2. Pulsa pagar',
+    acceptanceCriteria: 'Debe pagar.',
+    tags: ['envío'],
+    webUrl: 'https://dev.azure.com/org/proyecto/_workitems/edit/42',
+    links: [{ label: 'Foro', url: 'https://example.com/hilo' }],
+    attachments: [
+      { name: 'captura.png', sizeBytes: 1024 },
+      { name: 'consola.txt', sizeBytes: null },
+    ],
+    ...overrides,
+  };
+}
+
+function azureImported(
+  overrides: Partial<WorkItem> = {},
+): ImportedWorkItem {
+  const item = azureBug(overrides);
+  return {
+    item,
+    requestText: `#${item.id} (${item.itemType}): ${item.title}\n\n${item.description}`,
+  };
+}
+
+describe('ProjectView: Azure DevOps', () => {
+  it('abre el panel, propone la dirección sugerida desde el remoto y lo cierra', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    azureDevopsStatusMock.mockResolvedValue({
+      configured: null,
+      hasToken: false,
+      suggestedUrl: 'https://dev.azure.com/org/proyecto',
+    });
+    renderView({ project });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Cerrar Azure DevOps' }),
+    ).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByLabelText('Dirección del proyecto')).toHaveValue(
+      'https://dev.azure.com/org/proyecto',
+    );
+
+    await user.click(
+      screen.getByRole('button', { name: 'Cerrar Azure DevOps' }),
+    );
+    expect(
+      screen.queryByLabelText('Dirección del proyecto'),
+    ).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Cerrar Azure DevOps' }),
+    ).toBeInTheDocument();
+  });
+
+  it('muestra los errores de validación al conectar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    azureDevopsStatusMock.mockResolvedValueOnce({
+      configured: null,
+      hasToken: false,
+      suggestedUrl: null,
+    });
+    saveAzureDevopsMock.mockRejectedValueOnce({
+      code: 'invalid',
+      message: 'Revisa los campos.',
+      fields: {
+        url: 'Escribe la dirección del proyecto en Azure DevOps.',
+        token: 'Escribe un token de acceso personal de lectura.',
+      },
+    });
+    renderView({ project });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
+    );
+    await screen.findByLabelText('Dirección del proyecto');
+    await user.click(screen.getByRole('button', { name: 'Conectar' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Revisa los campos.',
+    );
+    expect(
+      screen.getByText('Escribe la dirección del proyecto en Azure DevOps.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Escribe un token de acceso personal de lectura.'),
+    ).toBeInTheDocument();
+    expect(saveAzureDevopsMock).toHaveBeenCalledWith('p1', '', null);
+    expect(startRunMock).not.toHaveBeenCalled();
+  });
+
+  it('importa un Bug con adjuntos como petición sin iniciar la ejecución', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    const imported = azureImported();
+    azureDevopsStatusMock.mockResolvedValueOnce(azureConnected());
+    searchAzureWorkItemsMock.mockResolvedValueOnce([azureSummary()]);
+    getAzureWorkItemMock.mockResolvedValueOnce(imported);
+    const { onOpenRun } = renderView({ project });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
+    );
+    expect(
+      await screen.findByText(/org \/ proyecto/),
+    ).toBeInTheDocument();
+    expect(searchAzureWorkItemsMock).toHaveBeenCalledWith('p1', '', false);
+    await user.click(
+      await screen.findByRole('button', { name: /#42.*El envío falla/ }),
+    );
+    expect(
+      await screen.findByText(
+        'Incluye 2 adjuntos; en la petición se citan sus nombres sin descargarlos.',
+      ),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: 'Usar como petición' }),
+    );
+
+    const textarea = screen.getByLabelText('¿Qué falla?');
+    expect(textarea).toHaveValue(imported.requestText);
+    expect(textarea).toHaveFocus();
+    expect(screen.getByRole('radio', { name: 'Bug' })).toBeChecked();
+    expect(getRequestDraft('p1')).toBe(imported.requestText);
+    expect(getRequestKindDraft('p1')).toBe('bug');
+    expect(startRunMock).not.toHaveBeenCalled();
+    expect(onOpenRun).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Cerrar Azure DevOps' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('pide confirmación antes de sustituir un borrador escrito y respeta Cancelar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    const imported = azureImported({
+      id: 43,
+      title: 'Añade envío gratis',
+      itemType: 'Task',
+      suggestedKind: 'change',
+      description: 'Quiere envío gratis.',
+      attachments: [],
+    });
+    setRequestDraft('p1', 'Mi borrador a medias');
+    setRequestKindDraft('p1', 'bug');
+    azureDevopsStatusMock.mockResolvedValueOnce(azureConnected());
+    searchAzureWorkItemsMock.mockResolvedValueOnce([
+      azureSummary({
+        id: 43,
+        title: 'Añade envío gratis',
+        itemType: 'Task',
+        suggestedKind: 'change',
+      }),
+    ]);
+    getAzureWorkItemMock.mockResolvedValueOnce(imported);
+    renderView({ project });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
+    );
+    await user.click(
+      await screen.findByRole('button', { name: /#43.*Añade envío gratis/ }),
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Usar como petición' }),
+    );
+
+    expect(
+      screen.getByText('Ya tienes texto escrito en la petición.'),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('¿Qué falla?')).toHaveValue(
+      'Mi borrador a medias',
+    );
+    expect(getRequestDraft('p1')).toBe('Mi borrador a medias');
+
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    expect(
+      screen.queryByText('Ya tienes texto escrito en la petición.'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText('¿Qué falla?')).toHaveValue(
+      'Mi borrador a medias',
+    );
+
+    await user.click(
+      screen.getByRole('button', { name: 'Usar como petición' }),
+    );
+    await user.click(
+      screen.getByRole('button', { name: 'Sustituir petición' }),
+    );
+
+    const textarea = screen.getByLabelText('¿Qué quieres cambiar?');
+    expect(textarea).toHaveValue(imported.requestText);
+    expect(textarea).toHaveFocus();
+    expect(screen.getByRole('radio', { name: 'Cambio' })).toBeChecked();
+    expect(getRequestDraft('p1')).toBe(imported.requestText);
+    expect(getRequestKindDraft('p1')).toBe('change');
+    expect(startRunMock).not.toHaveBeenCalled();
+  });
+
+  it('desconecta Azure DevOps, limpia la etiqueta y refresca el proyecto', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      azureDevops: { organization: 'org', project: 'proyecto' },
+    });
+    const updated = makeProject({ id: 'p1', azureDevops: null });
+    azureDevopsStatusMock.mockResolvedValueOnce(azureConnected());
+    searchAzureWorkItemsMock.mockResolvedValueOnce([azureSummary()]);
+    const disconnected = {
+      configured: null,
+      hasToken: false,
+      suggestedUrl: 'https://dev.azure.com/org/proyecto',
+    };
+    disconnectAzureDevopsMock.mockResolvedValueOnce(disconnected);
+    listProjectsMock.mockResolvedValueOnce([updated]);
+    const onProjectUpdated = vi.fn();
+    renderView({ project, onProjectUpdated });
+
+    expect(screen.getByText('org/proyecto')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
+    );
+    expect(
+      await screen.findByRole('button', { name: /#42.*El envío falla/ }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Desconectar' }));
+
+    await waitFor(() =>
+      expect(disconnectAzureDevopsMock).toHaveBeenCalledWith('p1'),
+    );
+    expect(
+      await screen.findByLabelText('Dirección del proyecto'),
+    ).toHaveValue('https://dev.azure.com/org/proyecto');
+    await waitFor(() =>
+      expect(onProjectUpdated).toHaveBeenCalledWith(updated),
+    );
+    expect(screen.queryByText('org/proyecto')).not.toBeInTheDocument();
+    expect(startRunMock).not.toHaveBeenCalled();
+  });
+
+  it('cierra el panel al cambiar de proyecto', async () => {
+    const user = userEvent.setup();
+    const first = makeProject({
+      id: 'p1',
+      azureDevops: { organization: 'org', project: 'proyecto' },
+    });
+    const second = makeProject({
+      id: 'p2',
+      azureDevops: { organization: 'otra', project: 'app' },
+    });
+    azureDevopsStatusMock.mockResolvedValueOnce(azureConnected());
+    searchAzureWorkItemsMock.mockResolvedValueOnce([]);
+    const view = renderView({ project: first });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Cambiar conexión' }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText('No se encontraron tareas.'),
+    ).toBeInTheDocument();
+
+    await view.rerender({ ...view.props, project: second });
+    expect(
+      screen.queryByRole('button', { name: 'Cerrar Azure DevOps' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText('Dirección del proyecto'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('otra/app')).toBeInTheDocument();
   });
 });

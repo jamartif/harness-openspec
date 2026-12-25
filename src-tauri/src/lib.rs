@@ -7,6 +7,7 @@ pub mod error;
 pub mod projects;
 pub mod runs;
 pub mod skills;
+pub mod work_items;
 
 #[cfg(test)]
 mod test_support;

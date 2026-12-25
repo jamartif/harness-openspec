@@ -1208,6 +1208,7 @@ dependencies = [
  "harness-core",
  "harness-knowledge",
  "harness-skills",
+ "harness-work-items",
  "harness-workspace",
  "serde",
  "serde_json",
@@ -1275,6 +1276,21 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "toml",
+]
+
+[[package]]
+name = "harness-work-items"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "harness-runner",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-util",
+ "url",
 ]
 
 [[package]]

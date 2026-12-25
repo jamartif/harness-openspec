@@ -12,6 +12,7 @@ use harness_agents::{
     Access, AgentError, AgentReply, AgentRequest, AgentRunner, SearchDirs, Usage,
 };
 use harness_core::{ProjectConfig, Store};
+use harness_work_items::MemorySecretStore;
 use harness_workspace::{ChangeStatus, ChangedFile};
 use serde_json::{json, Value};
 use tempfile::tempdir;
@@ -396,6 +397,7 @@ pub struct TestEnv {
     pub store: Store,
     pub dirs: SearchDirs,
     pub runner: Arc<FakeRunner>,
+    pub secrets: Arc<MemorySecretStore>,
     pub manager: RunManager,
 }
 
@@ -432,7 +434,10 @@ impl TestEnv {
             PathBuf::from("/usr/bin"),
         ]);
         let runner = Arc::new(FakeRunner::default());
-        let manager = RunManager::with_home(&root, runner.clone(), dirs.clone(), &home).unwrap();
+        let secrets = Arc::new(MemorySecretStore::default());
+        let manager =
+            RunManager::with_home(&root, runner.clone(), dirs.clone(), &home, secrets.clone())
+                .unwrap();
         let store = Store::new(&root);
         Self {
             _tmp: tmp,
@@ -443,6 +448,7 @@ impl TestEnv {
             store,
             dirs,
             runner,
+            secrets,
             manager,
         }
     }
