@@ -6,18 +6,21 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import type { Snippet } from 'svelte';
   import type {
+    PullComments,
     PullRequestDraft,
     PushedLinkTarget,
     Remote,
     Run,
   } from './api';
   import DecisionBar from './DecisionBar.svelte';
+  import PullRequestComments from './PullRequestComments.svelte';
   import PullRequestForm from './PullRequestForm.svelte';
   import {
     canCreatePullRequest,
     isGitHubPushed,
     pullRequestSummary,
   } from './pullRequest';
+  import { correctionRequest } from './pullRequestComments';
 
   type Props = {
     run: Run;
@@ -25,11 +28,15 @@
     pushing?: boolean;
     error?: string | null;
     pullRequestError?: string | null;
+    correctionError?: string | null;
     refreshingPullRequest?: boolean;
     notices?: Snippet;
     noticeCount?: number;
     copyActions?: Snippet;
-    onPush: (remote: string) => Promise<boolean> | boolean | void;
+    onPush: (
+      remote: string,
+      separate?: boolean,
+    ) => Promise<boolean> | boolean | void;
     onOpen: (target: PushedLinkTarget) => Promise<void> | void;
     onPullRequestDraft?: (id: string) => Promise<PullRequestDraft | null>;
     onCreatePullRequest?: (
@@ -39,6 +46,8 @@
       draft: boolean,
     ) => Promise<boolean>;
     onRefreshPullRequest?: (id: string) => Promise<boolean | void>;
+    onPullRequestComments?: (id: string) => Promise<PullComments | null>;
+    onStartCorrection?: (id: string, request: string) => Promise<string | null>;
   };
 
   type ErrorInfo = { first: string; detail: string };
@@ -58,6 +67,7 @@
     pushing = false,
     error = null,
     pullRequestError = null,
+    correctionError = null,
     refreshingPullRequest = false,
     notices,
     noticeCount = 0,
@@ -67,6 +77,8 @@
     onPullRequestDraft,
     onCreatePullRequest,
     onRefreshPullRequest,
+    onPullRequestComments,
+    onStartCorrection,
   }: Props = $props();
 
   const uid = `delivered-remote-${++nextDeliveredDecisionId}`;
@@ -98,11 +110,19 @@
   let loadingDraft = $state(false);
   let sendingPullRequest = $state(false);
   let refreshingLocally = $state(false);
+  let correctionOpen = $state(false);
+  let commentsLoading = $state(false);
+  let commentsResult = $state<PullComments | null>(null);
+  let selectedComments = $state<string[]>([]);
+  let correctionNote = $state('');
+  let startingCorrection = $state(false);
+  let correctionRequestId = 0;
   let stateEpoch = 0;
 
   onDestroy(() => {
     destroyed = true;
     stateEpoch += 1;
+    correctionRequestId += 1;
   });
 
   function resetPullRequestState() {
@@ -115,6 +135,13 @@
     loadingDraft = false;
     sendingPullRequest = false;
     refreshingLocally = false;
+    correctionRequestId += 1;
+    correctionOpen = false;
+    commentsLoading = false;
+    commentsResult = null;
+    selectedComments = [];
+    correctionNote = '';
+    startingCorrection = false;
   }
 
   $effect(() => {
@@ -144,19 +171,61 @@
   const savedPullRequest = $derived(
     github ? run.pullRequest ?? null : null,
   );
+  const correctionInfo = $derived(run.corrects ?? null);
   const notInstalled = $derived(draft?.problem === 'notInstalled');
   const prFormOpen = $derived(
     github && savedPullRequest === null && !notInstalled && formOpen,
   );
   const errorInfo = $derived(parseError(error));
   const prErrorInfo = $derived(parseError(pullRequestError));
+  const correctionErrorInfo = $derived(parseError(correctionError));
   const failedChecks = $derived(savedPullRequest?.checks.failed ?? []);
   const hasFailedChecks = $derived(failedChecks.length > 0);
   const currentRemote = $derived(
     targets.find((remote) => remote.name === selectedRemote) ?? null,
   );
+  const canCorrectComments = $derived(
+    github && savedPullRequest?.state === 'open',
+  );
+  const correctionHasDestination = $derived(
+    correctionInfo !== null && correctionInfo.remote !== '',
+  );
+  const correctionStartHidden = $derived(
+    correctionOpen &&
+      commentsResult !== null &&
+      (!commentsResult.open ||
+        !commentsResult.upToDate ||
+        commentsResult.comments.length === 0),
+  );
+  const correctionCanStart = $derived(
+    correctionOpen &&
+      commentsResult !== null &&
+      commentsResult.open &&
+      commentsResult.upToDate &&
+      selectedComments.length > 0,
+  );
+  const correctionText = $derived.by(() => {
+    if (commentsResult === null) return '';
+    const chosen = commentsResult.comments.filter((comment) =>
+      selectedComments.includes(comment.id),
+    );
+    return correctionRequest(commentsResult.number, chosen, correctionNote);
+  });
   const stateName = $derived.by(
-    (): 'question' | 'pushing' | 'failed' | 'pushed' | 'delivered' => {
+    ():
+      | 'question'
+      | 'pushing'
+      | 'failed'
+      | 'pushed'
+      | 'delivered'
+      | 'correcting'
+      | 'correctingPush'
+      | 'correctingFailed' => {
+      if (!pushed && correctionInfo) {
+        if (pushing || sending) return 'correctingPush';
+        if (errorInfo) return 'correctingFailed';
+        return 'correcting';
+      }
       if (pushed) return 'pushed';
       if (pushing || sending) return 'pushing';
       if (errorInfo) return 'failed';
@@ -169,6 +238,11 @@
   );
   const barTitle = $derived.by(() => {
     switch (stateName) {
+      case 'correcting':
+      case 'correctingFailed':
+        return `¿Subo la corrección a la pull request #${correctionInfo?.number ?? ''}?`;
+      case 'correctingPush':
+        return 'Subiendo la rama…';
       case 'question':
       case 'failed':
         return '¿Subo también la rama?';
@@ -184,6 +258,10 @@
   });
   const barNote = $derived.by((): string | undefined => {
     switch (stateName) {
+      case 'correcting':
+      case 'correctingFailed':
+      case 'correctingPush':
+        return `Irá a la rama ${correctionInfo?.branch ?? ''} en ${correctionInfo?.remote ?? ''}. No se hace merge ni se responde a los comentarios.`;
       case 'pushed':
         if (savedPullRequest) return pullRequestSummary(savedPullRequest);
         if (prFormOpen) return undefined;
@@ -205,6 +283,7 @@
   const ownsNotices = $derived(
     errorInfo !== null ||
       prErrorInfo !== null ||
+      correctionErrorInfo !== null ||
       (savedPullRequest !== null && hasFailedChecks),
   );
   const hasNotices = $derived(
@@ -214,16 +293,33 @@
     noticeCount +
       (errorInfo ? 1 : 0) +
       (prErrorInfo ? 1 : 0) +
+      (correctionErrorInfo ? 1 : 0) +
       (savedPullRequest !== null && hasFailedChecks ? 1 : 0),
   );
 
-  async function submitPush() {
-    if (stateName === 'pushing' || !canPush) return;
+  async function submitPush(separate = false) {
+    if (
+      stateName === 'pushing' ||
+      stateName === 'correctingPush' ||
+      startingCorrection ||
+      sending
+    ) {
+      return;
+    }
+    const useCorrection = correctionInfo !== null;
+    const sentRemote = useCorrection
+      ? correctionInfo.remote
+      : selectedRemote;
+    if (useCorrection) {
+      if (!correctionHasDestination) return;
+    } else if (!canPush || separate) {
+      return;
+    }
     const sentRunId = run.id;
-    const sentRemote = selectedRemote;
     sending = true;
     try {
-      await onPush(sentRemote);
+      if (separate) await onPush(sentRemote, true);
+      else await onPush(sentRemote);
     } catch {
       // El padre muestra el error de la acción.
     } finally {
@@ -354,6 +450,131 @@
       }
     }
   }
+
+  async function focusCorrection(sentRunId: string, epoch: number) {
+    await tick();
+    if (destroyed || stateEpoch !== epoch || run.id !== sentRunId) return;
+    const panel = document.getElementById(`${uid}-comments-panel`);
+    const first = panel?.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    );
+    (first ?? panel)?.focus();
+  }
+
+  async function openCorrection() {
+    if (commentsLoading || startingCorrection) return;
+    const sentRunId = run.id;
+    const epoch = stateEpoch;
+    const requestId = ++correctionRequestId;
+    correctionOpen = true;
+    commentsLoading = true;
+    // Se vuelve a leer cada vez; lo elegido y la nota se conservan.
+    commentsResult = null;
+    await focusCorrection(sentRunId, epoch);
+    let result: PullComments | null = null;
+    try {
+      result = onPullRequestComments
+        ? await onPullRequestComments(sentRunId)
+        : null;
+    } catch {
+      result = null;
+    } finally {
+      if (
+        !destroyed &&
+        stateEpoch === epoch &&
+        run.id === sentRunId &&
+        requestId === correctionRequestId
+      ) {
+        commentsLoading = false;
+      }
+    }
+    if (
+      destroyed ||
+      stateEpoch !== epoch ||
+      run.id !== sentRunId ||
+      requestId !== correctionRequestId
+    ) {
+      return;
+    }
+    if (result === null) {
+      correctionOpen = false;
+      return;
+    }
+    commentsResult = result;
+    const available = new Set(result.comments.map((comment) => comment.id));
+    selectedComments = selectedComments.filter((id) => available.has(id));
+    await focusCorrection(sentRunId, epoch);
+  }
+
+  async function cancelCorrection() {
+    if (startingCorrection) return;
+    const sentRunId = run.id;
+    const epoch = stateEpoch;
+    correctionRequestId += 1;
+    correctionOpen = false;
+    commentsLoading = false;
+    await tick();
+    if (destroyed || stateEpoch !== epoch || run.id !== sentRunId) return;
+    document.getElementById(`${uid}-correct`)?.focus();
+  }
+
+  function toggleComment(commentId: string, checked: boolean) {
+    if (checked) {
+      if (!selectedComments.includes(commentId)) {
+        selectedComments = [...selectedComments, commentId];
+      }
+    } else {
+      selectedComments = selectedComments.filter((id) => id !== commentId);
+    }
+  }
+
+  function selectAllComments() {
+    if (!commentsResult) return;
+    selectedComments = commentsResult.comments.map((comment) => comment.id);
+  }
+
+  function clearAllComments() {
+    selectedComments = [];
+  }
+
+  async function submitCorrection() {
+    if (
+      startingCorrection ||
+      commentsLoading ||
+      commentsResult === null ||
+      !commentsResult.open ||
+      !commentsResult.upToDate ||
+      selectedComments.length === 0
+    ) {
+      return;
+    }
+    const sentRunId = run.id;
+    const epoch = stateEpoch;
+    const request = correctionText;
+    startingCorrection = true;
+    let newRunId: string | null = null;
+    try {
+      newRunId = onStartCorrection
+        ? await onStartCorrection(sentRunId, request)
+        : null;
+    } catch {
+      newRunId = null;
+    } finally {
+      if (
+        !destroyed &&
+        stateEpoch === epoch &&
+        run.id === sentRunId
+      ) {
+        startingCorrection = false;
+      }
+    }
+    if (!newRunId) return;
+    if (destroyed || stateEpoch !== epoch || run.id !== sentRunId) return;
+    correctionOpen = false;
+    commentsResult = null;
+    selectedComments = [];
+    correctionNote = '';
+  }
 </script>
 
 {#snippet barNotices()}
@@ -384,6 +605,23 @@
               <details class="git-detail">
                 <summary>Detalle de gh</summary>
                 <pre>{prErrorInfo.detail}</pre>
+              </details>
+            {/if}
+          </div>
+        </li>
+      {/if}
+      {#if correctionErrorInfo}
+        <li
+          class="bar-notice error"
+          role="alert"
+          data-notice="correction-error"
+        >
+          <div class="notice-body">
+            <p>{correctionErrorInfo.first}</p>
+            {#if correctionErrorInfo.detail}
+              <details class="git-detail">
+                <summary>Detalle de gh</summary>
+                <pre>{correctionErrorInfo.detail}</pre>
               </details>
             {/if}
           </div>
@@ -433,6 +671,23 @@
   />
 {/snippet}
 
+{#snippet commentsContent()}
+  <PullRequestComments
+    id={`${uid}-comments`}
+    runId={run.id}
+    loading={commentsLoading}
+    result={commentsResult}
+    selected={selectedComments}
+    note={correctionNote}
+    requestText={correctionText}
+    disabled={startingCorrection}
+    onToggle={toggleComment}
+    onSelectAll={selectAllComments}
+    onClearAll={clearAllComments}
+    onNoteChange={(value) => (correctionNote = value)}
+  />
+{/snippet}
+
 {#snippet problemContent()}
   <div class="pull-request-problem">
     <p>
@@ -443,7 +698,28 @@
 {/snippet}
 
 {#snippet actionsContent()}
-  {#if stateName === 'question' || stateName === 'failed'}
+  {#if stateName === 'correcting' || stateName === 'correctingFailed'}
+    <button
+      type="button"
+      class="primary"
+      onclick={() => void submitPush()}
+      disabled={!correctionHasDestination}
+    >
+      Subir a la pull request
+    </button>
+    <button
+      type="button"
+      onclick={() => void submitPush(true)}
+      disabled={!correctionHasDestination}
+    >
+      Subir como rama aparte
+    </button>
+  {:else if stateName === 'correctingPush'}
+    <button type="button" class="primary" disabled>
+      Subir a la pull request
+    </button>
+    <button type="button" disabled>Subir como rama aparte</button>
+  {:else if stateName === 'question' || stateName === 'failed'}
     {#if targets.length > 1}
       <div class="remote-field">
         <label for={uid}>Remoto</label>
@@ -489,6 +765,41 @@
           >
             Actualizar
           </button>
+          {#if correctionOpen}
+            <button
+              type="button"
+              onclick={() => void cancelCorrection()}
+              disabled={startingCorrection}
+            >
+              Cancelar
+            </button>
+            {#if !correctionStartHidden}
+              <button
+                type="button"
+                class="primary"
+                onclick={() => void submitCorrection()}
+                disabled={
+                  startingCorrection ||
+                  commentsLoading ||
+                  !correctionCanStart
+                }
+              >
+                Empezar corrección
+              </button>
+              <span class="correction-hint">
+                Se enviarán a los modelos del proyecto.
+              </span>
+            {/if}
+          {:else if canCorrectComments}
+            <button
+              type="button"
+              id={`${uid}-correct`}
+              onclick={() => void openCorrection()}
+              disabled={loadingDraft || sending}
+            >
+              Corregir comentarios
+            </button>
+          {/if}
         {:else}
           <button
             type="button"
@@ -550,9 +861,11 @@
   notices={hasNotices ? barNotices : undefined}
   form={prFormOpen
     ? formContent
-    : notInstalled && savedPullRequest === null
-      ? problemContent
-      : undefined}
+    : correctionOpen
+      ? commentsContent
+      : notInstalled && savedPullRequest === null
+        ? problemContent
+        : undefined}
   actions={actionsContent}
 />
 
@@ -575,6 +888,13 @@
   .remote-field select {
     max-width: 100%;
     min-width: 0;
+  }
+
+  .correction-hint {
+    min-width: 0;
+    color: var(--tenue);
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
   }
 
   :global(.decision-heading) {

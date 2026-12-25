@@ -4,11 +4,13 @@ import userEvent from '@testing-library/user-event';
 import { createRawSnippet } from 'svelte';
 import DeliveredDecision from './DeliveredDecision.svelte';
 import type {
+  PullComments,
   PullRequestDraft,
   PullRequestInfo,
   Remote,
   Run,
 } from './api';
+import { correctionRequest } from './pullRequestComments';
 import { makeConfig, makeRun } from '../test/fixtures';
 
 function deliveredRun(overrides: Partial<Run> = {}): Run {
@@ -78,6 +80,45 @@ function draftData(
     base: 'main',
     head: 'harness/r1',
     problem: null,
+    ...overrides,
+  };
+}
+
+function commentsData(
+  overrides: Partial<PullComments> = {},
+): PullComments {
+  return {
+    number: 7,
+    repo: 'equipo/proyecto',
+    upToDate: true,
+    truncated: false,
+    open: true,
+    comments: [
+      {
+        id: 'c1',
+        kind: 'thread',
+        author: 'ana',
+        body: 'Cambia esto',
+        path: 'src/a.rs',
+        line: 10,
+        outdated: false,
+        url: 'https://github.com/equipo/proyecto/pull/7#discussion_r1',
+        at: '2026-12-24T10:00:00Z',
+        replies: [],
+      },
+      {
+        id: 'c2',
+        kind: 'comment',
+        author: null,
+        body: 'Comentario general',
+        path: null,
+        line: null,
+        outdated: false,
+        url: 'https://github.com/equipo/proyecto/pull/7#issuecomment-1',
+        at: '2026-12-24T10:01:00Z',
+        replies: [],
+      },
+    ],
     ...overrides,
   };
 }
@@ -842,5 +883,513 @@ describe('DeliveredDecision: pull request en GitHub', () => {
     await flushMicrotasks();
     expect(screen.getByLabelText('Título')).toHaveValue('Añadir envío gratis');
     expect(screen.getByRole('button', { name: 'Crear' })).not.toBeDisabled();
+  });
+});
+
+describe('DeliveredDecision: corregir comentarios', () => {
+  function correctionRun(overrides: Partial<Run> = {}): Run {
+    return deliveredRun({
+      corrects: {
+        runId: 'r0',
+        remote: 'upstream',
+        repo: 'equipo/proyecto',
+        number: 12,
+        url: 'https://github.com/equipo/proyecto/pull/12',
+        branch: 'feature/x',
+      },
+      ...overrides,
+    });
+  }
+
+  it('solo ofrece Corregir comentarios con pull request abierta y rama subida a GitHub', () => {
+    const gitlab = deliveredRun({
+      pushed: {
+        remote: 'origin',
+        commit: 'abc123',
+        at: '2026-12-24T10:00:00Z',
+        links: {
+          branch: 'https://gitlab.com/equipo/proyecto/-/tree/harness/r1',
+          pullRequest: 'https://gitlab.com/equipo/proyecto/-/merge_requests/new',
+        },
+      },
+      pullRequest: makePullRequest(),
+    });
+    const closed = pushedRun({
+      pullRequest: makePullRequest({ state: 'closed' }),
+    });
+
+    for (const run of [gitlab, pushedRun(), closed]) {
+      const rendered = renderDecision({ run });
+      expect(
+        screen.queryByRole('button', { name: 'Corregir comentarios' }),
+      ).not.toBeInTheDocument();
+      rendered.unmount();
+    }
+
+    renderDecision({ run: pushedRun({ pullRequest: makePullRequest() }) });
+    expect(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    ).toBeInTheDocument();
+  });
+
+  it('al pulsar busca los comentarios, los muestra desmarcados y enfoca la primera casilla', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<PullComments | null>();
+    const onPullRequestComments = vi.fn().mockReturnValue(pending.promise);
+
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments,
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    expect(onPullRequestComments).toHaveBeenCalledWith('r1');
+    expect(screen.getByText('Buscando comentarios…')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Empezar corrección' }),
+    ).toBeDisabled();
+
+    pending.resolve(commentsData());
+    await flushMicrotasks();
+    const first = await screen.findByRole('checkbox', {
+      name: 'src/a.rs, línea 10, ana',
+    });
+    expect(first).not.toBeChecked();
+    expect(
+      screen.getByRole('checkbox', { name: 'Comentario general, Sin autor' }),
+    ).not.toBeChecked();
+    await waitFor(() => expect(first).toHaveFocus());
+    expect(
+      screen.getByRole('button', { name: 'Empezar corrección' }),
+    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Elegir todos' })).toBeInTheDocument();
+    expect(
+      screen.getByLabelText('Algo más que añadir (opcional)'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Ver la petición')).toBeInTheDocument();
+    expect(
+      screen.getByText('Se enviarán a los modelos del proyecto.'),
+    ).toBeInTheDocument();
+  });
+
+  it('Elegir todos alterna con Quitar todos y habilita Empezar corrección', async () => {
+    const user = userEvent.setup();
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi.fn().mockResolvedValue(commentsData()),
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    const first = await screen.findByRole('checkbox', {
+      name: 'src/a.rs, línea 10, ana',
+    });
+    const second = screen.getByRole('checkbox', {
+      name: 'Comentario general, Sin autor',
+    });
+    const start = screen.getByRole('button', { name: 'Empezar corrección' });
+    expect(start).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Elegir todos' }));
+    expect(first).toBeChecked();
+    expect(second).toBeChecked();
+    expect(start).not.toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Quitar todos' }));
+    expect(first).not.toBeChecked();
+    expect(second).not.toBeChecked();
+    expect(start).toBeDisabled();
+
+    await user.click(first);
+    expect(start).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Elegir todos' })).toBeInTheDocument();
+  });
+
+  it('envía la petición exacta con la selección y la nota, y marca ocupado mientras empieza', async () => {
+    const user = userEvent.setup();
+    const result = commentsData({
+      comments: [
+        {
+          ...commentsData().comments[0],
+          body: 'Cambia\nesto',
+          outdated: true,
+          replies: [{ author: 'luis', body: 'Y esto' }],
+        },
+        commentsData().comments[1],
+      ],
+    });
+    const pending = deferred<string | null>();
+    const onStartCorrection = vi.fn().mockReturnValue(pending.promise);
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi.fn().mockResolvedValue(result),
+      onStartCorrection,
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    const first = await screen.findByRole('checkbox', {
+      name: 'src/a.rs, línea 10, ana',
+    });
+    await user.click(first);
+    const note = screen.getByLabelText('Algo más que añadir (opcional)');
+    await user.type(note, 'Sin tocar tests');
+
+    const expected = correctionRequest(7, [result.comments[0]], 'Sin tocar tests');
+    await user.click(screen.getByText('Ver la petición'));
+    expect(
+      screen.getByText('Ver la petición').closest('details')?.querySelector('pre')
+        ?.textContent,
+    ).toBe(expected);
+
+    await user.click(
+      screen.getByRole('button', { name: 'Empezar corrección' }),
+    );
+    expect(onStartCorrection).toHaveBeenCalledWith('r1', expected);
+    expect(first).toBeDisabled();
+    expect(note).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toBeDisabled();
+
+    pending.resolve('r2');
+    await flushMicrotasks();
+    expect(
+      screen.queryByRole('checkbox', { name: 'src/a.rs, línea 10, ana' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    ).toBeInTheDocument();
+  });
+
+  it('sin comentarios avisa y no deja empezar', async () => {
+    const user = userEvent.setup();
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi
+        .fn()
+        .mockResolvedValue(commentsData({ comments: [] })),
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    expect(
+      await screen.findByText(
+        'No hay comentarios pendientes en la pull request.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('checkbox'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Empezar corrección' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('avisa si hay comentarios cortados o que no caben', async () => {
+    const user = userEvent.setup();
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi
+        .fn()
+        .mockResolvedValue(commentsData({ truncated: true })),
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    expect(
+      await screen.findByText(
+        'Hay comentarios que no caben aquí o están cortados. Míralos en GitHub.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('si la rama tiene otros commits muestra los comentarios pero no ofrece empezar', async () => {
+    const user = userEvent.setup();
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi
+        .fn()
+        .mockResolvedValue(commentsData({ upToDate: false })),
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    expect(
+      await screen.findByText(
+        'La rama de la pull request tiene otros commits. Si ya subiste una corrección, sigue desde ella. Si no, trae esos commits a harness/r1 en tu repositorio y vuelve a intentarlo.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'src/a.rs, línea 10, ana' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Empezar corrección' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toBeInTheDocument();
+  });
+
+  it('si la pull request ya no está abierta lo dice y no ofrece Empezar corrección', async () => {
+    const user = userEvent.setup();
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi
+        .fn()
+        .mockResolvedValue(commentsData({ open: false })),
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    expect(
+      await screen.findByText('La pull request ya no está abierta.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Empezar corrección' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it('al cancelar vuelve el foco a Corregir comentarios', async () => {
+    const user = userEvent.setup();
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi.fn().mockResolvedValue(commentsData()),
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    await screen.findByRole('checkbox', {
+      name: 'src/a.rs, línea 10, ana',
+    });
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    const opener = screen.getByRole('button', { name: 'Corregir comentarios' });
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it('al reabrir vuelve a leer los comentarios y conserva los elegidos', async () => {
+    const user = userEvent.setup();
+    const onPullRequestComments = vi.fn().mockResolvedValue(commentsData());
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments,
+    });
+    const name = 'src/a.rs, línea 10, ana';
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    await user.click(await screen.findByRole('checkbox', { name }));
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    expect(await screen.findByRole('checkbox', { name })).toBeChecked();
+    expect(onPullRequestComments).toHaveBeenCalledTimes(2);
+  });
+
+  it('si falla al empezar conserva la selección y la nota y muestra Detalle de gh', async () => {
+    const user = userEvent.setup();
+    const onPullRequestComments = vi.fn().mockResolvedValue(commentsData());
+    const onStartCorrection = vi.fn().mockResolvedValue(null);
+    const run = pushedRun({ pullRequest: makePullRequest() });
+    const rendered = renderDecision({
+      run,
+      onPullRequestComments,
+      onStartCorrection,
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    const first = await screen.findByRole('checkbox', {
+      name: 'src/a.rs, línea 10, ana',
+    });
+    await user.click(first);
+    const note = screen.getByLabelText('Algo más que añadir (opcional)');
+    await user.type(note, 'Nota que se conserva');
+    await user.click(
+      screen.getByRole('button', { name: 'Empezar corrección' }),
+    );
+    await waitFor(() => expect(onStartCorrection).toHaveBeenCalledTimes(1));
+    expect(first).toBeChecked();
+    expect(note).toHaveValue('Nota que se conserva');
+
+    await rendered.rerender({
+      run,
+      targets: [origin],
+      pushing: false,
+      error: null,
+      pullRequestError: null,
+      correctionError: 'No se pudo empezar la corrección.\nfatal: gh falló',
+      noticeCount: 0,
+      onPush: vi.fn(),
+      onOpen: vi.fn(),
+      onPullRequestComments,
+      onStartCorrection,
+    });
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('No se pudo empezar la corrección.');
+    expect(alert).toHaveTextContent('Detalle de gh');
+    expect(alert.querySelector('pre')?.textContent).toBe('fatal: gh falló');
+    expect(
+      screen.getByRole('checkbox', { name: 'src/a.rs, línea 10, ana' }),
+    ).toBeChecked();
+    expect(
+      screen.getByLabelText('Algo más que añadir (opcional)'),
+    ).toHaveValue('Nota que se conserva');
+    expect(
+      screen.getByRole('button', { name: 'Empezar corrección' }),
+    ).not.toBeDisabled();
+  });
+
+  it('una respuesta tardía tras cambiar de ejecución no abre comentarios en la nueva', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<PullComments | null>();
+    const onPullRequestComments = vi.fn().mockReturnValue(pending.promise);
+    const rendered = renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments,
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    expect(onPullRequestComments).toHaveBeenCalledWith('r1');
+
+    await rendered.rerender({
+      run: pushedRun({
+        id: 'r2',
+        pullRequest: makePullRequest({ number: 8 }),
+      }),
+      targets: [origin],
+      pushing: false,
+      error: null,
+      pullRequestError: null,
+      correctionError: null,
+      noticeCount: 0,
+      onPush: vi.fn(),
+      onOpen: vi.fn(),
+      onPullRequestComments,
+    });
+    expect(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    ).not.toBeDisabled();
+
+    pending.resolve(commentsData());
+    await flushMicrotasks();
+    expect(
+      screen.queryByRole('checkbox', { name: 'src/a.rs, línea 10, ana' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Buscando comentarios…'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('muestra el HTML de los comentarios como texto literal', async () => {
+    const user = userEvent.setup();
+    const payload = '<img src=x onerror="window.__x=1">';
+    const result = commentsData({
+      comments: [
+        {
+          ...commentsData().comments[0],
+          body: payload,
+          replies: [{ author: 'luis', body: `<b>${payload}</b>` }],
+        },
+      ],
+    });
+    const { container } = renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi.fn().mockResolvedValue(result),
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    );
+    expect(await screen.findByText(payload)).toBeInTheDocument();
+    expect(screen.getByText(`<b>${payload}</b>`)).toBeInTheDocument();
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('b')).toBeNull();
+    await user.click(
+      screen.getByRole('checkbox', { name: 'src/a.rs, línea 10, ana' }),
+    );
+    await user.click(screen.getByText('Ver la petición'));
+    expect(
+      screen.getByText('Ver la petición').closest('details')?.querySelector('pre')
+        ?.textContent,
+    ).toContain(payload);
+  });
+
+  it('corrección entregada sin subir ofrece subir a la pull request o como rama aparte', async () => {
+    const user = userEvent.setup();
+    const onPush = vi.fn().mockResolvedValue(true);
+    renderDecision({
+      run: correctionRun(),
+      targets: [origin, upstream],
+      onPush,
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent(
+      '¿Subo la corrección a la pull request #12?',
+    );
+    expect(
+      screen.getByText(
+        'Irá a la rama feature/x en upstream. No se hace merge ni se responde a los comentarios.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText('Remoto')).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Subir a la pull request' }),
+    );
+    expect(onPush).toHaveBeenCalledWith('upstream');
+
+    await user.click(
+      screen.getByRole('button', { name: 'Subir como rama aparte' }),
+    );
+    expect(onPush).toHaveBeenLastCalledWith('upstream', true);
+  });
+
+  it('si falla subir la corrección a la pull request muestra el error y deja subir como rama aparte', async () => {
+    const user = userEvent.setup();
+    const onPush = vi.fn().mockResolvedValue(true);
+    renderDecision({
+      run: correctionRun(),
+      targets: [origin],
+      error: 'No se pudo subir.\nfatal: rechazado',
+      onPush,
+    });
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('No se pudo subir.');
+    expect(alert).toHaveTextContent('Detalle de git');
+    expect(alert.querySelector('pre')?.textContent).toBe('fatal: rechazado');
+    expect(
+      screen.getByRole('button', { name: 'Subir a la pull request' }),
+    ).toBeInTheDocument();
+    const separate = screen.getByRole('button', {
+      name: 'Subir como rama aparte',
+    });
+    expect(separate).toBeInTheDocument();
+    await user.click(separate);
+    expect(onPush).toHaveBeenLastCalledWith('upstream', true);
+  });
+
+  it('una corrección ya subida muestra la barra de la pull request con Corregir comentarios', () => {
+    renderDecision({
+      run: correctionRun({
+        pushed: {
+          remote: 'upstream',
+          commit: 'abc123',
+          at: '2026-12-24T10:00:00Z',
+          links: githubLinks,
+        },
+        pullRequest: makePullRequest({ number: 12 }),
+      }),
+    });
+
+    expect(document.querySelector('.decision-title')).toHaveTextContent(
+      'Pull request #12',
+    );
+    expect(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    ).toBeInTheDocument();
   });
 });

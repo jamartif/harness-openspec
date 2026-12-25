@@ -29,6 +29,7 @@ import type {
 } from './api';
 import { getRunDraft } from './drafts';
 import { resetModels } from './models.svelte';
+import { correctionRequest } from './pullRequestComments';
 
 const {
   getRunMock,
@@ -48,6 +49,8 @@ const {
   pullRequestDraftMock,
   createPullRequestMock,
   refreshPullRequestMock,
+  pullRequestCommentsMock,
+  startCorrectionMock,
 } = vi.hoisted(() => ({
   getRunMock: vi.fn(),
   runEventsMock: vi.fn(),
@@ -66,6 +69,8 @@ const {
   pullRequestDraftMock: vi.fn(),
   createPullRequestMock: vi.fn(),
   refreshPullRequestMock: vi.fn(),
+  pullRequestCommentsMock: vi.fn(),
+  startCorrectionMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
@@ -89,6 +94,8 @@ vi.mock('./api', async (importOriginal) => {
     pullRequestDraft: pullRequestDraftMock,
     createPullRequest: createPullRequestMock,
     refreshPullRequest: refreshPullRequestMock,
+    pullRequestComments: pullRequestCommentsMock,
+    startCorrection: startCorrectionMock,
   };
 });
 
@@ -256,6 +263,8 @@ beforeEach(() => {
   pullRequestDraftMock.mockReset();
   createPullRequestMock.mockReset();
   refreshPullRequestMock.mockReset();
+  pullRequestCommentsMock.mockReset();
+  startCorrectionMock.mockReset();
   resetModels();
   listModelsMock.mockResolvedValue(defaultModelLists());
 
@@ -280,6 +289,15 @@ beforeEach(() => {
   });
   createPullRequestMock.mockResolvedValue(undefined);
   refreshPullRequestMock.mockResolvedValue(undefined);
+  pullRequestCommentsMock.mockResolvedValue({
+    number: 7,
+    repo: 'equipo/proyecto',
+    upToDate: true,
+    truncated: false,
+    open: true,
+    comments: [],
+  });
+  startCorrectionMock.mockResolvedValue('r9');
 });
 
 afterEach(() => {
@@ -2703,7 +2721,7 @@ describe('RunView: entrega', () => {
     expect(screen.getByLabelText('Remoto')).toHaveValue('origin');
 
     await user.click(screen.getByRole('button', { name: 'Subir rama' }));
-    expect(pushRunMock).toHaveBeenCalledWith('r1', 'origin');
+    expect(pushRunMock).toHaveBeenCalledWith('r1', 'origin', false);
     expect(
       await screen.findByText('Subiendo la rama…'),
     ).toBeInTheDocument();
@@ -2795,7 +2813,7 @@ describe('RunView: entrega', () => {
     expect(pushTargetsMock).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
-    expect(pushRunMock).toHaveBeenLastCalledWith('r1', 'upstream');
+    expect(pushRunMock).toHaveBeenLastCalledWith('r1', 'upstream', false);
     expect(await screen.findByText('Rama subida')).toBeInTheDocument();
     expect(screen.getByText('harness/r1 en upstream')).toBeInTheDocument();
     expect(pushTargetsMock).toHaveBeenCalledTimes(1);
@@ -2912,7 +2930,7 @@ describe('RunView: entrega', () => {
       await screen.findByText('¿Subo también la rama?'),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Subir rama' }));
-    expect(pushRunMock).toHaveBeenCalledWith('r1', 'origin');
+    expect(pushRunMock).toHaveBeenCalledWith('r1', 'origin', false);
 
     await view.rerender({ runId: 'r2' });
     expect(await screen.findByText('Entregada')).toBeInTheDocument();
@@ -4964,5 +4982,320 @@ describe('RunView: ayuda tras fallo de comprobaciones', () => {
     expect(
       screen.queryByText(/^La app puede arreglar/),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('RunView: correcciones de pull request', () => {
+  const githubRemote = {
+    name: 'origin',
+    url: 'https://github.com/equipo/proyecto.git',
+  };
+
+  function correctionRun(overrides: Partial<Run> = {}): Run {
+    return makeRun({
+      id: 'r1',
+      phase: { name: 'delivered' },
+      project: makeConfig({ repo: '/tmp/proyecto', baseBranch: 'main' }),
+      corrects: {
+        runId: 'r0',
+        remote: 'upstream',
+        repo: 'equipo/proyecto',
+        number: 12,
+        url: 'https://github.com/equipo/proyecto/pull/12',
+        branch: 'feature/x',
+      },
+      ...overrides,
+    });
+  }
+
+  function githubRun(overrides: Partial<Run> = {}): Run {
+    return makeRun({
+      id: 'r1',
+      phase: { name: 'delivered' },
+      project: makeConfig({ repo: '/tmp/proyecto', baseBranch: 'main' }),
+      pushed: {
+        remote: 'origin',
+        commit: 'abc123',
+        at: '2026-12-24T10:00:00Z',
+        links: {
+          branch: 'https://github.com/equipo/proyecto/tree/harness/r1',
+          pullRequest:
+            'https://github.com/equipo/proyecto/compare/main...harness/r1',
+        },
+      },
+      pullRequest: {
+        number: 7,
+        url: 'https://github.com/equipo/proyecto/pull/7',
+        state: 'open',
+        draft: false,
+        review: 'approved',
+        checks: { passed: 1, pending: 0, failed: [] },
+        repo: 'equipo/proyecto',
+        checkedAt: '2026-12-24T10:10:00Z',
+      },
+      ...overrides,
+    });
+  }
+
+  function commentsResult(overrides: Record<string, unknown> = {}) {
+    return {
+      number: 7,
+      repo: 'equipo/proyecto',
+      upToDate: true,
+      truncated: false,
+      open: true,
+      comments: [
+        {
+          id: 'c1',
+          kind: 'thread' as const,
+          author: 'ana',
+          body: 'Cambia esto',
+          path: 'src/a.rs',
+          line: 10,
+          outdated: false,
+          url: 'https://github.com/equipo/proyecto/pull/7#discussion_r1',
+          at: '2026-12-24T10:00:00Z',
+          replies: [],
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it('en una corrección la cabecera dice qué pull request corrige en todas las fases', async () => {
+    const phases: Run['phase'][] = [
+      { name: 'preparing' },
+      { name: 'drafting' },
+      { name: 'implementing', task: 0, attempt: 1 },
+      { name: 'delivered' },
+    ];
+    for (const phase of phases) {
+      getRunMock.mockReset();
+      getRunMock.mockResolvedValue(
+        makeRunDetails({
+          run: correctionRun({
+            phase,
+            request: 'Petición original',
+            change: {
+              id: 'cambio-1',
+              title: 'Título del cambio',
+              skipSpecs: false,
+              openQuestions: [],
+              tasks: [],
+            },
+          }),
+          working: false,
+        }),
+      );
+      const view = renderRun();
+      expect(
+        await screen.findByRole('heading', {
+          level: 1,
+          name: 'Título del cambio',
+        }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/^Corrige la pull request #12 de equipo\/proyecto/),
+      ).toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it('al empezar una corrección envía la petición exacta y abre la ejecución nueva', async () => {
+    const user = userEvent.setup();
+    pushTargetsMock.mockResolvedValue([githubRemote]);
+    const result = commentsResult();
+    pullRequestCommentsMock.mockResolvedValueOnce(result);
+    getRunMock.mockResolvedValue(
+      makeRunDetails({ run: githubRun(), working: false }),
+    );
+    const onRunStarted = vi.fn();
+    const view = render(RunView, { runId: 'r1', onRunStarted });
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Corregir comentarios' }),
+    );
+    const checkbox = await screen.findByRole('checkbox', {
+      name: 'src/a.rs, línea 10, ana',
+    });
+    await user.click(checkbox);
+    await user.type(
+      screen.getByLabelText('Algo más que añadir (opcional)'),
+      'Nota',
+    );
+    const expected = correctionRequest(7, result.comments, 'Nota');
+    await user.click(
+      screen.getByRole('button', { name: 'Empezar corrección' }),
+    );
+
+    await waitFor(() =>
+      expect(startCorrectionMock).toHaveBeenCalledWith('r1', expected),
+    );
+    expect(onRunStarted).toHaveBeenCalledWith('r9');
+    view.unmount();
+  });
+
+  it('si falla leer comentarios muestra Detalle de gh y deja reintentar', async () => {
+    const user = userEvent.setup();
+    pushTargetsMock.mockResolvedValue([githubRemote]);
+    getRunMock.mockResolvedValue(
+      makeRunDetails({ run: githubRun(), working: false }),
+    );
+    pullRequestCommentsMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudieron leer los comentarios.\ngh: sin sesión',
+    });
+
+    renderRun();
+    await user.click(
+      await screen.findByRole('button', { name: 'Corregir comentarios' }),
+    );
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('No se pudieron leer los comentarios.');
+    expect(alert).toHaveTextContent('Detalle de gh');
+    expect(alert.querySelector('pre')?.textContent).toBe('gh: sin sesión');
+    expect(
+      screen.getByRole('button', { name: 'Corregir comentarios' }),
+    ).toBeInTheDocument();
+  });
+
+  it('si falla empezar conserva selección y nota y muestra Detalle de gh', async () => {
+    const user = userEvent.setup();
+    pushTargetsMock.mockResolvedValue([githubRemote]);
+    getRunMock.mockResolvedValue(
+      makeRunDetails({ run: githubRun(), working: false }),
+    );
+    pullRequestCommentsMock.mockResolvedValue(commentsResult());
+    startCorrectionMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se puede empezar.\ngh: rama desactualizada',
+    });
+
+    renderRun();
+    await user.click(
+      await screen.findByRole('button', { name: 'Corregir comentarios' }),
+    );
+    const checkbox = await screen.findByRole('checkbox', {
+      name: 'src/a.rs, línea 10, ana',
+    });
+    await user.click(checkbox);
+    const note = screen.getByLabelText('Algo más que añadir (opcional)');
+    await user.type(note, 'Nota conservada');
+    await user.click(
+      screen.getByRole('button', { name: 'Empezar corrección' }),
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('No se puede empezar.');
+    expect(alert).toHaveTextContent('Detalle de gh');
+    expect(alert.querySelector('pre')?.textContent).toBe(
+      'gh: rama desactualizada',
+    );
+    expect(checkbox).toBeChecked();
+    expect(note).toHaveValue('Nota conservada');
+  });
+
+  it('una respuesta tardía de comentarios de otra ejecución no cambia la visible', async () => {
+    const user = userEvent.setup();
+    const late = deferred<ReturnType<typeof commentsResult>>();
+    pushTargetsMock.mockResolvedValue([githubRemote]);
+    pullRequestCommentsMock.mockImplementation((id: string) => {
+      if (id === 'r1') return late.promise;
+      return Promise.resolve(commentsResult());
+    });
+    getRunMock.mockImplementation((id: string) => {
+      if (id === 'r1') {
+        return Promise.resolve(
+          makeRunDetails({ run: githubRun(), working: false }),
+        );
+      }
+      return Promise.resolve(
+        makeRunDetails({ run: githubRun({ id: 'r2' }), working: false }),
+      );
+    });
+
+    const view = render(RunView, { runId: 'r1' });
+    const opener = await screen.findByRole('button', {
+      name: 'Corregir comentarios',
+    });
+    await user.click(opener);
+    expect(pullRequestCommentsMock).toHaveBeenCalledWith('r1');
+
+    await view.rerender({ runId: 'r2' });
+    expect(
+      await screen.findByRole('button', { name: 'Corregir comentarios' }),
+    ).toBeInTheDocument();
+
+    late.resolve(commentsResult());
+    await flushMicrotasks();
+    expect(
+      screen.queryByRole('checkbox', { name: 'src/a.rs, línea 10, ana' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('subir una corrección a la pull request usa su remoto y separate falso sin pedir remotos', async () => {
+    const user = userEvent.setup();
+    const run = correctionRun();
+    getRunMock.mockResolvedValue(makeRunDetails({ run, working: false }));
+
+    renderRun();
+    expect(
+      await screen.findByText('¿Subo la corrección a la pull request #12?'),
+    ).toBeInTheDocument();
+    expect(pushTargetsMock).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Remoto')).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Subir a la pull request' }),
+    );
+    await waitFor(() =>
+      expect(pushRunMock).toHaveBeenCalledWith('r1', 'upstream', false),
+    );
+  });
+
+  it('subir una corrección como rama aparte pasa separate verdadero', async () => {
+    const user = userEvent.setup();
+    const run = correctionRun();
+    getRunMock.mockResolvedValue(makeRunDetails({ run, working: false }));
+
+    renderRun();
+    await screen.findByText('¿Subo la corrección a la pull request #12?');
+    await user.click(
+      screen.getByRole('button', { name: 'Subir como rama aparte' }),
+    );
+    await waitFor(() =>
+      expect(pushRunMock).toHaveBeenCalledWith('r1', 'upstream', true),
+    );
+  });
+
+  it('si falla subir a la pull request muestra el error y deja subir como rama aparte', async () => {
+    const user = userEvent.setup();
+    const run = correctionRun();
+    pushRunMock
+      .mockRejectedValueOnce({
+        code: 'other',
+        message: 'No se puede subir.\nfatal: pull request cerrada',
+      })
+      .mockResolvedValueOnce(undefined);
+    getRunMock.mockResolvedValue(makeRunDetails({ run, working: false }));
+
+    renderRun();
+    await screen.findByText('¿Subo la corrección a la pull request #12?');
+    await user.click(
+      screen.getByRole('button', { name: 'Subir a la pull request' }),
+    );
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('No se puede subir.');
+    expect(alert).toHaveTextContent('Detalle de git');
+    expect(alert.querySelector('pre')?.textContent).toBe(
+      'fatal: pull request cerrada',
+    );
+    const separate = screen.getByRole('button', {
+      name: 'Subir como rama aparte',
+    });
+    await user.click(separate);
+    await waitFor(() =>
+      expect(pushRunMock).toHaveBeenLastCalledWith('r1', 'upstream', true),
+    );
   });
 });

@@ -888,6 +888,38 @@ describe('App', () => {
     expect(listRunsMock).toHaveBeenCalledTimes(2);
   });
 
+  it('al empezar una corrección abre la ejecución nueva en el mismo proyecto', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    listRunsMock.mockResolvedValue({
+      items: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          request: 'Ejecución uno',
+          phase: { name: 'awaitingSpec' },
+          createdAt: new Date().toISOString(),
+        }),
+      ],
+      warnings: [],
+    });
+    render(App);
+    const nav = screen.getByRole('navigation', {
+      name: 'Navegación principal',
+    });
+    await user.click(
+      await within(nav).findByRole('button', { name: /Ejecución uno/ }),
+    );
+    await screen.findByText('Ejecución r1');
+
+    await user.click(
+      screen.getByRole('button', { name: 'Empezar corrección' }),
+    );
+    expect(await screen.findByText('Ejecución r-nueva')).toBeInTheDocument();
+    expect(listRunsMock).toHaveBeenCalledTimes(2);
+  });
+
   it('un aviso durante una consulta la repite al terminar', async () => {
     const user = userEvent.setup();
     const project = makeProject({ id: 'p1', name: 'Tienda' });

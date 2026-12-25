@@ -4,6 +4,7 @@
     projectName?: string;
     onRunChanged?: () => void;
     onOpenProjectSettings?: () => void;
+    onRunStarted?: (runId: string) => void;
   };
 
   let {
@@ -11,6 +12,7 @@
     projectName = '',
     onRunChanged,
     onOpenProjectSettings,
+    onRunStarted,
   }: Props = $props();
 </script>
 
@@ -23,5 +25,8 @@
   </button>
   <button type="button" onclick={() => onOpenProjectSettings?.()}>
     Abrir configuración del proyecto
+  </button>
+  <button type="button" onclick={() => onRunStarted?.('r-nueva')}>
+    Empezar corrección
   </button>
 </section>

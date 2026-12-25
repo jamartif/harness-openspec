@@ -25,6 +25,7 @@ import {
   projectBranches,
   projectSkills,
   projectUsage,
+  pullRequestComments,
   pullRequestDraft,
   pushRun,
   pushTargets,
@@ -38,6 +39,7 @@ import {
   saveAgent,
   saveOwnSkill,
   searchWorkItems,
+  startCorrection,
   startRun,
   decideScope,
   suggestCommands,
@@ -473,6 +475,7 @@ describe('comandos de la API', () => {
 
     await expect(pushTargets('r1')).resolves.toEqual(remotes);
     await pushRun('r1', 'origin');
+    await pushRun('r1', 'origin', true);
     await openPushed('r1', 'branch');
     await openPushed('r1', 'pullRequest');
 
@@ -480,12 +483,18 @@ describe('comandos de la API', () => {
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'push_run', {
       id: 'r1',
       remote: 'origin',
+      separate: false,
     });
-    expect(invokeMock).toHaveBeenNthCalledWith(3, 'open_pushed', {
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'push_run', {
+      id: 'r1',
+      remote: 'origin',
+      separate: true,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, 'open_pushed', {
       id: 'r1',
       target: 'branch',
     });
-    expect(invokeMock).toHaveBeenNthCalledWith(4, 'open_pushed', {
+    expect(invokeMock).toHaveBeenNthCalledWith(5, 'open_pushed', {
       id: 'r1',
       target: 'pullRequest',
     });
@@ -533,6 +542,45 @@ describe('comandos de la API', () => {
     });
     expect(invokeMock).toHaveBeenNthCalledWith(3, 'refresh_pull_request', {
       id: 'r1',
+    });
+  });
+
+  it('pide los comentarios de la pull request y empieza una corrección con el texto exacto', async () => {
+    const result = {
+      number: 7,
+      repo: 'equipo/proyecto',
+      upToDate: true,
+      truncated: false,
+      open: true,
+      comments: [
+        {
+          id: 'c1',
+          kind: 'thread' as const,
+          author: 'ana',
+          body: 'Cambia esto',
+          path: 'src/a.rs',
+          line: 10,
+          outdated: false,
+          url: 'https://github.com/equipo/proyecto/pull/7#discussion_r1',
+          at: '2026-12-24T10:00:00Z',
+          replies: [{ author: 'luis', body: 'Respuesta' }],
+        },
+      ],
+    };
+    invokeMock.mockResolvedValueOnce(result);
+    invokeMock.mockResolvedValueOnce('r9');
+
+    await expect(pullRequestComments('r1')).resolves.toEqual(result);
+    await expect(
+      startCorrection('r1', 'Corrige lo que piden estos comentarios.'),
+    ).resolves.toBe('r9');
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'pull_request_comments', {
+      id: 'r1',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'start_correction', {
+      id: 'r1',
+      request: 'Corrige lo que piden estos comentarios.',
     });
   });
 
