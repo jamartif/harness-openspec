@@ -596,6 +596,7 @@ impl Fixture {
                 depth: Depth::Quick,
                 skills: Vec::new(),
                 agents: Vec::new(),
+                corrects: None,
             })
             .unwrap()
     }

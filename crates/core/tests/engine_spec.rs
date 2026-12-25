@@ -2196,6 +2196,7 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
             depth: harness_core::Depth::Quick,
             skills: Vec::new(),
             agents: Vec::new(),
+            corrects: None,
         })
         .unwrap();
     let id = run.id.clone();

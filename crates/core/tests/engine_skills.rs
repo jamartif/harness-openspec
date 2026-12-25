@@ -74,6 +74,7 @@ fn start(
             depth,
             skills,
             agents: Vec::new(),
+            corrects: None,
         })
         .unwrap()
 }

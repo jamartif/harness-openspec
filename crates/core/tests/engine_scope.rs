@@ -74,6 +74,7 @@ fn start_full(fixture: &Fixture, kind: RunKind) -> Run {
             depth: Depth::Full,
             skills: Vec::new(),
             agents: Vec::new(),
+            corrects: None,
         })
         .unwrap()
 }
@@ -723,6 +724,7 @@ async fn los_documentos_se_buscan_una_sola_vez_y_el_analista_no_cita_fuentes() {
             depth: Depth::Full,
             skills: Vec::new(),
             agents: Vec::new(),
+            corrects: None,
         })
         .unwrap();
     fixture

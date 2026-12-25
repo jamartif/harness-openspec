@@ -16,6 +16,8 @@ const GH_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_GH_OUTPUT: usize = 4 * 1024 * 1024;
 const LIST_FIELDS: &str =
     "number,url,state,isDraft,reviewDecision,statusCheckRollup,isCrossRepository";
+const MAX_COMMENT_CHARS: usize = 4000;
+const PULL_COMMENTS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number url state isDraft headRefName headRefOid isCrossRepository reviewThreads(last:100){totalCount nodes{id isResolved isOutdated path line originalLine comments(first:30){totalCount nodes{author{login} body url createdAt isMinimized}}}} reviews(last:50){totalCount nodes{id state author{login} body url submittedAt isMinimized}} comments(last:50){totalCount nodes{id author{login} body url createdAt isMinimized}}}}}";
 
 /// Repositorio de GitHub deducido de una dirección de remoto.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +105,51 @@ pub struct NewPull {
     pub title: String,
     pub body: String,
     pub draft: bool,
+}
+
+/// Tipo de entrada de un comentario pendiente de la pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PullCommentKind {
+    Thread,
+    Review,
+    Comment,
+}
+
+/// Respuesta a un hilo de comentarios.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullReply {
+    pub author: Option<String>,
+    pub body: String,
+}
+
+/// Comentario pendiente de una pull request, ya limpio y acotado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullComment {
+    pub id: String,
+    pub kind: PullCommentKind,
+    pub author: Option<String>,
+    pub body: String,
+    pub path: Option<String>,
+    pub line: Option<u64>,
+    pub outdated: bool,
+    pub url: String,
+    pub at: Option<String>,
+    pub replies: Vec<PullReply>,
+}
+
+/// Comentarios pendientes y metadatos de una pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullComments {
+    pub number: u64,
+    pub state: PullState,
+    pub head_branch: String,
+    pub head_commit: String,
+    pub truncated: bool,
+    pub comments: Vec<PullComment>,
 }
 
 /// Motivo por el que falla una llamada a `gh`.
@@ -275,6 +322,439 @@ async fn create_pull_with_timeout(
         Ending::Cancelled | Ending::TimedOut | Ending::Stopped => {
             Err(error_from_output(&output, &combined))
         }
+    }
+}
+
+/// Lee los comentarios pendientes de una pull request.
+pub async fn pull_comments(
+    cli: &GhCli,
+    repo: &GitHubRepo,
+    number: u64,
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
+) -> Result<PullComments, GhError> {
+    pull_comments_with_timeout(cli, repo, number, cancel, proc_dir, GH_TIMEOUT).await
+}
+
+async fn pull_comments_with_timeout(
+    cli: &GhCli,
+    repo: &GitHubRepo,
+    number: u64,
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
+    timeout: Duration,
+) -> Result<PullComments, GhError> {
+    let args = vec![
+        OsString::from("api"),
+        OsString::from("graphql"),
+        OsString::from("--hostname"),
+        OsString::from("github.com"),
+        OsString::from("-f"),
+        OsString::from(format!("query={PULL_COMMENTS_QUERY}")),
+        OsString::from("-f"),
+        OsString::from(format!("owner={}", repo.owner)),
+        OsString::from("-f"),
+        OsString::from(format!("name={}", repo.name)),
+        OsString::from("-F"),
+        OsString::from(format!("number={number}")),
+    ];
+    let output = run_gh(cli, args, None, cancel, proc_dir, timeout).await?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    match output.ending {
+        Ending::Exited(Some(0)) => parse_pull_comments(&stdout, repo, number),
+        Ending::Exited(_) => {
+            if is_graphql_without_pull(&stdout) {
+                parse_pull_comments(&stdout, repo, number)
+            } else {
+                let text = output_text(&output);
+                Err(error_from_output(&output, &text))
+            }
+        }
+        Ending::Cancelled | Ending::TimedOut | Ending::Stopped => {
+            let text = output_text(&output);
+            Err(error_from_output(&output, &text))
+        }
+    }
+}
+
+fn is_graphql_without_pull(stdout: &str) -> bool {
+    let trimmed = stdout.trim();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return false;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    if !object.contains_key("errors") && !object.contains_key("data") {
+        return false;
+    }
+    graphql_pull(&value).is_none()
+}
+
+fn graphql_pull(value: &serde_json::Value) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    value
+        .get("data")?
+        .get("repository")?
+        .get("pullRequest")?
+        .as_object()
+}
+
+fn parse_pull_comments(
+    stdout: &str,
+    repo: &GitHubRepo,
+    number: u64,
+) -> Result<PullComments, GhError> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Err(GhError::new(
+            GhReason::Other,
+            "respuesta de gh no válida: vacía",
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed).map_err(|err| {
+        GhError::new(GhReason::Other, format!("respuesta de gh no válida: {err}"))
+    })?;
+    let Some(pull) = graphql_pull(&value) else {
+        let reason = match classify(Some(0), trimmed) {
+            GhReason::Auth => GhReason::Auth,
+            GhReason::Network => GhReason::Network,
+            _ => GhReason::NoAccess,
+        };
+        return Err(GhError::new(reason, trimmed));
+    };
+    if pull
+        .get("isCrossRepository")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        return Err(GhError::new(
+            GhReason::Other,
+            "La pull request viene de un repositorio bifurcado.",
+        ));
+    }
+    let incomplete = || GhError::new(GhReason::Other, "respuesta de gh incompleta");
+    let pr_number = pull
+        .get("number")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(incomplete)?;
+    let state_text = pull
+        .get("state")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(incomplete)?
+        .trim()
+        .to_ascii_uppercase();
+    let state = match state_text.as_str() {
+        "OPEN" => PullState::Open,
+        "CLOSED" => PullState::Closed,
+        "MERGED" => PullState::Merged,
+        _ => return Err(incomplete()),
+    };
+    let head_branch = required_field(pull, "headRefName").ok_or_else(incomplete)?;
+    let head_commit = required_field(pull, "headRefOid").ok_or_else(incomplete)?;
+
+    let mut truncated = false;
+    let mut threads = Vec::new();
+    let (thread_nodes, thread_total) = section(pull, "reviewThreads");
+    truncated |= total_exceeds(thread_total, thread_nodes.len());
+    for node in thread_nodes {
+        let Some(thread) = node.as_object() else {
+            continue;
+        };
+        let (comment_nodes, comment_total) = section(thread, "comments");
+        if thread
+            .get("isResolved")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            continue;
+        }
+        truncated |= total_exceeds(comment_total, comment_nodes.len());
+        let mut visible = Vec::new();
+        for comment in comment_nodes {
+            let Some(object) = comment.as_object() else {
+                continue;
+            };
+            if is_minimized(object) {
+                continue;
+            }
+            let body = clean_body(
+                object
+                    .get("body")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+            );
+            if body.is_empty() {
+                continue;
+            }
+            visible.push((object, body));
+        }
+        let Some((first, first_body)) = visible.first() else {
+            continue;
+        };
+        let replies = visible
+            .iter()
+            .skip(1)
+            .map(|(object, body)| PullReply {
+                author: author_of(object),
+                body: truncate_text(body, &mut truncated),
+            })
+            .collect();
+        let path = optional_text(thread.get("path").and_then(serde_json::Value::as_str));
+        let line = thread
+            .get("line")
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| {
+                thread
+                    .get("originalLine")
+                    .and_then(serde_json::Value::as_u64)
+            });
+        threads.push(PullComment {
+            id: clean_string(first_id(thread)),
+            kind: PullCommentKind::Thread,
+            author: author_of(first),
+            body: truncate_text(first_body, &mut truncated),
+            path,
+            line,
+            outdated: thread
+                .get("isOutdated")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            url: safe_url(
+                first.get("url").and_then(serde_json::Value::as_str),
+                repo,
+                number,
+            ),
+            at: optional_text(first.get("createdAt").and_then(serde_json::Value::as_str)),
+            replies,
+        });
+    }
+
+    let mut reviews = Vec::new();
+    let (review_nodes, review_total) = section(pull, "reviews");
+    truncated |= total_exceeds(review_total, review_nodes.len());
+    for node in review_nodes {
+        let Some(object) = node.as_object() else {
+            continue;
+        };
+        let review_state = object
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        if matches!(review_state.as_str(), "PENDING" | "DISMISSED") || is_minimized(object) {
+            continue;
+        }
+        let body = clean_body(
+            object
+                .get("body")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+        );
+        if body.is_empty() {
+            continue;
+        }
+        reviews.push(PullComment {
+            id: clean_string(object.get("id").and_then(serde_json::Value::as_str)),
+            kind: PullCommentKind::Review,
+            author: author_of(object),
+            body: truncate_text(&body, &mut truncated),
+            path: None,
+            line: None,
+            outdated: false,
+            url: safe_url(
+                object.get("url").and_then(serde_json::Value::as_str),
+                repo,
+                number,
+            ),
+            at: optional_text(
+                object
+                    .get("submittedAt")
+                    .and_then(serde_json::Value::as_str),
+            ),
+            replies: Vec::new(),
+        });
+    }
+
+    let mut comments = Vec::new();
+    let (comment_nodes, comment_total) = section(pull, "comments");
+    truncated |= total_exceeds(comment_total, comment_nodes.len());
+    for node in comment_nodes {
+        let Some(object) = node.as_object() else {
+            continue;
+        };
+        if is_minimized(object) {
+            continue;
+        }
+        let body = clean_body(
+            object
+                .get("body")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+        );
+        if body.is_empty() {
+            continue;
+        }
+        comments.push(PullComment {
+            id: clean_string(object.get("id").and_then(serde_json::Value::as_str)),
+            kind: PullCommentKind::Comment,
+            author: author_of(object),
+            body: truncate_text(&body, &mut truncated),
+            path: None,
+            line: None,
+            outdated: false,
+            url: safe_url(
+                object.get("url").and_then(serde_json::Value::as_str),
+                repo,
+                number,
+            ),
+            at: optional_text(object.get("createdAt").and_then(serde_json::Value::as_str)),
+            replies: Vec::new(),
+        });
+    }
+
+    threads.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.line.cmp(&right.line))
+    });
+    reviews.sort_by(at_order);
+    comments.sort_by(at_order);
+    let mut ordered = threads;
+    ordered.extend(reviews);
+    ordered.extend(comments);
+
+    Ok(PullComments {
+        number: pr_number,
+        state,
+        head_branch,
+        head_commit,
+        truncated,
+        comments: ordered,
+    })
+}
+
+fn section<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> (&'a [serde_json::Value], Option<u64>) {
+    let Some(section) = object.get(key).and_then(serde_json::Value::as_object) else {
+        return (&[], None);
+    };
+    let nodes = section
+        .get("nodes")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let total = section
+        .get("totalCount")
+        .and_then(serde_json::Value::as_u64);
+    (nodes, total)
+}
+
+fn total_exceeds(total: Option<u64>, received: usize) -> bool {
+    total.is_some_and(|total| total > received as u64)
+}
+
+fn is_minimized(object: &serde_json::Map<String, serde_json::Value>) -> bool {
+    object
+        .get("isMinimized")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
+fn first_id(thread: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    thread.get("id").and_then(serde_json::Value::as_str)
+}
+
+fn required_field(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<String> {
+    let raw = object.get(key)?.as_str()?;
+    let clean = sanitize_text(raw).trim().to_owned();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn clean_string(value: Option<&str>) -> String {
+    value.map(sanitize_text).unwrap_or_default()
+}
+
+fn optional_text(value: Option<&str>) -> Option<String> {
+    let clean = sanitize_text(value?).trim().to_owned();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn author_of(object: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let login = object.get("author")?.get("login")?.as_str()?;
+    let clean = sanitize_text(login).trim().to_owned();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn sanitize_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
+        .collect()
+}
+
+fn strip_html_comments(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        result.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        let Some(end) = after.find("-->") else {
+            return result;
+        };
+        rest = &after[end + 3..];
+    }
+    result.push_str(rest);
+    result
+}
+
+fn clean_body(raw: &str) -> String {
+    let normalized = raw.replace("\r\n", "\n");
+    let without_html = strip_html_comments(&normalized);
+    let cleaned = sanitize_text(&without_html);
+    cleaned.trim().to_owned()
+}
+
+fn truncate_text(text: &str, truncated: &mut bool) -> String {
+    if text.chars().count() <= MAX_COMMENT_CHARS {
+        return text.to_owned();
+    }
+    *truncated = true;
+    let mut cut: String = text.chars().take(MAX_COMMENT_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
+fn safe_url(raw: Option<&str>, repo: &GitHubRepo, number: u64) -> String {
+    let Some(raw) = raw else {
+        return String::new();
+    };
+    let clean = sanitize_text(raw);
+    let clean = clean.trim();
+    let prefix = format!("https://github.com/{}/pull/{number}", repo.slug());
+    let Some(head) = clean.get(..prefix.len()) else {
+        return String::new();
+    };
+    if !head.eq_ignore_ascii_case(&prefix) {
+        return String::new();
+    }
+    let rest = &clean[prefix.len()..];
+    if rest.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+        return String::new();
+    }
+    clean.to_owned()
+}
+
+fn at_order(left: &PullComment, right: &PullComment) -> std::cmp::Ordering {
+    match (left.at.as_deref(), right.at.as_deref()) {
+        (Some(left), Some(right)) => left.cmp(right),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
     }
 }
 
@@ -660,6 +1140,64 @@ mod tests {
             &cli,
             &repo,
             "harness/1",
+            &cancel,
+            Some(&procs),
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.reason, GhReason::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let remaining: Vec<_> = fs::read_dir(&procs)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(remaining.is_empty(), "proc_dir quedó con {remaining:?}");
+        let pid = fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+        assert!(!pid.is_empty());
+        let mut alive = process_alive(&pid);
+        for _ in 0..50 {
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            alive = process_alive(&pid);
+        }
+        assert!(!alive, "el proceso {pid} sigue vivo");
+    }
+
+    #[tokio::test]
+    async fn pull_comments_agota_el_tiempo_y_no_deja_procesos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("gh");
+        let pidfile = tmp.path().join("pid");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$$\" > {}\n/bin/sleep 30\n",
+                shell_quote(&pidfile.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let procs = tmp.path().join("procs");
+        fs::create_dir_all(&procs).unwrap();
+        let cli = GhCli {
+            program: script,
+            search_path: OsString::from("/usr/bin:/bin"),
+        };
+        let repo = GitHubRepo {
+            owner: "O".to_owned(),
+            name: "R".to_owned(),
+        };
+        let cancel = CancellationToken::new();
+        let started = Instant::now();
+        let error = pull_comments_with_timeout(
+            &cli,
+            &repo,
+            12,
             &cancel,
             Some(&procs),
             Duration::from_millis(500),

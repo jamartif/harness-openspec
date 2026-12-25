@@ -31,11 +31,12 @@ pub use harness_skills::{
 };
 pub use model::{
     is_valid_id, new_id, now_rfc3339, AgentKind, AgentOverride, Alternative, ApprovalView,
-    AttemptRecord, CallRecord, Change, Check, CheckResult, CoreError, Depth, Diagnosis, Document,
-    Event, EventKind, Feedback, Finding, FindingRef, Help, Knowledge, KnowledgeFragment, Models,
-    Overview, Phase, ProjectConfig, PullInfo, Pushed, Reproduction, ResolvedFinding, ResultSummary,
-    Review, ReviewKind, ReviewStage, Role, Run, RunAgent, RunKind, RunSkill, ScopeDecision,
-    ScopeProposal, ScopeQuestion, Scoping, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
+    AttemptRecord, CallRecord, Change, Check, CheckResult, CoreError, Correction, Depth, Diagnosis,
+    Document, Event, EventKind, Feedback, Finding, FindingRef, Help, Knowledge, KnowledgeFragment,
+    Models, Overview, Phase, ProjectConfig, PullInfo, Pushed, Reproduction, ResolvedFinding,
+    ResultSummary, Review, ReviewKind, ReviewStage, Role, Run, RunAgent, RunKind, RunSkill,
+    ScopeDecision, ScopeProposal, ScopeQuestion, Scoping, SourceUse, Task,
+    DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,

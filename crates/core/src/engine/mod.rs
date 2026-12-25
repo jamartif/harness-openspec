@@ -31,9 +31,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::findings::same_finding;
 use crate::model::{
-    new_id, now_rfc3339, AgentOverride, CheckResult, CoreError, Depth, EventKind, Feedback,
-    Finding, FindingRef, Help, Models, Phase, ProjectConfig, ResultSummary, Review, ReviewStage,
-    Run, RunAgent, RunKind, RunSkill, ScopeDecision, Task,
+    new_id, now_rfc3339, AgentOverride, CheckResult, CoreError, Correction, Depth, EventKind,
+    Feedback, Finding, FindingRef, Help, Models, Phase, ProjectConfig, ResultSummary, Review,
+    ReviewStage, Run, RunAgent, RunKind, RunSkill, ScopeDecision, Task,
 };
 use crate::store::Store;
 
@@ -66,6 +66,7 @@ pub struct NewRun {
     pub depth: Depth,
     pub skills: Vec<(RunSkill, Snapshot)>,
     pub agents: Vec<(RunAgent, Snapshot)>,
+    pub corrects: Option<Correction>,
 }
 
 /// Decisión del usuario sobre el alcance propuesto.
@@ -205,6 +206,7 @@ impl Engine {
             scoping: None,
             pushed: None,
             pull_request: None,
+            corrects: new.corrects,
         };
         self.store.create_with_skills(&run, &snapshots)?;
         Ok(run)

@@ -91,6 +91,7 @@ async fn approved(
             depth: harness_core::Depth::Quick,
             skills: Vec::new(),
             agents: Vec::new(),
+            corrects: None,
         })
         .unwrap()
         .id;

@@ -1,4 +1,7 @@
-use harness_core::{pull_request_text, PullInfo, Run};
+mod common;
+use common::Fixture;
+
+use harness_core::{pull_request_text, Correction, Depth, Models, NewRun, PullInfo, Run, RunKind};
 use harness_workspace::{PullChecks, PullRequest, PullReview, PullState};
 use serde_json::{json, Value};
 
@@ -189,4 +192,33 @@ fn pull_info_aplana_la_pull_request_al_serializar() {
     );
     let parsed: PullInfo = serde_json::from_value(value).unwrap();
     assert_eq!(parsed, info);
+}
+
+#[test]
+fn engine_start_copia_corrects_y_pull_branch_usa_la_rama_corregida() {
+    let fixture = Fixture::with_config();
+    let correction = Correction {
+        run_id: "20261224-090000-aaaa".to_owned(),
+        remote: "origin".to_owned(),
+        repo: "O/R".to_owned(),
+        number: 12,
+        url: "https://github.com/O/R/pull/12".to_owned(),
+        branch: "feat/otra".to_owned(),
+    };
+    let run = fixture
+        .engine
+        .start(NewRun {
+            request: "Corrige".to_owned(),
+            project: fixture.project(),
+            models: Models::default(),
+            kind: RunKind::Change,
+            depth: Depth::Quick,
+            skills: Vec::new(),
+            agents: Vec::new(),
+            corrects: Some(correction.clone()),
+        })
+        .unwrap();
+    assert_eq!(run.corrects, Some(correction));
+    assert_eq!(run.pull_branch(), "feat/otra");
+    assert_eq!(fixture.store.load(&run.id).unwrap().corrects, run.corrects);
 }

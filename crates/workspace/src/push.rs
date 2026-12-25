@@ -259,12 +259,47 @@ pub async fn list_remotes(repo: &Path) -> Vec<Remote> {
     remotes
 }
 
+fn validate_target(target: &str) -> Result<(), PushError> {
+    let invalid = || {
+        PushError::new(
+            PushReason::Other,
+            "La rama de destino no es un nombre válido.",
+        )
+    };
+    if !target.starts_with("harness/") || target.len() <= "harness/".len() {
+        return Err(invalid());
+    }
+    if target
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(invalid());
+    }
+    if target.contains("..")
+        || target.contains(':')
+        || target.contains('~')
+        || target.contains('^')
+        || target.contains('?')
+        || target.contains('*')
+        || target.contains('[')
+        || target.contains('\\')
+        || target.contains("@{")
+        || target.ends_with('/')
+        || target.ends_with('.')
+        || target.ends_with(".lock")
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 /// Sube `refs/heads/<branch>` al remoto tal como está, sin forzar ni tocar
 /// etiquetas u otras ramas. Devuelve el commit que tenía la rama al subirla.
 pub async fn push_branch(
     repo: &Path,
     remote: &str,
     branch: &str,
+    target: &str,
     cancel: &CancellationToken,
     proc_dir: Option<&Path>,
 ) -> Result<String, PushError> {
@@ -274,6 +309,7 @@ pub async fn push_branch(
             "La rama no empieza por «harness/».",
         ));
     }
+    validate_target(target)?;
     if remote.is_empty() || remote.starts_with('-') {
         return Err(PushError::new(
             PushReason::Other,
@@ -292,6 +328,7 @@ pub async fn push_branch(
     }
 
     let branch_ref = format!("refs/heads/{branch}");
+    let target_ref = format!("refs/heads/{target}");
     let commit = match run_source(
         repo,
         &[
@@ -325,7 +362,7 @@ pub async fn push_branch(
         OsString::from("--recurse-submodules=no"),
         OsString::from("--"),
         OsString::from(remote),
-        OsString::from(format!("{branch_ref}:{branch_ref}")),
+        OsString::from(format!("{branch_ref}:{target_ref}")),
     ];
     let output = match run_source_output(repo, &args, cancel, PUSH_TIMEOUT, proc_dir).await {
         Ok(output) => output,

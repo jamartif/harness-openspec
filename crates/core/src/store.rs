@@ -492,6 +492,7 @@ mod tests {
             scoping: None,
             pushed: None,
             pull_request: None,
+            corrects: None,
         }
     }
 
@@ -809,6 +810,8 @@ mod tests {
         assert!(run.agents.is_empty());
         assert!(run.pushed.is_none());
         assert!(run.pull_request.is_none());
+        assert!(run.corrects.is_none());
+        assert_eq!(run.pull_branch(), format!("harness/{}", run.id));
         assert!(run.project.documents.is_empty());
         assert!(run.project.document_exclusions.is_empty());
         assert!(!run.baseline[0].timed_out);
@@ -825,6 +828,27 @@ mod tests {
         assert!(!result.checks[0].timed_out);
         assert!(!run.retry_edits);
         assert!(run.project.checks.is_empty());
+    }
+
+    #[test]
+    fn correction_se_guarda_y_se_lee() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let id = "20261224-101112-a1b2";
+        let mut run = sample_run(id, "2026-12-24T10:11:12Z");
+        let correction = crate::model::Correction {
+            run_id: "20261224-090000-aaaa".to_owned(),
+            remote: "origin".to_owned(),
+            repo: "O/R".to_owned(),
+            number: 7,
+            url: "https://github.com/O/R/pull/7".to_owned(),
+            branch: "harness/20261224-090000-aaaa".to_owned(),
+        };
+        run.corrects = Some(correction.clone());
+        store.create(&run).unwrap();
+        let loaded = store.load(id).unwrap();
+        assert_eq!(loaded.corrects, Some(correction));
+        assert_eq!(loaded.pull_branch(), "harness/20261224-090000-aaaa");
     }
 
     #[test]
