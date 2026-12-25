@@ -3,7 +3,7 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import PullRequestComments from './PullRequestComments.svelte';
-import type { PullComments } from './api';
+import type { FailedCheck, PullComments } from './api';
 
 function makeResult(overrides: Partial<PullComments> = {}): PullComments {
   return {
@@ -26,6 +26,21 @@ function makeResult(overrides: Partial<PullComments> = {}): PullComments {
         replies: [],
       },
     ],
+    failedChecks: [],
+    checksPending: false,
+    ...overrides,
+  };
+}
+
+function makeCheck(overrides: Partial<FailedCheck> = {}): FailedCheck {
+  return {
+    id: 'check:CI/verify',
+    name: 'verify',
+    workflow: 'CI',
+    summary: null,
+    log: 'primera línea\núltima línea',
+    logError: false,
+    url: 'https://github.com/equipo/proyecto/actions/runs/1',
     ...overrides,
   };
 }
@@ -95,6 +110,121 @@ describe('PullRequestComments', () => {
     expect(document.querySelector('b')).toBeNull();
   });
 
+  it('muestra primero las comprobaciones y su registro plegado fuera de la etiqueta', () => {
+    const result = makeResult({
+      failedChecks: [
+        makeCheck(),
+        makeCheck({
+          id: 'check:CI/lint',
+          name: 'lint',
+          workflow: null,
+          log: null,
+          summary: 'lint falló\nrevisa el estilo',
+        }),
+      ],
+    });
+    const { container } = render(PullRequestComments, props({ result }));
+
+    const checks = screen.getAllByRole('checkbox');
+    expect(checks).toHaveLength(3);
+    expect(checks[0]).toHaveAccessibleName(
+      'Comprobación verify, falla en GitHub',
+    );
+    expect(checks[1]).toHaveAccessibleName(
+      'Comprobación lint, falla en GitHub',
+    );
+    expect(checks[2]).toHaveAccessibleName('src/a.rs, línea 10, ana');
+    expect(container.querySelector('.check-workflow')?.textContent).toBe('CI');
+    expect(screen.getAllByText('falla en GitHub')).toHaveLength(2);
+
+    const logSummary = screen.getByText('Ver el final del registro');
+    const logDetails = logSummary.closest('details');
+    expect(logDetails).not.toBeNull();
+    expect(logDetails?.closest('label')).toBeNull();
+    expect(logDetails?.querySelector('pre')?.textContent).toBe(
+      'primera línea\núltima línea',
+    );
+    expect(logDetails).not.toHaveAttribute('open');
+
+    const summaryDetails = screen
+      .getByText('Ver el resumen')
+      .closest('details');
+    expect(summaryDetails?.closest('label')).toBeNull();
+    expect(summaryDetails?.querySelector('pre')?.textContent).toBe(
+      'lint falló\nrevisa el estilo',
+    );
+    expect(screen.getByRole('checkbox', { name: 'Comprobación lint, falla en GitHub' })).not.toBeChecked();
+  });
+
+  it('avisa cuando no se pudo leer el registro y no hay resumen', () => {
+    render(
+      PullRequestComments,
+      props({
+        result: makeResult({
+          comments: [],
+          failedChecks: [
+            makeCheck({
+              log: null,
+              summary: null,
+              logError: true,
+            }),
+          ],
+        }),
+      }),
+    );
+    expect(
+      screen.getByText('No se pudo leer su registro.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Ver el final del registro')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ver el resumen')).not.toBeInTheDocument();
+  });
+
+  it('trata el HTML del registro y del resumen como texto literal', () => {
+    const payload = '<img src=x onerror="window.__x=1">';
+    const result = makeResult({
+      comments: [],
+      failedChecks: [
+        makeCheck({ log: payload }),
+        makeCheck({
+          id: 'status:seguridad',
+          name: 'seguridad',
+          workflow: null,
+          log: null,
+          summary: `<b>${payload}</b>`,
+        }),
+      ],
+    });
+    render(PullRequestComments, props({ result }));
+
+    expect(screen.getByText(payload)).toBeInTheDocument();
+    expect(screen.getByText(`<b>${payload}</b>`)).toBeInTheDocument();
+    expect(document.querySelector('img')).toBeNull();
+    expect(document.querySelector('b')).toBeNull();
+  });
+
+  it('avisa de comprobaciones en marcha', () => {
+    render(
+      PullRequestComments,
+      props({
+        result: makeResult({
+          comments: [],
+          failedChecks: [],
+          checksPending: true,
+        }),
+      }),
+    );
+    expect(
+      screen.getByText(
+        'Hay comprobaciones en marcha: pueden aparecer más fallos.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'No hay comentarios pendientes ni comprobaciones que fallen.',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('empieza desmarcado y avisa de lo que no cabe, qué falta y si la rama tiene otros commits', () => {
     render(
       PullRequestComments,
@@ -118,13 +248,15 @@ describe('PullRequestComments', () => {
     ).toBeInTheDocument();
   });
 
-  it('estado vacío y estado cerrado', () => {
+  it('estado vacío, cerrado y respuesta sin los campos nuevos', () => {
     const rendered = render(
       PullRequestComments,
       props({ result: makeResult({ comments: [] }) }),
     );
     expect(
-      screen.getByText('No hay comentarios pendientes en la pull request.'),
+      screen.getByText(
+        'No hay comentarios pendientes ni comprobaciones que fallen.',
+      ),
     ).toBeInTheDocument();
 
     rendered.rerender(
@@ -133,9 +265,45 @@ describe('PullRequestComments', () => {
     expect(
       screen.getByText('La pull request ya no está abierta.'),
     ).toBeInTheDocument();
+
+    const legacy = makeResult({ comments: [] });
+    delete legacy.failedChecks;
+    delete legacy.checksPending;
+    rendered.rerender(props({ result: legacy }));
+    expect(
+      screen.getByText(
+        'No hay comentarios pendientes ni comprobaciones que fallen.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'Hay comprobaciones en marcha: pueden aparecer más fallos.',
+      ),
+    ).not.toBeInTheDocument();
   });
 
-  it('alterna Elegir todos y Quitar todos', async () => {
+  it('solo con comprobaciones muestra la lista, la nota y la petición', () => {
+    render(
+      PullRequestComments,
+      props({
+        result: makeResult({
+          comments: [],
+          failedChecks: [makeCheck()],
+        }),
+      }),
+    );
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'Comprobación verify, falla en GitHub',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText('Algo más que añadir (opcional)'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Ver la petición')).toBeInTheDocument();
+  });
+
+  it('alterna Elegir todos y Quitar todos contando comprobaciones y comentarios', async () => {
     const onSelectAll = vi.fn();
     const onClearAll = vi.fn();
     const result = makeResult({
@@ -143,10 +311,27 @@ describe('PullRequestComments', () => {
         makeResult().comments[0],
         { ...makeResult().comments[0], id: 'c2', path: 'src/b.rs' },
       ],
+      failedChecks: [makeCheck()],
     });
     const rendered = render(
       PullRequestComments,
-      props({ result, selected: ['c1', 'c2'], onSelectAll, onClearAll }),
+      props({
+        result,
+        selected: ['c1', 'c2'],
+        onSelectAll,
+        onClearAll,
+      }),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Elegir todos' }));
+    expect(onSelectAll).toHaveBeenCalledTimes(1);
+
+    await rendered.rerender(
+      props({
+        result,
+        selected: ['check:CI/verify', 'c1', 'c2'],
+        onSelectAll,
+        onClearAll,
+      }),
     );
     await fireEvent.click(screen.getByRole('button', { name: 'Quitar todos' }));
     expect(onClearAll).toHaveBeenCalledTimes(1);
@@ -155,16 +340,38 @@ describe('PullRequestComments', () => {
       props({ result, selected: [], onSelectAll, onClearAll }),
     );
     await fireEvent.click(screen.getByRole('button', { name: 'Elegir todos' }));
-    expect(onSelectAll).toHaveBeenCalledTimes(1);
+    expect(onSelectAll).toHaveBeenCalledTimes(2);
   });
 
-  it('avisa del cambio de una casilla', async () => {
+  it('avisa del cambio de una casilla de comentario o de comprobación', async () => {
     const onToggle = vi.fn();
-    render(PullRequestComments, props({ onToggle }));
+    render(
+      PullRequestComments,
+      props({
+        onToggle,
+        result: makeResult({ failedChecks: [makeCheck()] }),
+      }),
+    );
     await fireEvent.click(
       screen.getByRole('checkbox', { name: 'src/a.rs, línea 10, ana' }),
     );
-    expect(onToggle).toHaveBeenCalledWith('c1', true);
+    expect(onToggle).toHaveBeenLastCalledWith('c1', true);
+    await fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Comprobación verify, falla en GitHub',
+      }),
+    );
+    expect(onToggle).toHaveBeenLastCalledWith('check:CI/verify', true);
+  });
+
+  it('muestra la espera con comentarios y comprobaciones', () => {
+    render(
+      PullRequestComments,
+      props({ loading: true, result: null }),
+    );
+    expect(
+      screen.getByText('Buscando comentarios y comprobaciones…'),
+    ).toBeInTheDocument();
   });
 
   it('muestra la nota y la petición desplegable', async () => {
@@ -185,7 +392,7 @@ describe('PullRequestComments', () => {
     expect(within(rendered.container).getByText('Petición')).toBeInTheDocument();
   });
 
-  it('reserva un alto limitado con desplazamiento propio para la lista', () => {
+  it('reserva un alto limitado con desplazamiento propio para la lista y los registros', () => {
     const source = readFileSync(
       resolve(process.cwd(), 'src/lib/PullRequestComments.svelte'),
       'utf8',
@@ -198,6 +405,21 @@ describe('PullRequestComments', () => {
     );
     expect(source).toMatch(
       /\.comment-body,\s*\.reply-body\s*\{[^}]*overflow-wrap:\s*anywhere/s,
+    );
+    expect(source).toMatch(
+      /\.request-preview pre\s*\{[^}]*max-height:\s*12rem/s,
+    );
+    expect(source).toMatch(
+      /\.request-preview pre\s*\{[^}]*position:\s*relative/s,
+    );
+    expect(source).toMatch(
+      /\.request-preview pre\s*\{[^}]*overflow:\s*auto/s,
+    );
+    expect(source).toMatch(
+      /\.request-preview pre\s*\{[^}]*white-space:\s*pre-wrap/s,
+    );
+    expect(source).toMatch(
+      /\.request-preview pre\s*\{[^}]*overflow-wrap:\s*anywhere/s,
     );
   });
 });

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { createRawSnippet } from 'svelte';
 import DeliveredDecision from './DeliveredDecision.svelte';
 import type {
+  FailedCheck,
   PullComments,
   PullRequestDraft,
   PullRequestInfo,
@@ -119,6 +120,23 @@ function commentsData(
         replies: [],
       },
     ],
+    failedChecks: [],
+    checksPending: false,
+    ...overrides,
+  };
+}
+
+function makeFailedCheck(
+  overrides: Partial<FailedCheck> = {},
+): FailedCheck {
+  return {
+    id: 'check:CI/verify',
+    name: 'verify',
+    workflow: 'CI',
+    summary: null,
+    log: 'fallo en el paso\n##[error]pruebas',
+    logError: false,
+    url: 'https://github.com/equipo/proyecto/actions/runs/1',
     ...overrides,
   };
 }
@@ -901,7 +919,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
     });
   }
 
-  it('solo ofrece Corregir comentarios con pull request abierta y rama subida a GitHub', () => {
+  it('solo ofrece Corregir con pull request abierta y rama subida a GitHub', () => {
     const gitlab = deliveredRun({
       pushed: {
         remote: 'origin',
@@ -921,14 +939,14 @@ describe('DeliveredDecision: corregir comentarios', () => {
     for (const run of [gitlab, pushedRun(), closed]) {
       const rendered = renderDecision({ run });
       expect(
-        screen.queryByRole('button', { name: 'Corregir comentarios' }),
+        screen.queryByRole('button', { name: 'Corregir' }),
       ).not.toBeInTheDocument();
       rendered.unmount();
     }
 
     renderDecision({ run: pushedRun({ pullRequest: makePullRequest() }) });
     expect(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     ).toBeInTheDocument();
   });
 
@@ -942,10 +960,10 @@ describe('DeliveredDecision: corregir comentarios', () => {
       onPullRequestComments,
     });
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     expect(onPullRequestComments).toHaveBeenCalledWith('r1');
-    expect(screen.getByText('Buscando comentarios…')).toBeInTheDocument();
+    expect(screen.getByText('Buscando comentarios y comprobaciones…')).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: 'Empezar corrección' }),
     ).toBeDisabled();
@@ -980,7 +998,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
       onPullRequestComments: vi.fn().mockResolvedValue(commentsData()),
     });
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     const first = await screen.findByRole('checkbox', {
       name: 'src/a.rs, línea 10, ana',
@@ -1028,7 +1046,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
     });
 
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     const first = await screen.findByRole('checkbox', {
       name: 'src/a.rs, línea 10, ana',
@@ -1037,7 +1055,12 @@ describe('DeliveredDecision: corregir comentarios', () => {
     const note = screen.getByLabelText('Algo más que añadir (opcional)');
     await user.type(note, 'Sin tocar tests');
 
-    const expected = correctionRequest(7, [result.comments[0]], 'Sin tocar tests');
+    const expected = correctionRequest(
+      7,
+      [],
+      [result.comments[0]],
+      'Sin tocar tests',
+    );
     await user.click(screen.getByText('Ver la petición'));
     expect(
       screen.getByText('Ver la petición').closest('details')?.querySelector('pre')
@@ -1058,7 +1081,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
       screen.queryByRole('checkbox', { name: 'src/a.rs, línea 10, ana' }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     ).toBeInTheDocument();
   });
 
@@ -1071,11 +1094,11 @@ describe('DeliveredDecision: corregir comentarios', () => {
         .mockResolvedValue(commentsData({ comments: [] })),
     });
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     expect(
       await screen.findByText(
-        'No hay comentarios pendientes en la pull request.',
+        'No hay comentarios pendientes ni comprobaciones que fallen.',
       ),
     ).toBeInTheDocument();
     expect(
@@ -1095,7 +1118,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
         .mockResolvedValue(commentsData({ truncated: true })),
     });
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     expect(
       await screen.findByText(
@@ -1113,7 +1136,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
         .mockResolvedValue(commentsData({ upToDate: false })),
     });
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     expect(
       await screen.findByText(
@@ -1138,7 +1161,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
         .mockResolvedValue(commentsData({ open: false })),
     });
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     expect(
       await screen.findByText('La pull request ya no está abierta.'),
@@ -1149,20 +1172,20 @@ describe('DeliveredDecision: corregir comentarios', () => {
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
   });
 
-  it('al cancelar vuelve el foco a Corregir comentarios', async () => {
+  it('al cancelar vuelve el foco a Corregir', async () => {
     const user = userEvent.setup();
     renderDecision({
       run: pushedRun({ pullRequest: makePullRequest() }),
       onPullRequestComments: vi.fn().mockResolvedValue(commentsData()),
     });
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     await screen.findByRole('checkbox', {
       name: 'src/a.rs, línea 10, ana',
     });
     await user.click(screen.getByRole('button', { name: 'Cancelar' }));
-    const opener = screen.getByRole('button', { name: 'Corregir comentarios' });
+    const opener = screen.getByRole('button', { name: 'Corregir' });
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
@@ -1175,12 +1198,12 @@ describe('DeliveredDecision: corregir comentarios', () => {
     });
     const name = 'src/a.rs, línea 10, ana';
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     await user.click(await screen.findByRole('checkbox', { name }));
     await user.click(screen.getByRole('button', { name: 'Cancelar' }));
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     expect(await screen.findByRole('checkbox', { name })).toBeChecked();
     expect(onPullRequestComments).toHaveBeenCalledTimes(2);
@@ -1198,7 +1221,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
     });
 
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     const first = await screen.findByRole('checkbox', {
       name: 'src/a.rs, línea 10, ana',
@@ -1251,7 +1274,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
       onPullRequestComments,
     });
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     expect(onPullRequestComments).toHaveBeenCalledWith('r1');
 
@@ -1271,7 +1294,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
       onPullRequestComments,
     });
     expect(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     ).not.toBeDisabled();
 
     pending.resolve(commentsData());
@@ -1280,7 +1303,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
       screen.queryByRole('checkbox', { name: 'src/a.rs, línea 10, ana' }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByText('Buscando comentarios…'),
+      screen.queryByText('Buscando comentarios y comprobaciones…'),
     ).not.toBeInTheDocument();
   });
 
@@ -1301,7 +1324,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
       onPullRequestComments: vi.fn().mockResolvedValue(result),
     });
     await user.click(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     );
     expect(await screen.findByText(payload)).toBeInTheDocument();
     expect(screen.getByText(`<b>${payload}</b>`)).toBeInTheDocument();
@@ -1372,7 +1395,7 @@ describe('DeliveredDecision: corregir comentarios', () => {
     expect(onPush).toHaveBeenLastCalledWith('upstream', true);
   });
 
-  it('una corrección ya subida muestra la barra de la pull request con Corregir comentarios', () => {
+  it('una corrección ya subida muestra la barra de la pull request con Corregir', () => {
     renderDecision({
       run: correctionRun({
         pushed: {
@@ -1389,7 +1412,142 @@ describe('DeliveredDecision: corregir comentarios', () => {
       'Pull request #12',
     );
     expect(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     ).toBeInTheDocument();
+  });
+
+  it('muestra comprobaciones y comentarios juntos, avisa de pendientes y Elegir todos cuenta ambos', async () => {
+    const user = userEvent.setup();
+    const result = commentsData({
+      failedChecks: [makeFailedCheck()],
+      checksPending: true,
+    });
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi.fn().mockResolvedValue(result),
+    });
+    await user.click(screen.getByRole('button', { name: 'Corregir' }));
+
+    const check = await screen.findByRole('checkbox', {
+      name: 'Comprobación verify, falla en GitHub',
+    });
+    const first = screen.getByRole('checkbox', {
+      name: 'src/a.rs, línea 10, ana',
+    });
+    const second = screen.getByRole('checkbox', {
+      name: 'Comentario general, Sin autor',
+    });
+    expect(
+      screen.getByText(
+        'Hay comprobaciones en marcha: pueden aparecer más fallos.',
+      ),
+    ).toBeInTheDocument();
+    expect(check.compareDocumentPosition(first)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+
+    const start = screen.getByRole('button', { name: 'Empezar corrección' });
+    await user.click(screen.getByRole('button', { name: 'Elegir todos' }));
+    expect(check).toBeChecked();
+    expect(first).toBeChecked();
+    expect(second).toBeChecked();
+    expect(start).not.toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Quitar todos' }));
+    expect(check).not.toBeChecked();
+    expect(first).not.toBeChecked();
+    expect(second).not.toBeChecked();
+    expect(start).toBeDisabled();
+  });
+
+  it('solo con comprobaciones permite empezar y envía la petición exacta', async () => {
+    const user = userEvent.setup();
+    const result = commentsData({
+      comments: [],
+      failedChecks: [makeFailedCheck()],
+    });
+    const onStartCorrection = vi.fn().mockResolvedValue('r2');
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi.fn().mockResolvedValue(result),
+      onStartCorrection,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Corregir' }));
+    const check = await screen.findByRole('checkbox', {
+      name: 'Comprobación verify, falla en GitHub',
+    });
+    expect(document.querySelector('.decision-title')).toHaveTextContent(
+      'Corregir la pull request #7',
+    );
+    const start = screen.getByRole('button', { name: 'Empezar corrección' });
+    expect(start).toBeDisabled();
+
+    await user.click(check);
+    expect(start).not.toBeDisabled();
+    const expected = correctionRequest(7, [makeFailedCheck()], []);
+    await user.click(screen.getByText('Ver la petición'));
+    expect(
+      screen
+        .getByText('Ver la petición')
+        .closest('details')
+        ?.querySelector('pre')?.textContent,
+    ).toBe(expected);
+    await user.click(start);
+    expect(onStartCorrection).toHaveBeenCalledWith('r1', expected);
+  });
+
+  it('al reabrir conserva elegidos tanto comprobaciones como comentarios', async () => {
+    const user = userEvent.setup();
+    const result = commentsData({
+      failedChecks: [makeFailedCheck()],
+    });
+    const onPullRequestComments = vi.fn().mockResolvedValue(result);
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments,
+    });
+    const checkName = 'Comprobación verify, falla en GitHub';
+    const commentName = 'src/a.rs, línea 10, ana';
+    await user.click(screen.getByRole('button', { name: 'Corregir' }));
+    await user.click(await screen.findByRole('checkbox', { name: checkName }));
+    await user.click(screen.getByRole('checkbox', { name: commentName }));
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    await user.click(screen.getByRole('button', { name: 'Corregir' }));
+    expect(
+      await screen.findByRole('checkbox', { name: checkName }),
+    ).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: commentName })).toBeChecked();
+  });
+
+  it('una respuesta sin los campos nuevos no rompe y se trata como vacía', async () => {
+    const user = userEvent.setup();
+    const result = commentsData();
+    delete result.failedChecks;
+    delete result.checksPending;
+    const onStartCorrection = vi.fn().mockResolvedValue('r2');
+    renderDecision({
+      run: pushedRun({ pullRequest: makePullRequest() }),
+      onPullRequestComments: vi.fn().mockResolvedValue(result),
+      onStartCorrection,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Corregir' }));
+    const first = await screen.findByRole('checkbox', {
+      name: 'src/a.rs, línea 10, ana',
+    });
+    expect(
+      screen.queryByText(
+        'Hay comprobaciones en marcha: pueden aparecer más fallos.',
+      ),
+    ).not.toBeInTheDocument();
+    await user.click(first);
+    await user.click(
+      screen.getByRole('button', { name: 'Empezar corrección' }),
+    );
+    expect(onStartCorrection).toHaveBeenCalledWith(
+      'r1',
+      correctionRequest(7, [], [result.comments[0]]),
+    );
   });
 });

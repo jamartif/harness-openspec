@@ -597,6 +597,16 @@ export type PullComment = {
   replies: PullCommentReply[];
 };
 
+export type FailedCheck = {
+  id: string;
+  name: string;
+  workflow: string | null;
+  summary: string | null;
+  log: string | null;
+  logError: boolean;
+  url: string;
+};
+
 export type PullComments = {
   number: number;
   repo: string;
@@ -604,6 +614,8 @@ export type PullComments = {
   truncated: boolean;
   open: boolean;
   comments: PullComment[];
+  failedChecks?: FailedCheck[];
+  checksPending?: boolean;
 };
 
 export type PushedLinkTarget = keyof PushedLinks;

@@ -566,6 +566,18 @@ describe('comandos de la API', () => {
           replies: [{ author: 'luis', body: 'Respuesta' }],
         },
       ],
+      failedChecks: [
+        {
+          id: 'check:CI/verify',
+          name: 'verify',
+          workflow: 'CI',
+          summary: null,
+          log: 'fallo',
+          logError: false,
+          url: 'https://github.com/equipo/proyecto/actions/runs/1',
+        },
+      ],
+      checksPending: false,
     };
     invokeMock.mockResolvedValueOnce(result);
     invokeMock.mockResolvedValueOnce('r9');

@@ -5113,7 +5113,7 @@ describe('RunView: correcciones de pull request', () => {
     const view = render(RunView, { runId: 'r1', onRunStarted });
 
     await user.click(
-      await screen.findByRole('button', { name: 'Corregir comentarios' }),
+      await screen.findByRole('button', { name: 'Corregir' }),
     );
     const checkbox = await screen.findByRole('checkbox', {
       name: 'src/a.rs, línea 10, ana',
@@ -5123,7 +5123,7 @@ describe('RunView: correcciones de pull request', () => {
       screen.getByLabelText('Algo más que añadir (opcional)'),
       'Nota',
     );
-    const expected = correctionRequest(7, result.comments, 'Nota');
+    const expected = correctionRequest(7, [], result.comments, 'Nota');
     await user.click(
       screen.getByRole('button', { name: 'Empezar corrección' }),
     );
@@ -5148,14 +5148,14 @@ describe('RunView: correcciones de pull request', () => {
 
     renderRun();
     await user.click(
-      await screen.findByRole('button', { name: 'Corregir comentarios' }),
+      await screen.findByRole('button', { name: 'Corregir' }),
     );
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('No se pudieron leer los comentarios.');
     expect(alert).toHaveTextContent('Detalle de gh');
     expect(alert.querySelector('pre')?.textContent).toBe('gh: sin sesión');
     expect(
-      screen.getByRole('button', { name: 'Corregir comentarios' }),
+      screen.getByRole('button', { name: 'Corregir' }),
     ).toBeInTheDocument();
   });
 
@@ -5173,7 +5173,7 @@ describe('RunView: correcciones de pull request', () => {
 
     renderRun();
     await user.click(
-      await screen.findByRole('button', { name: 'Corregir comentarios' }),
+      await screen.findByRole('button', { name: 'Corregir' }),
     );
     const checkbox = await screen.findByRole('checkbox', {
       name: 'src/a.rs, línea 10, ana',
@@ -5216,14 +5216,14 @@ describe('RunView: correcciones de pull request', () => {
 
     const view = render(RunView, { runId: 'r1' });
     const opener = await screen.findByRole('button', {
-      name: 'Corregir comentarios',
+      name: 'Corregir',
     });
     await user.click(opener);
     expect(pullRequestCommentsMock).toHaveBeenCalledWith('r1');
 
     await view.rerender({ runId: 'r2' });
     expect(
-      await screen.findByRole('button', { name: 'Corregir comentarios' }),
+      await screen.findByRole('button', { name: 'Corregir' }),
     ).toBeInTheDocument();
 
     late.resolve(commentsResult());

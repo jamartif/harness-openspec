@@ -195,7 +195,8 @@
       commentsResult !== null &&
       (!commentsResult.open ||
         !commentsResult.upToDate ||
-        commentsResult.comments.length === 0),
+        (commentsResult.comments.length === 0 &&
+          (commentsResult.failedChecks ?? []).length === 0)),
   );
   const correctionCanStart = $derived(
     correctionOpen &&
@@ -206,10 +207,18 @@
   );
   const correctionText = $derived.by(() => {
     if (commentsResult === null) return '';
+    const checks = (commentsResult.failedChecks ?? []).filter((check) =>
+      selectedComments.includes(check.id),
+    );
     const chosen = commentsResult.comments.filter((comment) =>
       selectedComments.includes(comment.id),
     );
-    return correctionRequest(commentsResult.number, chosen, correctionNote);
+    return correctionRequest(
+      commentsResult.number,
+      checks,
+      chosen,
+      correctionNote,
+    );
   });
   const stateName = $derived.by(
     ():
@@ -510,7 +519,10 @@
       return;
     }
     commentsResult = result;
-    const available = new Set(result.comments.map((comment) => comment.id));
+    const available = new Set([
+      ...result.comments.map((comment) => comment.id),
+      ...(result.failedChecks ?? []).map((check) => check.id),
+    ]);
     selectedComments = selectedComments.filter((id) => available.has(id));
     await focusCorrection(sentRunId, epoch);
   }
@@ -539,7 +551,10 @@
 
   function selectAllComments() {
     if (!commentsResult) return;
-    selectedComments = commentsResult.comments.map((comment) => comment.id);
+    selectedComments = [
+      ...(commentsResult.failedChecks ?? []).map((check) => check.id),
+      ...commentsResult.comments.map((comment) => comment.id),
+    ];
   }
 
   function clearAllComments() {
@@ -806,7 +821,7 @@
               onclick={() => void openCorrection()}
               disabled={loadingDraft || sending}
             >
-              Corregir comentarios
+              Corregir
             </button>
           {/if}
         {:else}
