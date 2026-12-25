@@ -103,6 +103,17 @@ if [ "${HARNESS_PACKAGE_BUILD_CMD+x}" = x ]; then
     exit 1
   fi
 else
+  # rustup no siempre añade su carpeta al PATH de la terminal.
+  if ! command -v cargo >/dev/null 2>&1; then
+    PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+    export PATH
+  fi
+  for orden in cargo npm; do
+    if ! command -v "$orden" >/dev/null 2>&1; then
+      echo "Error: no se encuentra «$orden». Instálalo o añádelo al PATH (requisitos en README.md)." >&2
+      exit 1
+    fi
+  done
   if ! (cd "$ROOT" && npm run tauri build -- --bundles app); then
     echo "Error: falló la construcción de la app." >&2
     exit 1

@@ -393,6 +393,38 @@ for caso in "falla 1" "falla 2" "falla 3" "interrumpe 1" "interrumpe 2"; do
   check_sin_temporales "$DEST7" "$caso: sin carpetas temporales"
 done
 
+# 9. cargo fuera del PATH: se busca en la carpeta de rustup; si no está, se explica.
+BIN_DIR="$TEST_ROOT/bin falso"
+CASA="$TEST_ROOT/casa"
+DEST8="$TEST_ROOT/destino cargo"
+mkdir -p "$BIN_DIR" "$CASA/.cargo/bin" "$DEST8"
+cat > "$BIN_DIR/npm" <<'FAKE'
+#!/bin/bash
+cargo && exec /bin/bash "$FAKE_BUILD"
+FAKE
+printf '#!/bin/bash\nexit 0\n' > "$CASA/.cargo/bin/cargo"
+chmod +x "$BIN_DIR/npm" "$CASA/.cargo/bin/cargo"
+export FAKE_BUILD
+reset_fake "con cargo"
+unset HARNESS_PACKAGE_BUILD_CMD
+HOME_ORIGINAL="$HOME"
+CARGO_HOME_ORIGINAL="${CARGO_HOME:-}"
+unset CARGO_HOME
+PATH="$BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin"
+HOME="$CASA"
+run_package --destino "$DEST8"
+check_status 0 "cargo fuera del PATH: lo encuentra en ~/.cargo/bin"
+check_marca "$DEST8/Harness OpenSpec.app" "con cargo" "cargo fuera del PATH: instala la app"
+HOME="$TEST_ROOT/casa sin cargo"
+run_package --destino "$DEST8"
+check_status 1 "sin cargo: termina con error 1"
+check_salida_contiene "no se encuentra «cargo»" "sin cargo: explica qué falta"
+HOME="$HOME_ORIGINAL"
+PATH="$PATH_ORIGINAL"
+if [ -n "$CARGO_HOME_ORIGINAL" ]; then
+  export CARGO_HOME="$CARGO_HOME_ORIGINAL"
+fi
+
 if [ "$FALLOS" -ne 0 ]; then
   echo "Han fallado $FALLOS comprobación(es)." >&2
   exit 1
