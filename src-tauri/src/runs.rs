@@ -13,9 +13,10 @@ use harness_core::{
     ScopeDecision, Store, UsageReport,
 };
 use harness_workspace::{
-    branch_commit, create_pull, find_pull, github_repo, list_remotes, pull_comments, push_branch,
-    strip_credentials, web_links, GhCli, GhError, GhReason, GitHubRepo, NewPull, PullComment,
-    PullRequest, PullState, PushReason, Remote, WebLinks,
+    branch_commit, create_pull, failed_check_logs, find_pull, github_repo, list_remotes,
+    pull_comments, push_branch, strip_credentials, web_links, FailedCheck, GhCli, GhError,
+    GhReason, GitHubRepo, NewPull, PullComment, PullRequest, PullState, PushReason, Remote,
+    WebLinks,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -435,6 +436,8 @@ pub struct PullRequestComments {
     pub up_to_date: bool,
     pub truncated: bool,
     pub comments: Vec<PullComment>,
+    pub failed_checks: Vec<FailedCheck>,
+    pub checks_pending: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1665,6 +1668,7 @@ impl RunManager {
         &self,
         id: &str,
         dirs: &SearchDirs,
+        with_logs: bool,
     ) -> Result<(Run, PullRequestComments), AppError> {
         let (run, repo) = self.github_target(id).await?;
         let Some(info) = run.pull_request.as_ref() else {
@@ -1674,7 +1678,7 @@ impl RunManager {
         let guard = self.start_push(id)?;
         let cli = required_gh(dirs, &slug)?;
         let proc_dir = self.inner.store.procs_dir(id).ok();
-        let found = pull_comments(
+        let mut found = pull_comments(
             &cli,
             &repo,
             info.pull.number,
@@ -1683,6 +1687,16 @@ impl RunManager {
         )
         .await
         .map_err(|error| gh_error(error, &slug))?;
+        if with_logs && found.state == PullState::Open {
+            failed_check_logs(
+                &cli,
+                &repo,
+                &mut found.failed_checks,
+                &guard.token,
+                proc_dir.as_deref(),
+            )
+            .await;
+        }
         let local = branch_commit(&run.project.repo, &format!("harness/{}", run.id))
             .await
             .ok();
@@ -1694,6 +1708,8 @@ impl RunManager {
                 && local.as_deref() == Some(found.head_commit.as_str()),
             truncated: found.truncated,
             comments: found.comments,
+            failed_checks: found.failed_checks,
+            checks_pending: found.checks_pending,
         };
         Ok((run, comments))
     }
@@ -1703,7 +1719,7 @@ impl RunManager {
         id: &str,
         dirs: &SearchDirs,
     ) -> Result<PullRequestComments, AppError> {
-        self.read_comments(id, dirs)
+        self.read_comments(id, dirs, true)
             .await
             .map(|(_, comments)| comments)
     }
@@ -1717,10 +1733,10 @@ impl RunManager {
     ) -> Result<String, AppError> {
         if request.trim().is_empty() || request.chars().count() > PULL_BODY_MAX {
             return Err(AppError::invalid_simple(
-                "La petición está vacía o es demasiado larga. Elige menos comentarios.",
+                "La petición está vacía o es demasiado larga. Elige menos cosas que corregir.",
             ));
         }
-        let (run, current) = self.read_comments(id, dirs).await?;
+        let (run, current) = self.read_comments(id, dirs, false).await?;
         if !current.open {
             return Err(AppError::other(PULL_CLOSED));
         }
@@ -5433,15 +5449,28 @@ mod tests {
                 }]}
             }]},
             "reviews": {"totalCount": 0, "nodes": []},
-            "comments": {"totalCount": 0, "nodes": []}
+            "comments": {"totalCount": 0, "nodes": []},
+            "commits": {"nodes": [{"commit": {"oid": commit, "statusCheckRollup": {
+                "contexts": {"totalCount": 1, "nodes": [{
+                    "__typename": "CheckRun", "databaseId": 55, "name": "verify",
+                    "status": "COMPLETED", "conclusion": "FAILURE",
+                    "detailsUrl": "https://github.com/O/R/actions/runs/1/job/55",
+                    "title": null, "summary": null,
+                    "checkSuite": {
+                        "app": {"slug": "github-actions"},
+                        "workflowRun": {"workflow": {"name": "CI"}}
+                    }
+                }]}
+            }}}]}
         }}}})
         .to_string()
     }
 
-    /// `gh` falso que responde a la lista de pull requests y a los comentarios.
+    /// `gh` falso que responde a la lista de pull requests, a los comentarios y a los
+    /// registros, y apunta cada registro que se le pide.
     fn gh_answers(state: &str, branch: &str, commit: &str) -> String {
         format!(
-            "if [ \"$1\" = api ]; then echo {}; else echo {}; fi",
+            "case \"$*\" in *jobs/55/logs*) echo x >> \"$0.logs\"; echo '2026-12-25T10:00:00.0000000Z ##[group]Run npm test'; echo '2026-12-25T10:00:00.0000000Z ##[endgroup]'; echo '2026-12-25T10:00:01.0000000Z total mal'; echo '2026-12-25T10:00:02.0000000Z ##[error]Process completed with exit code 1.'; exit 0;; esac\nif [ \"$1\" = api ]; then echo {}; else echo {}; fi",
             shell_quote(&comments_json(state, branch, commit)),
             shell_quote(&pull_json(state, "SUCCESS"))
         )
@@ -5472,6 +5501,15 @@ mod tests {
         let value = serde_json::to_value(&found).unwrap();
         assert_eq!(value["upToDate"], json!(true));
         assert_eq!(value["comments"][0]["kind"], json!("thread"));
+        assert_eq!(
+            value["failedChecks"],
+            json!([{
+                "id": "check:CI/verify", "name": "verify", "workflow": "CI", "summary": null,
+                "log": "Run npm test\ntotal mal\nError: Process completed with exit code 1.",
+                "logError": false, "url": "https://github.com/O/R/actions/runs/1/job/55"
+            }])
+        );
+        assert_eq!(value["checksPending"], json!(false));
 
         for request in [" ".to_owned(), "x".repeat(60_001)] {
             let err = commands::start_correction(&env.manager, &id, &request, &gh.dirs)
@@ -5524,6 +5562,12 @@ mod tests {
             })
         );
         assert_eq!(env.store.load(&id).unwrap(), before);
+        let logs = fs::read_to_string(gh.dir.join("gh.logs")).unwrap();
+        assert_eq!(
+            logs.lines().count(),
+            1,
+            "empezar no vuelve a leer registros"
+        );
     }
 
     /// Ejecución entregada que corrige una pull request de `branch`, con la rama ya en `url`.
