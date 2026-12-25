@@ -372,6 +372,16 @@ Al hacerlo hay que cambiar la regla «No hay push» de la sección 6, de `AGENTS
 
 **Salida:** la siguiente rama de Ariadna se sube desde la app.
 
+#### 6.3 Responder a cada pregunta y elegir la rama
+
+Cambio: `add-answers-and-base-branch`
+
+En el segundo cambio de Ariadna se pidió en el texto partir de otra rama. La app no lo tuvo en cuenta, el agente no sabía de cuál partía y lo preguntó, y no había dónde contestarle. El cambio siguió desde `main`.
+
+- Cada cosa que el agente ha supuesto lleva su cuadro de respuesta. Con alguna respuesta escrita, el botón principal pasa a enviarlas y la propuesta se rehace con ellas.
+- La rama de partida se elige en la propia petición; por defecto, la del proyecto. Se ve siempre en la cabecera de la ejecución.
+- El agente sabe de qué rama parte y avisa si la petición habla de otra.
+
 ### Futuro — Integraciones
 
 - Jira y Azure DevOps se conectan a `crates/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.
