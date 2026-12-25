@@ -25,8 +25,8 @@ use crate::openspec::{
 };
 use crate::prompts::{
     draft_bug_with_documents, draft_feedback_from_comment, draft_feedback_from_findings,
-    draft_feedback_from_validation, draft_with_scope, format_approved_scope, format_documents,
-    search_documents as search_documents_prompt,
+    draft_feedback_from_validation, draft_with_scope, format_approved_scope, format_base,
+    format_documents, search_documents as search_documents_prompt,
 };
 
 use super::calls::{agent_help, CallReply};
@@ -571,11 +571,19 @@ async fn attempt_draft(
         .as_ref()
         .and_then(format_approved_scope)
         .unwrap_or_default();
+    let base = format_base(&run.project.base_branch, run.base_commit.as_deref());
     let prompt = if run.kind == RunKind::Bug {
         let checks = passing_checks(run, rules);
-        draft_bug_with_documents(&run.request, &checks, rules.stage, &feedback, &documents)
+        draft_bug_with_documents(
+            &run.request,
+            &checks,
+            rules.stage,
+            &feedback,
+            &documents,
+            &base,
+        )
     } else {
-        draft_with_scope(&run.request, &feedback, &documents, &scope)
+        draft_with_scope(&run.request, &feedback, &documents, &scope, &base)
     }
     .map_err(|err| {
         PhaseError::help(

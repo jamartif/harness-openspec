@@ -172,19 +172,21 @@ describe('comandos de la API', () => {
       request: 'Añade envío gratis',
       kind: 'change',
       depth: 'quick',
+      baseBranch: null,
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'start_run', {
       projectId: 'p1',
       request: 'El envío falla',
       kind: 'bug',
       depth: 'quick',
+      baseBranch: null,
     });
   });
 
-  it('envía la revisión completa y la decisión del alcance', async () => {
+  it('envía la revisión completa, la rama elegida y la decisión del alcance', async () => {
     invokeMock.mockResolvedValue('r1');
 
-    await startRun('p1', 'Cambio grande', 'change', 'full');
+    await startRun('p1', 'Cambio grande', 'change', 'full', 'dev');
     await decideScope('r1', {
       kind: 'requestChanges',
       revision: 2,
@@ -196,6 +198,7 @@ describe('comandos de la API', () => {
       request: 'Cambio grande',
       kind: 'change',
       depth: 'full',
+      baseBranch: 'dev',
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'decide_scope', {
       id: 'r1',

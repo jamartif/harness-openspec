@@ -38,10 +38,10 @@ pub use openspec::{
 pub use prompts::{
     draft, draft_bug, draft_bug_with_documents, draft_feedback_from_comment,
     draft_feedback_from_findings, draft_feedback_from_validation, draft_with_documents,
-    draft_with_scope, drift, format_approved_scope, format_checks, format_documents, format_files,
-    format_scope_documents, implement, implement_failure, render, reproduce, reproduction_note,
-    review, review_design_full, review_reproduction, scope, scope_feedback_from_comment,
-    search_documents,
+    draft_with_scope, drift, format_approved_scope, format_base, format_checks, format_documents,
+    format_files, format_scope_documents, implement, implement_failure, render, reproduce,
+    reproduction_note, review, review_design_full, review_reproduction, scope,
+    scope_feedback_from_comment, search_documents,
 };
 pub use spec_changes::{spec_changes, SpecChange, SpecChangeKind};
 pub use store::{RunLock, Store};

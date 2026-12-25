@@ -269,9 +269,9 @@ describe('RunView: situaciones de la ejecución', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'Añadir envío gratis' }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText('Cambio en Ariadna, pedido hace un momento'),
-    ).toBeInTheDocument();
+    expect(view.container.querySelector('.run-meta')?.textContent).toBe(
+      'Cambio en Ariadna desde main, pedido hace un momento',
+    );
 
     const steps = screen
       .getAllByRole('listitem')
@@ -2684,9 +2684,9 @@ describe('RunView: identificación, foco y casos límite', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'Primera línea' }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText('Cambio en Ariadna, pedido hace 9 minutos'),
-    ).toBeInTheDocument();
+    expect(first.container.querySelector('.run-meta')?.textContent).toBe(
+      'Cambio en Ariadna desde main, pedido hace 9 minutos',
+    );
     fireEvent.click(screen.getByRole('tab', { name: 'Registro' }));
     const panel = screen.getByRole('tabpanel');
     expect(panel.textContent).toContain('Primera línea');
@@ -2709,9 +2709,9 @@ describe('RunView: identificación, foco y casos límite', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'Otro bug' }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText('Bug en Ariadna, pedido hace 9 minutos'),
-    ).toBeInTheDocument();
+    expect(second.container.querySelector('.run-meta')?.textContent).toBe(
+      'Bug en Ariadna desde main, pedido hace 9 minutos',
+    );
     second.unmount();
   });
 
@@ -2986,7 +2986,30 @@ describe('RunView: identificación, foco y casos límite', () => {
     view.unmount();
   });
 
-  it('la pantalla ocupa todo el alto y contiene el desplazamiento y los textos largos', () => {
+  it('muestra la pantalla completa, la rama en la cabecera y recorta los nombres largos con su title', async () => {
+    const branch = 'feature/una-rama-de-partida-con-un-nombre-muy-largo';
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({
+        run: makeRun({
+          id: 'r1',
+          request: 'Petición rama larga',
+          createdAt: '2026-12-24T10:00:00Z',
+          project: makeConfig({ baseBranch: branch }),
+          phase: { name: 'preparing' },
+        }),
+        working: false,
+      }),
+    );
+    const view = renderRun({ projectName: 'Ariadna' });
+    await flushMicrotasks();
+    const meta = view.container.querySelector('.run-meta') as HTMLElement;
+    expect(meta).not.toBeNull();
+    expect(meta.textContent).toContain(`Cambio en Ariadna desde ${branch}, pedido`);
+    const branchEl = screen.getByTitle(branch);
+    expect(branchEl).toHaveClass('run-branch');
+    expect(branchEl).toHaveTextContent(branch);
+    view.unmount();
+
     const source = readFileSync(
       resolve(process.cwd(), 'src/lib/RunView.svelte'),
       'utf8',
@@ -2998,6 +3021,8 @@ describe('RunView: identificación, foco y casos límite', () => {
     expect(source).toContain('overflow-wrap: anywhere');
     expect(source).toContain('-webkit-line-clamp: 2');
     expect(source).toContain('@media (max-width: 759.98px)');
+    expect(source).toContain('text-overflow: ellipsis');
+    expect(source).toContain('white-space: nowrap');
   });
 });
 

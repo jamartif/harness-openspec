@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   act,
   fireEvent,
@@ -9,9 +11,11 @@ import {
 } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import {
+  getRequestBranchDraft,
   getRequestDraft,
   getRequestKindDraft,
   setProjectDraft,
+  setRequestBranchDraft,
   setRequestDraft,
   setRequestKindDraft,
 } from './drafts';
@@ -19,8 +23,9 @@ import { formFromProject } from './config';
 import { makeConfig, makeProject, makeRunSummary } from '../test/fixtures';
 import type { Project, RunSummary } from './api';
 
-const { startRunMock } = vi.hoisted(() => ({
+const { startRunMock, projectBranchesMock } = vi.hoisted(() => ({
   startRunMock: vi.fn(),
+  projectBranchesMock: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => {
@@ -28,6 +33,7 @@ vi.mock('./api', async (importOriginal) => {
   return {
     ...actual,
     startRun: startRunMock,
+    projectBranches: projectBranchesMock,
   };
 });
 
@@ -53,6 +59,8 @@ async function flushMicrotasks() {
 beforeEach(() => {
   localStorage.clear();
   startRunMock.mockReset();
+  projectBranchesMock.mockReset();
+  projectBranchesMock.mockResolvedValue({ branches: [] });
 });
 
 afterEach(() => {
@@ -116,7 +124,7 @@ describe('ProjectView', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('/tmp/tienda')).toBeInTheDocument();
     expect(
-      screen.getByText('Parte de la rama main, con 2 comprobaciones'),
+      screen.getByText('Rama habitual: main. 2 comprobaciones'),
     ).toBeInTheDocument();
 
     await userEvent
@@ -346,6 +354,7 @@ describe('ProjectView', () => {
         'Añade envío gratis',
         'change',
         'quick',
+        null,
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -448,6 +457,7 @@ describe('ProjectView', () => {
         'El envío falla',
         'bug',
         'quick',
+        null,
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -606,6 +616,7 @@ describe('ProjectView', () => {
         'Añade envío gratis',
         'change',
         'quick',
+        null,
       ),
     );
     expect(onOpenRun).toHaveBeenCalledWith('r1');
@@ -687,6 +698,7 @@ describe('ProjectView: tamaño de la revisión', () => {
       'Grande',
       'change',
       'full',
+      null,
     );
   });
 
@@ -706,6 +718,243 @@ describe('ProjectView: tamaño de la revisión', () => {
       'Falla',
       'bug',
       'quick',
+      null,
+    );
+  });
+});
+
+describe('ProjectView: pie de la petición', () => {
+  it('conserva el pie de la petición con el selector sin desbordar', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/ProjectView.svelte'),
+      'utf8',
+    );
+    expect(source).toContain('Partir de');
+    expect(source).toContain('flex-wrap: wrap');
+    expect(source).toContain('max-width: min(9rem, 100%)');
+    expect(source).toContain('Rama habitual:');
+  });
+});
+
+describe('ProjectView: rama de partida', () => {
+  it('lista la del proyecto primero sin repetir, guarda la elegida y la envía', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    projectBranchesMock.mockResolvedValueOnce({
+      branches: ['dev', 'main', 'dev', 'feature/x'],
+    });
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+
+    const select = screen.getByLabelText('Partir de') as HTMLSelectElement;
+    await waitFor(() =>
+      expect(
+        Array.from(select.options).map((option) => option.value),
+      ).toEqual(['main', 'dev', 'feature/x']),
+    );
+    expect(select).toHaveValue('main');
+
+    await user.selectOptions(select, 'feature/x');
+    expect(getRequestBranchDraft(project.id)).toBe('feature/x');
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Desde otra rama',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        project.id,
+        'Desde otra rama',
+        'change',
+        'quick',
+        'feature/x',
+      ),
+    );
+    expect(getRequestBranchDraft(project.id)).toBe('');
+    await waitFor(() => expect(select).toHaveValue('main'));
+  });
+
+  it('sin elegir otra, sigue a la de la configuración aunque cambie', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    projectBranchesMock.mockResolvedValue({ branches: ['main', 'dev'] });
+    startRunMock.mockResolvedValueOnce('r1');
+    const { rerender, props } = renderView({ project });
+    const select = screen.getByLabelText('Partir de') as HTMLSelectElement;
+    await waitFor(() => expect(select.options).toHaveLength(2));
+
+    await user.selectOptions(select, 'dev');
+    await user.selectOptions(select, 'main');
+    expect(getRequestBranchDraft(project.id)).toBe('');
+
+    await rerender({
+      ...props,
+      project: makeProject({
+        id: 'p1',
+        config: makeConfig({ baseBranch: 'dev' }),
+      }),
+    });
+    await waitFor(() => expect(select).toHaveValue('dev'));
+    await user.type(screen.getByLabelText('¿Qué quieres cambiar?'), 'Algo');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        'p1',
+        'Algo',
+        'change',
+        'quick',
+        null,
+      ),
+    );
+  });
+
+  it('vuelve a la del proyecto si la rama guardada ya no existe', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    setRequestBranchDraft(project.id, 'borrada');
+    projectBranchesMock.mockResolvedValueOnce({ branches: ['main', 'dev'] });
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+
+    const select = screen.getByLabelText('Partir de') as HTMLSelectElement;
+    await waitFor(() =>
+      expect(Array.from(select.options).map((o) => o.value)).toEqual([
+        'main',
+        'dev',
+      ]),
+    );
+    expect(select).toHaveValue('main');
+
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Con la del proyecto',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        project.id,
+        'Con la del proyecto',
+        'change',
+        'quick',
+        null,
+      ),
+    );
+  });
+
+  it('mientras carga ofrece solo la del proyecto y deja enviar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    setRequestBranchDraft(project.id, 'dev');
+    const pending = deferred<{ branches: string[] }>();
+    projectBranchesMock.mockReturnValueOnce(pending.promise);
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+
+    const select = screen.getByLabelText('Partir de') as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['main']);
+    expect(select).toHaveValue('main');
+
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Mientras carga',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        project.id,
+        'Mientras carga',
+        'change',
+        'quick',
+        null,
+      ),
+    );
+    pending.resolve({ branches: ['main', 'dev'] });
+    await flushMicrotasks();
+    expect(getRequestBranchDraft(project.id)).toBe('');
+  });
+
+  it('si falla la carga ofrece solo la del proyecto y deja enviar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    setRequestBranchDraft(project.id, 'dev');
+    projectBranchesMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudieron leer las ramas.',
+    });
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+    await flushMicrotasks();
+
+    const select = screen.getByLabelText('Partir de') as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['main']);
+    expect(select).toHaveValue('main');
+
+    await user.type(screen.getByLabelText('¿Qué quieres cambiar?'), 'Sin ramas');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        project.id,
+        'Sin ramas',
+        'change',
+        'quick',
+        null,
+      ),
+    );
+  });
+
+  it('una respuesta atrasada de las ramas de otro proyecto no cambia la lista', async () => {
+    const first = makeProject({ id: 'p1' });
+    const second = makeProject({ id: 'p2' });
+    const pending = deferred<{ branches: string[] }>();
+    projectBranchesMock.mockImplementation((id: string) =>
+      id === 'p1'
+        ? pending.promise
+        : Promise.resolve({ branches: ['main', 'dos'] }),
+    );
+    const view = renderView({ project: first });
+    await view.rerender({ ...view.props, project: second });
+
+    await waitFor(() =>
+      expect(
+        Array.from(
+          (screen.getByLabelText('Partir de') as HTMLSelectElement).options,
+        ).map((option) => option.value),
+      ).toEqual(['main', 'dos']),
+    );
+
+    pending.resolve({ branches: ['main', 'uno'] });
+    await flushMicrotasks();
+    expect(
+      Array.from(
+        (screen.getByLabelText('Partir de') as HTMLSelectElement).options,
+      ).map((option) => option.value),
+    ).toEqual(['main', 'dos']);
+    expect(screen.getByLabelText('Partir de')).toHaveValue('main');
+  });
+
+  it('recuerda la rama elegida por proyecto', async () => {
+    const first = makeProject({ id: 'p1' });
+    const second = makeProject({ id: 'p2' });
+    setRequestBranchDraft('p1', 'uno');
+    setRequestBranchDraft('p2', 'dos');
+    projectBranchesMock.mockImplementation((id: string) =>
+      Promise.resolve({
+        branches: id === 'p1' ? ['main', 'uno'] : ['main', 'dos'],
+      }),
+    );
+    const view = renderView({ project: first });
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Partir de')).toHaveValue('uno'),
+    );
+    await view.rerender({ ...view.props, project: second });
+    await waitFor(() =>
+      expect(screen.getByLabelText('Partir de')).toHaveValue('dos'),
+    );
+    await view.rerender({ ...view.props, project: first });
+    await waitFor(() =>
+      expect(screen.getByLabelText('Partir de')).toHaveValue('uno'),
     );
   });
 });

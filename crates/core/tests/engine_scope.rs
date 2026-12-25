@@ -180,9 +180,10 @@ async fn la_revision_rapida_no_cambia_prompts_llamadas_ni_archivos() {
     let requests = fixture.runner.requests();
     let functions: Vec<&str> = requests.iter().map(|item| item.function.as_str()).collect();
     assert_eq!(functions, ["drafter", "comprehension", "design"]);
+    let base = harness_core::format_base("main", Some(&origin_head(&fixture.repo)));
     assert_eq!(
         requests[0].prompt,
-        harness_core::draft("Añade envío gratis", "").unwrap()
+        harness_core::draft_with_scope("Añade envío gratis", "", "", "", &base).unwrap()
     );
     assert!(!requests[0].prompt.contains("ALCANCE"));
     assert_eq!(
@@ -217,9 +218,10 @@ async fn el_alcance_se_pide_antes_de_redactar_y_lo_aprobado_llega_al_redactor() 
     let analyst = fixture.runner.requests_for("scope").remove(0);
     assert_eq!(analyst.access, Access::ReadOnly);
     assert_eq!(analyst.choice, harness_core::Models::default().drafter);
+    let base = harness_core::format_base("main", Some(&origin_head(&fixture.repo)));
     assert_eq!(
         analyst.prompt,
-        harness_core::scope("Añade envío gratis", "", "").unwrap()
+        harness_core::scope("Añade envío gratis", "", "", &base).unwrap()
     );
     assert!(fixture.runner.requests_for("drafter").is_empty());
     assert!(events_text(&fixture.store, &run.id).contains("Analista del alcance: inicio"));

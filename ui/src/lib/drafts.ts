@@ -202,3 +202,15 @@ export function setRequestDepthDraft(projectId: string, depth: Depth): void {
 export function clearRequestDepthDraft(projectId: string): void {
   clearProjectDraft(projectId, 'requestDepth');
 }
+
+export function getRequestBranchDraft(projectId: string): string {
+  return getProjectDraft(projectId, 'requestBranch');
+}
+
+export function setRequestBranchDraft(projectId: string, branch: string): void {
+  setProjectDraft(projectId, 'requestBranch', branch);
+}
+
+export function clearRequestBranchDraft(projectId: string): void {
+  clearProjectDraft(projectId, 'requestBranch');
+}

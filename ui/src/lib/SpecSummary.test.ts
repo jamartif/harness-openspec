@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
 import SpecSummary from './SpecSummary.svelte';
 import { makeRun } from '../test/fixtures';
 import type { Change, Knowledge, SpecChange } from './api';
@@ -303,7 +304,7 @@ describe('SpecSummary', () => {
     expect(section.querySelector('strong')).toBeNull();
   });
 
-  it('muestra contradicciones con fuentes y sin fuentes, antes de las dudas y con su estilo', () => {
+  it('muestra contradicciones y fuentes después de las dudas y con su estilo', () => {
     const knowledge: Knowledge = {
       feedback: null,
       files: 1,
@@ -340,15 +341,14 @@ describe('SpecSummary', () => {
         '.assumption',
       ),
     ).not.toBeNull();
-    expect(
-      screen.getByRole('heading', { name: 'En qué documentos se apoya' }),
-    ).toBeInTheDocument();
-    expect(
-      isBefore(
-        conflictHeading,
-        screen.getByRole('heading', { name: 'He supuesto una cosa' }),
-      ),
-    ).toBe(true);
+    const sourcesHeading = screen.getByRole('heading', {
+      name: 'En qué documentos se apoya',
+    });
+    const questionsHeading = screen.getByRole('heading', {
+      name: 'He supuesto una cosa',
+    });
+    expect(isBefore(questionsHeading, conflictHeading)).toBe(true);
+    expect(isBefore(questionsHeading, sourcesHeading)).toBe(true);
     first.unmount();
 
     render(SpecSummary, {
@@ -374,6 +374,69 @@ describe('SpecSummary', () => {
     expect(
       screen.queryByText('No se ha podido leer ningún documento.'),
     ).not.toBeInTheDocument();
+  });
+
+  it('muestra un cuadro de respuesta por duda solo en awaitingSpec, con etiqueta, número y ayuda enlazada', async () => {
+    const user = userEvent.setup();
+    const questions = [
+      '¿Desde qué importe?',
+      '¿Qué países con <img src=x onerror="window.__x=1"> y **negrita**?',
+    ];
+    const onChange = vi.fn();
+    const first = render(SpecSummary, {
+      run: makeRun({
+        phase: { name: 'awaitingSpec' },
+        change: makeChange({ openQuestions: questions }),
+      }),
+      answers: ['', ''],
+      onAnswersChange: onChange,
+    });
+
+    expect(screen.getAllByRole('textbox')).toHaveLength(2);
+    const firstBox = screen.getByRole('textbox', {
+      name: 'Tu respuesta a la duda 1',
+    });
+    const secondBox = screen.getByRole('textbox', {
+      name: 'Tu respuesta a la duda 2',
+    });
+    for (const box of [firstBox, secondBox]) {
+      expect(box).toHaveValue('');
+      const helpId = box.getAttribute('aria-describedby');
+      expect(helpId).toBeTruthy();
+      expect(document.getElementById(helpId!)).toHaveTextContent(
+        'Vacía: vale lo que he supuesto',
+      );
+    }
+    expect(screen.getAllByText('Tu respuesta')).toHaveLength(2);
+    expect(document.querySelector('img')).toBeNull();
+    expect(screen.getByText('negrita').tagName).toBe('STRONG');
+
+    await user.type(secondBox, 'UE');
+    expect(onChange).toHaveBeenCalledWith(['', 'UE']);
+    first.unmount();
+
+    render(SpecSummary, {
+      run: makeRun({
+        phase: { name: 'drafting' },
+        change: makeChange({ openQuestions: questions }),
+      }),
+    });
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'He supuesto 2 cosas' }),
+    ).toBeInTheDocument();
+
+    render(SpecSummary, {
+      run: makeRun({
+        phase: { name: 'awaitingSpec' },
+        change: makeChange({ openQuestions: questions }),
+      }),
+      answers: ['', ''],
+      disabled: true,
+    });
+    for (const box of screen.getAllByRole('textbox')) {
+      expect(box).toBeDisabled();
+    }
   });
 
   it('sin fuentes ni contradicciones dice cuántos documentos se consultaron, con singular y cero', () => {

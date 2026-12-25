@@ -70,9 +70,10 @@ async fn sin_carpetas_no_cambia_prompt_esquema_ni_llamadas() {
         .iter()
         .find(|request| request.function == "drafter")
         .unwrap();
+    let base = harness_core::format_base("main", Some(&origin_head(&fixture.repo)));
     assert_eq!(
         drafter.prompt,
-        harness_core::draft_with_documents("Añade envío gratis", "", "").unwrap()
+        harness_core::draft_with_scope("Añade envío gratis", "", "", "", &base).unwrap()
     );
     assert_eq!(
         drafter.schema.as_ref().unwrap(),

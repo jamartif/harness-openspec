@@ -638,8 +638,15 @@ export async function startRun(
   request: string,
   kind: RunKind = 'change',
   depth: Depth = 'quick',
+  baseBranch: string | null = null,
 ): Promise<string> {
-  return call<string>('start_run', { projectId, request, kind, depth });
+  return call<string>('start_run', {
+    projectId,
+    request,
+    kind,
+    depth,
+    baseBranch,
+  });
 }
 
 export async function decideScope(

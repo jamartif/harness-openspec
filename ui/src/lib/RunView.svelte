@@ -45,6 +45,7 @@
   import WorkSummary from './WorkSummary.svelte';
   import { parseDiff } from './diff';
   import { duration, relativeTime } from './format';
+  import { clearAnswers, loadAnswers, saveAnswers } from './answers';
   import { isWorkPhase, runLine } from './phases';
   import {
     approvedScope,
@@ -123,6 +124,11 @@
   let activeTab = $state<TabId>('resumen');
   let diffFocusPath = $state<string | null>(null);
   let scopeEdit = $state<(ScopeSelection & { key: string }) | null>(null);
+  let answersEdit = $state<{
+    runId: string;
+    key: string;
+    values: string[];
+  } | null>(null);
 
   let destroyed = false;
   let generation = 0;
@@ -203,6 +209,15 @@
     if (!run?.scoping) return null;
     if (scopeEdit?.key === scopeKey) return scopeEdit;
     return loadScopeSelection(run.id, run.scoping);
+  });
+  const specQuestions = $derived(run?.change?.openQuestions ?? []);
+  const specQuestionsKey = $derived(JSON.stringify(specQuestions));
+  const specAnswers = $derived.by((): string[] => {
+    if (!run) return [];
+    if (answersEdit?.runId === run.id && answersEdit.key === specQuestionsKey) {
+      return answersEdit.values;
+    }
+    return loadAnswers(run.id, specQuestions);
   });
   const documents = $derived.by(() => {
     const files = approval?.documents ?? [];
@@ -336,12 +351,17 @@
     return firstLine || run.request || 'Ejecución';
   });
 
-  const metaText = $derived.by(() => {
-    if (!run) return '';
+  const metaParts = $derived.by(() => {
+    if (!run) return { prefix: '', branch: '', suffix: '' };
     const kind = run.kind === 'bug' ? 'Bug' : 'Cambio';
     const where = projectName?.trim() ? ` en ${projectName.trim()}` : '';
+    const branch = (run.project?.baseBranch ?? '').trim();
     const when = relativeTime(run.createdAt, nowMs);
-    return `${kind}${where}${when ? `, pedido ${when}` : ''}`;
+    return {
+      prefix: `${kind}${where}${branch ? ' desde ' : ''}`,
+      branch,
+      suffix: when ? `, pedido ${when}` : '',
+    };
   });
 
   const workingTitle = $derived.by(() => {
@@ -937,6 +957,7 @@
     activeTab = 'resumen';
     diffFocusPath = null;
     scopeEdit = null;
+    answersEdit = null;
     lastPhaseKey = null;
     lastPhase = null;
     notifiedPhaseKey = null;
@@ -1115,6 +1136,22 @@
     if (!run?.scoping) return;
     scopeEdit = { ...selection, key: scopeKey };
     saveScopeSelection(run.id, run.scoping.revision, selection);
+  }
+
+  function updateAnswers(values: string[]) {
+    if (!run) return;
+    answersEdit = { runId: run.id, key: specQuestionsKey, values };
+    saveAnswers(run.id, specQuestions, values);
+  }
+
+  function answersCleared(runId: string) {
+    if (!run || run.id !== runId) return;
+    clearAnswers(runId);
+    answersEdit = {
+      runId,
+      key: specQuestionsKey,
+      values: specQuestions.map(() => ''),
+    };
   }
 
   async function handleScope(input: ScopeInput): Promise<boolean> {
@@ -1380,6 +1417,9 @@
             run={approval.run}
             documents={approval.documents}
             specChanges={approval.specChanges}
+            answers={specAnswers}
+            disabled={submitting}
+            onAnswersChange={updateAnswers}
           />
         {:else}
           <ResultSummary view={approval} onOpenFile={openDiffAt} />
@@ -1437,7 +1477,7 @@
       <div class="title-row">
         <div class="title-block">
           <h1 id="run-view-title">{pageTitle}</h1>
-          <p class="run-meta">{metaText}</p>
+          <p class="run-meta">{metaParts.prefix}{#if metaParts.branch}<code class="run-branch" title={metaParts.branch}>{metaParts.branch}</code>{/if}{metaParts.suffix}</p>
         </div>
         {#if canDiscard}
           <button
@@ -1541,12 +1581,14 @@
       {:else if awaitingSpec}
         <SpecDecision
           view={approval}
+          answers={specAnswers}
           busy={submitting}
           notices={barNoticesSnippet}
           noticeCount={barNotices.length}
           onApprove={handleApprove}
           onRequestChanges={(comment) =>
             handleRequestChanges('spec', comment)}
+          onAnswersCleared={answersCleared}
         />
       {:else}
         <ResultDecision
@@ -1706,6 +1748,20 @@
     color: var(--tenue);
     font-size: 13px;
     overflow-wrap: anywhere;
+  }
+
+  .run-branch {
+    display: inline-block;
+    max-width: min(16rem, 100%);
+    overflow: hidden;
+    padding: 0 2px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--tinta) 7%, transparent);
+    color: var(--tinta);
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
   }
 
   .discard-button {

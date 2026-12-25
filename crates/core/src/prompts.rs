@@ -96,6 +96,17 @@ fn prompt_error(message: &str) -> CoreError {
     io::Error::new(io::ErrorKind::InvalidData, message.to_owned()).into()
 }
 
+/// Valor para `{{base}}`: la rama de partida y el commit si ya se conoce.
+pub fn format_base(branch: &str, commit: Option<&str>) -> String {
+    match commit.filter(|commit| !commit.is_empty()) {
+        Some(commit) => {
+            let short: String = commit.chars().take(12).collect();
+            format!("«{branch}», commit {short}")
+        }
+        None => format!("«{branch}»"),
+    }
+}
+
 /// Prompt del redactor; `feedback` vacío en el primer intento.
 pub fn draft(request: &str, feedback: &str) -> Result<String, CoreError> {
     draft_with_documents(request, feedback, "")
@@ -107,7 +118,8 @@ pub fn draft_with_documents(
     feedback: &str,
     documents: &str,
 ) -> Result<String, CoreError> {
-    draft_with_scope(request, feedback, documents, "")
+    let base = format_base("main", None);
+    draft_with_scope(request, feedback, documents, "", &base)
 }
 
 /// Prompt del redactor con el alcance aprobado; vacío en la revisión rápida.
@@ -116,11 +128,13 @@ pub fn draft_with_scope(
     feedback: &str,
     documents: &str,
     scope: &str,
+    base: &str,
 ) -> Result<String, CoreError> {
     render(
         DRAFT,
         &[
             ("request", request),
+            ("base", base),
             ("feedback", feedback),
             ("documents", documents),
             ("scope", scope),
@@ -129,11 +143,17 @@ pub fn draft_with_scope(
 }
 
 /// Prompt del analista del alcance.
-pub fn scope(request: &str, feedback: &str, documents: &str) -> Result<String, CoreError> {
+pub fn scope(
+    request: &str,
+    feedback: &str,
+    documents: &str,
+    base: &str,
+) -> Result<String, CoreError> {
     render(
         SCOPE,
         &[
             ("request", request),
+            ("base", base),
             ("feedback", feedback),
             ("documents", documents),
         ],
@@ -243,7 +263,8 @@ pub fn draft_bug(
     stage: DraftStage,
     feedback: &str,
 ) -> Result<String, CoreError> {
-    draft_bug_with_documents(request, passing_checks, stage, feedback, "")
+    let base = format_base("main", None);
+    draft_bug_with_documents(request, passing_checks, stage, feedback, "", &base)
 }
 
 /// Prompt del redactor para un bug con el bloque de documentos del proyecto.
@@ -253,6 +274,7 @@ pub fn draft_bug_with_documents(
     stage: DraftStage,
     feedback: &str,
     documents: &str,
+    base: &str,
 ) -> Result<String, CoreError> {
     let checks = format_checks(passing_checks);
     let stage = draft_bug_stage(stage);
@@ -260,6 +282,7 @@ pub fn draft_bug_with_documents(
         DRAFT_BUG,
         &[
             ("request", request),
+            ("base", base),
             ("checks", checks.as_str()),
             ("stage", stage),
             ("feedback", feedback),
@@ -734,8 +757,13 @@ mod tests {
 
     #[test]
     fn sin_documentos_el_prompt_es_identico_al_anterior() {
+        let base = format_base("main", None);
         let old_draft = DRAFT.replace("{{documents}}{{scope}}", "");
-        let expected = render(&old_draft, &[("request", "Petición"), ("feedback", "")]).unwrap();
+        let expected = render(
+            &old_draft,
+            &[("request", "Petición"), ("base", &base), ("feedback", "")],
+        )
+        .unwrap();
         assert_eq!(draft("Petición", "").unwrap(), expected);
 
         let checks = vec![Check {
@@ -747,6 +775,7 @@ mod tests {
             &old_bug,
             &[
                 ("request", "Petición"),
+                ("base", &base),
                 ("checks", &format_checks(&checks)),
                 ("stage", draft_bug_stage(DraftStage::Fresh)),
                 ("feedback", "fb"),
@@ -757,6 +786,62 @@ mod tests {
             draft_bug("Petición", &checks, DraftStage::Fresh, "fb").unwrap(),
             expected_bug
         );
+    }
+
+    #[test]
+    fn prompts_indican_la_rama_de_partida_y_avisan_de_otra() {
+        let base = format_base("otra-rama", Some("0123456789abcdef0123456789"));
+        assert_eq!(base, "«otra-rama», commit 0123456789ab");
+        assert_eq!(format_base("otra-rama", None), "«otra-rama»");
+
+        let warning_draft = "La copia contiene solo esa rama. Si la petición habla de partir de otra rama, de otro commit o de una pull request, dilo lo primero en openQuestions: no supongas que la copia los incluye.";
+        let warning_scope = "La copia contiene solo esa rama. Si la petición habla de partir de otra rama, de otro commit o de una pull request, dilo lo primero en questions: no supongas que la copia los incluye.";
+        let answered = "Una duda por elemento. No repitas las que el usuario ya ha respondido.";
+
+        let draft_prompt = draft_with_scope("Petición", "", "", "", &base).unwrap();
+        assert!(draft_prompt.contains("RAMA DE PARTIDA\n«otra-rama», commit 0123456789ab"));
+        assert!(draft_prompt.contains(warning_draft));
+        assert!(draft_prompt.contains(answered));
+
+        let checks = vec![Check {
+            name: "tests".to_owned(),
+            command: "node --test".to_owned(),
+        }];
+        let bug_prompt =
+            draft_bug_with_documents("Petición", &checks, DraftStage::Fresh, "", "", &base)
+                .unwrap();
+        assert!(bug_prompt.contains("RAMA DE PARTIDA\n«otra-rama», commit 0123456789ab"));
+        assert!(bug_prompt.contains(warning_draft));
+        assert!(bug_prompt.contains(answered));
+
+        let scope_prompt_text = scope("Petición", "", "", &base).unwrap();
+        assert!(scope_prompt_text.contains("RAMA DE PARTIDA\n«otra-rama», commit 0123456789ab"));
+        assert!(scope_prompt_text.contains(warning_scope));
+        assert!(!scope_prompt_text.contains(warning_draft));
+
+        let without_commit =
+            draft_with_scope("Petición", "", "", "", &format_base("otra", None)).unwrap();
+        assert!(without_commit.contains("RAMA DE PARTIDA\n«otra»\n"));
+        assert!(!without_commit.contains("«otra», commit"));
+    }
+
+    #[test]
+    fn rama_con_marcas_no_se_vuelve_a_sustituir() {
+        let base = format_base("{{request}}", Some("abc123"));
+        assert_eq!(base, "«{{request}}», commit abc123");
+        let checks = vec![Check {
+            name: "tests".to_owned(),
+            command: "node --test".to_owned(),
+        }];
+        for prompt in [
+            draft_with_scope("Petición", "", "", "", &base).unwrap(),
+            draft_bug_with_documents("Petición", &checks, DraftStage::Fresh, "", "", &base)
+                .unwrap(),
+            scope("Petición", "", "", &base).unwrap(),
+        ] {
+            assert!(prompt.contains("RAMA DE PARTIDA\n«{{request}}», commit abc123\n"));
+            assert!(!prompt.contains("RAMA DE PARTIDA\n«Petición»"));
+        }
     }
 
     #[test]

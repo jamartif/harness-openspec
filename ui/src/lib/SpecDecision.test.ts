@@ -23,12 +23,16 @@ async function flushMicrotasks() {
   });
 }
 
-function makeView(id = 'r1', tree = 'arbol-1'): ApprovalView {
+function makeView(
+  id = 'r1',
+  tree = 'arbol-1',
+  questions: string[] = [],
+): ApprovalView {
   const change: Change = {
     id: 'cambio-1',
     title: 'Añadir envío gratis',
     skipSpecs: false,
-    openQuestions: [],
+    openQuestions: questions,
     tasks: [],
   };
   return {
@@ -322,5 +326,177 @@ describe('SpecDecision: hallazgos marcados', () => {
     });
     await open(user);
     expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+});
+
+describe('SpecDecision: respuestas a las dudas', () => {
+  it('con una respuesta sustituye Aprobar propuesta por Enviar respuestas y al borrarla vuelve', async () => {
+    const questions = ['¿Desde qué importe?', '¿Qué países?'];
+    const view = makeView('r1', 'arbol-1', questions);
+    const props = {
+      view,
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    };
+    const rendered = render(SpecDecision, { ...props, answers: ['', ''] });
+    expect(
+      screen.getByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Enviar respuestas' }),
+    ).not.toBeInTheDocument();
+
+    await rendered.rerender({ ...props, answers: ['50 €', ''] });
+    expect(
+      screen.queryByRole('button', { name: 'Aprobar propuesta' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Enviar respuestas' }),
+    ).toHaveClass('turn');
+    expect(
+      screen.getByRole('button', { name: 'Pedir cambios' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Has respondido a una duda')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'La propuesta se rehace con tus respuestas. Para aprobarla tal cual, bórralas.',
+      ),
+    ).toBeInTheDocument();
+
+    await rendered.rerender({ ...props, answers: ['50 €', 'UE'] });
+    expect(screen.getByText('Has respondido a 2 dudas')).toBeInTheDocument();
+
+    await rendered.rerender({
+      ...props,
+      answers: ['50 €', 'UE'],
+      busy: true,
+    });
+    expect(
+      screen.getByRole('button', { name: 'Enviar respuestas' }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Pedir cambios' }),
+    ).toBeDisabled();
+
+    await rendered.rerender({ ...props, answers: ['   ', ''] });
+    expect(
+      screen.getByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Enviar respuestas' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('¿Seguimos con este plan?')).toBeInTheDocument();
+  });
+
+  it('envía solo las respuestas no vacías con el texto exacto', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const view = makeView('r1', 'arbol-1', [
+      '¿Desde qué importe?',
+      '¿Qué países?',
+    ]);
+    render(SpecDecision, {
+      view,
+      answers: ['50 €', '   '],
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Enviar respuestas' }),
+    );
+    expect(onRequestChanges).toHaveBeenCalledWith(
+      'Respuestas a tus dudas:\n- Duda: ¿Desde qué importe?\n  Respuesta: 50 €',
+    );
+  });
+
+  it('con comentario y hallazgos marcados envía respuestas, comentario y hallazgos', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const view = makeView('r1', 'arbol-1', ['¿Qué países?']);
+    view.run.specReviews = [
+      {
+        kind: 'design',
+        round: 1,
+        summary: 'Resumen',
+        findings: [
+          {
+            blocking: false,
+            quote: 'cita A',
+            problem: 'problema A',
+            suggestion: 'haz A',
+          },
+        ],
+      },
+    ];
+    render(SpecDecision, {
+      view,
+      answers: ['España'],
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.type(
+      screen.getByLabelText('Comentario para pedir cambios'),
+      'Cambia el enfoque',
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'problema A' }));
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+
+    expect(onRequestChanges).toHaveBeenCalledWith(
+      [
+        'Cambia el enfoque',
+        '',
+        'Respuestas a tus dudas:',
+        '- Duda: ¿Qué países?',
+        '  Respuesta: España',
+        '',
+        'Corrige también estos hallazgos de la revisión:',
+        '- Cita: «cita A». Problema: problema A Sugerencia: haz A',
+      ].join('\n'),
+    );
+  });
+
+  it('conserva respuestas y comentario al fallar, y los borra con éxito', async () => {
+    const user = userEvent.setup();
+    const view = makeView('r1', 'arbol-1', ['¿Qué países?']);
+    setRunDraft('r1', 'answers:spec', JSON.stringify({ '¿Qué países?': 'UE' }));
+    setRunDraft('r1', 'comment:requestChanges', 'Un comentario');
+    const failing = vi.fn().mockResolvedValue(false);
+    const onAnswersCleared = vi.fn();
+    const first = render(SpecDecision, {
+      view,
+      answers: ['UE'],
+      onApprove: vi.fn(),
+      onRequestChanges: failing,
+      onAnswersCleared,
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Enviar respuestas' }),
+    );
+    await waitFor(() => expect(failing).toHaveBeenCalledTimes(1));
+    expect(getRunDraft('r1', 'answers:spec')).toContain('UE');
+    expect(getRunDraft('r1', 'comment:requestChanges')).toBe('Un comentario');
+    expect(onAnswersCleared).not.toHaveBeenCalled();
+    first.unmount();
+
+    const succeeding = vi.fn().mockResolvedValue(true);
+    const second = render(SpecDecision, {
+      view,
+      answers: ['UE'],
+      onApprove: vi.fn(),
+      onRequestChanges: succeeding,
+      onAnswersCleared,
+    });
+    await user.click(
+      screen.getByRole('button', { name: 'Enviar respuestas' }),
+    );
+    await waitFor(() => expect(succeeding).toHaveBeenCalledTimes(1));
+    expect(getRunDraft('r1', 'answers:spec')).toBe('');
+    expect(getRunDraft('r1', 'comment:requestChanges')).toBe('');
+    expect(onAnswersCleared).toHaveBeenCalledWith('r1');
+    second.unmount();
   });
 });

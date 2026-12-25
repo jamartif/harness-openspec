@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::model::{Phase, Run, ScopeProposal, Scoping};
 use crate::prompts::{
-    draft_feedback_from_validation, format_scope_documents, scope as scope_prompt,
+    draft_feedback_from_validation, format_base, format_scope_documents, scope as scope_prompt,
     scope_feedback_from_comment,
 };
 
@@ -132,8 +132,10 @@ pub(super) async fn scoping(
 
     let mut feedback = previous_feedback.clone();
     let mut errors = String::new();
+    let base = format_base(&run.project.base_branch, run.base_commit.as_deref());
     for _ in 0..=1 {
-        let prompt = scope_prompt(&run.request, &feedback, &documents).map_err(prompt_help)?;
+        let prompt =
+            scope_prompt(&run.request, &feedback, &documents, &base).map_err(prompt_help)?;
         let reply = call_drafter(
             engine,
             run,

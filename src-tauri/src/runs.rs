@@ -887,6 +887,7 @@ impl RunManager {
         request: &str,
         kind: RunKind,
         depth: Option<Depth>,
+        base_branch: Option<String>,
     ) -> Result<String, AppError> {
         if request.trim().is_empty() {
             return Err(AppError::invalid_simple(
@@ -894,10 +895,24 @@ impl RunManager {
             ));
         }
         let project = self.inner.projects.get(project_id)?;
+        let base_branch = match base_branch {
+            Some(branch) => {
+                let branches = self.project_branches(project_id).await?;
+                if !branches.branches.iter().any(|local| local == &branch) {
+                    return Err(AppError::invalid_simple(format!(
+                        "La rama «{branch}» ya no existe en el repositorio."
+                    )));
+                }
+                branch
+            }
+            None => project.config.base_branch.clone(),
+        };
         let guard = self.reserve(&project.config.repo, None, START_BUSY)?;
+        let mut config = project.config.clone();
+        config.base_branch = base_branch;
         let run = self.inner.engine.start(NewRun {
             request: request.to_owned(),
-            project: project.config.clone(),
+            project: config,
             models: project.models.clone(),
             kind,
             depth: depth.unwrap_or_default(),
@@ -1006,10 +1021,21 @@ impl RunManager {
                 .as_ref()
                 .is_some_and(|help| help.resume_phase == Phase::Preparing);
         let project = if resume_preparing {
-            self.inner
-                .projects
-                .find_by_repo(&snapshot.project.repo)?
-                .map(|project| project.config)
+            match self.inner.projects.find_by_repo(&snapshot.project.repo)? {
+                Some(project) => {
+                    let mut config = project.config;
+                    let branches = self.inner.projects.branches(&project.id).await?;
+                    if branches
+                        .branches
+                        .iter()
+                        .any(|branch| branch == &snapshot.project.base_branch)
+                    {
+                        config.base_branch = snapshot.project.base_branch.clone();
+                    }
+                    Some(config)
+                }
+                None => None,
+            }
         } else {
             None
         };
@@ -1055,8 +1081,8 @@ mod tests {
     use crate::error::ErrorCode;
     use crate::projects::Project;
     use crate::test_support::{
-        agent_reply_json, draft_json, draft_json_with_proposal, git_ok, process_alive,
-        register_proc, review_json, spawn_sleeper, task_json, FakeStep, TestEnv,
+        agent_reply_json, commit_all, draft_json, draft_json_with_proposal, git_ok, process_alive,
+        register_proc, review_json, spawn_sleeper, task_json, write_file, FakeStep, TestEnv,
     };
 
     async fn add_project(manager: &RunManager, repo: &Path) -> Project {
@@ -1121,9 +1147,16 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, project_id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            project_id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
         let view = commands::approval_view(&env.manager, &id).await.unwrap();
         let reply = || FakeStep::Reply(Ok(agent_reply_json(json!({"ok": true}))));
@@ -1148,9 +1181,16 @@ mod tests {
     async fn peticion_vacia_y_proyecto_inexistente_se_rechazan_sin_crear_nada() {
         let env = TestEnv::new();
         let project = add_project(&env.manager, &env.repo).await;
-        let err = commands::start_run(&env.manager, &project.id, "   \n ", RunKind::Change, None)
-            .await
-            .unwrap_err();
+        let err = commands::start_run(
+            &env.manager,
+            &project.id,
+            "   \n ",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, ErrorCode::Invalid);
         assert!(err.message.contains("petición"));
         assert!(env.store.list().unwrap().0.is_empty());
@@ -1161,11 +1201,190 @@ mod tests {
             "Haz algo",
             RunKind::Change,
             None,
+            None,
         )
         .await
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
         assert!(env.store.list().unwrap().0.is_empty());
+    }
+
+    fn branch_with_commit(env: &TestEnv, name: &str, content: &str) -> String {
+        git_ok(&env.repo, &["checkout", "-q", "-b", name]);
+        write_file(&env.repo, "src/app.js", content);
+        commit_all(&env.repo, &format!("commit en {name}"));
+        let commit = git_ok(&env.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        git_ok(&env.repo, &["checkout", "-q", "main"]);
+        commit
+    }
+
+    #[tokio::test]
+    async fn start_run_parte_de_otra_rama_sin_cambiar_el_proyecto() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let main_commit = git_ok(&env.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        let otra_commit = branch_with_commit(&env, "otra", "export const total = 20;\n");
+        assert_ne!(otra_commit, main_commit);
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            Some("otra".to_owned()),
+        )
+        .await
+        .unwrap();
+        started.notified().await;
+
+        let run = env.store.load(&id).unwrap();
+        assert_eq!(run.project.base_branch, "otra");
+        assert_eq!(run.base_commit.as_deref(), Some(otra_commit.as_str()));
+        assert_eq!(env.manager.projects().get(&project.id).unwrap(), project);
+        let base = harness_core::format_base("otra", Some(&otra_commit));
+        let drafter = env
+            .runner
+            .requests()
+            .into_iter()
+            .find(|request| request.function == "drafter")
+            .unwrap();
+        assert!(drafter.prompt.contains(&base));
+
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        commands::discard_run(&env.manager, &id).await.unwrap();
+        assert_reservation_free(&env.manager, &env.repo);
+    }
+
+    #[tokio::test]
+    async fn start_run_con_rama_inexistente_es_invalid_y_no_crea_ni_reserva() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let err = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            Some("no-existe".to_owned()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(
+            err.message,
+            "La rama «no-existe» ya no existe en el repositorio."
+        );
+        assert!(env.store.list().unwrap().0.is_empty());
+        assert!(env.runner.requests().is_empty());
+        assert_reservation_free(&env.manager, &env.repo);
+    }
+
+    #[tokio::test]
+    async fn reintento_en_preparacion_conserva_la_rama_elegida() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let otra_commit = branch_with_commit(&env, "otra", "export const total = 20;\n");
+
+        let mut failing = project.clone();
+        failing.config.setup = vec!["echo roto >&2; exit 2".to_owned()];
+        let failing = commands::update_project(&env.manager, failing)
+            .await
+            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &failing.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            Some("otra".to_owned()),
+        )
+        .await
+        .unwrap();
+        let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
+        assert_eq!(failed.help.as_ref().unwrap().resume_phase, Phase::Preparing);
+        assert_eq!(failed.project.base_branch, "otra");
+
+        let mut updated = project.clone();
+        updated.config.setup = vec!["echo preparacion-corregida >/dev/null".to_owned()];
+        let updated = commands::update_project(&env.manager, updated)
+            .await
+            .unwrap();
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        commands::retry_run(&env.manager, &id, None).await.unwrap();
+        started.notified().await;
+        let run = env.store.load(&id).unwrap();
+        assert_eq!(run.project.base_branch, "otra");
+        assert_eq!(run.project.setup, updated.config.setup);
+        assert_eq!(run.base_commit.as_deref(), Some(otra_commit.as_str()));
+
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        commands::discard_run(&env.manager, &id).await.unwrap();
+        assert_reservation_free(&env.manager, &env.repo);
+    }
+
+    #[tokio::test]
+    async fn reintento_en_preparacion_usa_la_rama_del_proyecto_si_la_elegida_desaparece() {
+        let env = TestEnv::new();
+        let project = add_project(&env.manager, &env.repo).await;
+        let main_commit = git_ok(&env.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        branch_with_commit(&env, "otra", "export const total = 20;\n");
+
+        let mut failing = project.clone();
+        failing.config.setup = vec!["echo roto >&2; exit 2".to_owned()];
+        let failing = commands::update_project(&env.manager, failing)
+            .await
+            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &failing.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            Some("otra".to_owned()),
+        )
+        .await
+        .unwrap();
+        let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
+        assert_eq!(failed.help.as_ref().unwrap().resume_phase, Phase::Preparing);
+
+        let mut updated = project.clone();
+        updated.config.setup = vec!["echo preparacion-corregida >/dev/null".to_owned()];
+        commands::update_project(&env.manager, updated)
+            .await
+            .unwrap();
+        git_ok(&env.repo, &["branch", "-D", "otra"]);
+
+        let started = Arc::new(Notify::new());
+        env.runner.push(
+            "drafter",
+            FakeStep::WaitCancel {
+                started: started.clone(),
+            },
+        );
+        commands::retry_run(&env.manager, &id, None).await.unwrap();
+        started.notified().await;
+        let run = env.store.load(&id).unwrap();
+        assert_eq!(run.project.base_branch, "main");
+        assert_eq!(run.base_commit.as_deref(), Some(main_commit.as_str()));
+
+        commands::pause_run(&env.manager, &id).await.unwrap();
+        commands::discard_run(&env.manager, &id).await.unwrap();
+        assert_reservation_free(&env.manager, &env.repo);
     }
 
     #[tokio::test]
@@ -1184,6 +1403,7 @@ mod tests {
             &project.id,
             "Añade algo",
             RunKind::Change,
+            None,
             None,
         )
         .await
@@ -1259,13 +1479,29 @@ mod tests {
         let project_a = project_id.clone();
         let first = tokio::spawn(async move {
             barrier_a.wait().await;
-            commands::start_run(&manager_a, &project_a, "Primera", RunKind::Change, None).await
+            commands::start_run(
+                &manager_a,
+                &project_a,
+                "Primera",
+                RunKind::Change,
+                None,
+                None,
+            )
+            .await
         });
         let manager_b = manager.clone();
         let project_b = project_id.clone();
         let second = tokio::spawn(async move {
             barrier.wait().await;
-            commands::start_run(&manager_b, &project_b, "Segunda", RunKind::Change, None).await
+            commands::start_run(
+                &manager_b,
+                &project_b,
+                "Segunda",
+                RunKind::Change,
+                None,
+                None,
+            )
+            .await
         });
         let first = first.await.unwrap();
         let second = second.await.unwrap();
@@ -1301,9 +1537,16 @@ mod tests {
                 finished: finished.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
 
         let manager = env.manager.clone();
@@ -1368,9 +1611,16 @@ mod tests {
                 finished: finished.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
 
         let entered = Arc::new(Notify::new());
@@ -1496,9 +1746,16 @@ mod tests {
         );
         env.push_happy_reviews();
 
-        let id = commands::start_run(&env.manager, &project.id, response, RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            response,
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let awaiting_spec = wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
         assert_eq!(awaiting_spec.change.as_ref().unwrap().title, "Mejora");
         assert_eq!(awaiting_spec.request, response);
@@ -1688,9 +1945,16 @@ mod tests {
         let failing = commands::update_project(&env.manager, failing)
             .await
             .unwrap();
-        let id = commands::start_run(&env.manager, &failing.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &failing.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
         let help = failed.help.clone().unwrap();
         assert_eq!(help.resume_phase, Phase::Preparing);
@@ -1758,9 +2022,16 @@ mod tests {
             .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
         env.runner
             .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
         assert_eq!(failed.help.as_ref().unwrap().resume_phase, Phase::Drafting);
         let original_project = failed.project.clone();
@@ -1809,9 +2080,16 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Roce", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Roce",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
         commands::pause_run(&env.manager, &id).await.unwrap();
         let events_path = env.store.run_dir(&id).unwrap().join("events.jsonl");
@@ -1846,9 +2124,16 @@ mod tests {
                 started: started2.clone(),
             },
         );
-        let id2 = commands::start_run(&env2.manager, &project2.id, "Pánico", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id2 = commands::start_run(
+            &env2.manager,
+            &project2.id,
+            "Pánico",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started2.notified().await;
         wait_until_idle(&env2.manager, &id2).await;
         let details = commands::get_run(&env2.manager, &id2).await.unwrap();
@@ -1878,6 +2163,7 @@ mod tests {
             &project.id,
             "En marcha",
             RunKind::Change,
+            None,
             None,
         )
         .await
@@ -1941,9 +2227,16 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
         let view = commands::approval_view(&env.manager, &id).await.unwrap();
         let started = Arc::new(Notify::new());
@@ -2070,12 +2363,26 @@ mod tests {
                 started: started2.clone(),
             },
         );
-        let id1 = commands::start_run(&env.manager, &project1.id, "Uno", RunKind::Change, None)
-            .await
-            .unwrap();
-        let id2 = commands::start_run(&env.manager, &project2.id, "Dos", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id1 = commands::start_run(
+            &env.manager,
+            &project1.id,
+            "Uno",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let id2 = commands::start_run(
+            &env.manager,
+            &project2.id,
+            "Dos",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started1.notified().await;
         started2.notified().await;
         assert!(commands::get_run(&env.manager, &id1).await.unwrap().working);
@@ -2100,9 +2407,16 @@ mod tests {
         assert!(lock_state(&env.manager.inner).reservations.is_empty());
 
         let before = env.store.list().unwrap().0.len();
-        let err = commands::start_run(&env.manager, &project1.id, "Tarde", RunKind::Change, None)
-            .await
-            .unwrap_err();
+        let err = commands::start_run(
+            &env.manager,
+            &project1.id,
+            "Tarde",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, ErrorCode::Busy);
         assert_eq!(env.store.list().unwrap().0.len(), before);
         let err = commands::resume_run(&env.manager, &id1).await.unwrap_err();
@@ -2133,9 +2447,16 @@ mod tests {
                 started: started1.clone(),
             },
         );
-        let id1 = commands::start_run(&env.manager, &project1.id, "Una", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id1 = commands::start_run(
+            &env.manager,
+            &project1.id,
+            "Una",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started1.notified().await;
         commands::pause_run(&env.manager, &id1).await.unwrap();
 
@@ -2146,9 +2467,16 @@ mod tests {
                 started: started2.clone(),
             },
         );
-        let id2 = commands::start_run(&env.manager, &project2.id, "Otra", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id2 = commands::start_run(
+            &env.manager,
+            &project2.id,
+            "Otra",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started2.notified().await;
         commands::pause_run(&env.manager, &id2).await.unwrap();
 
@@ -2203,9 +2531,16 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
         let view = commands::approval_view(&env.manager, &id).await.unwrap();
 
@@ -2273,9 +2608,16 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
         commands::pause_run(&env.manager, &id).await.unwrap();
         commands::pause_run(&env.manager, &id).await.unwrap();
@@ -2299,7 +2641,7 @@ mod tests {
                     started: started.clone(),
                 },
             );
-            let id = commands::start_run(&env.manager, &project.id, "Petición", kind, None)
+            let id = commands::start_run(&env.manager, &project.id, "Petición", kind, None, None)
                 .await
                 .unwrap();
             started.notified().await;
@@ -2324,9 +2666,16 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Antigua", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Antigua",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
         commands::pause_run(&env.manager, &id).await.unwrap();
         let path = env.store.run_dir(&id).unwrap().join("run.json");
@@ -2450,9 +2799,16 @@ mod tests {
             .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
         env.runner
             .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
         assert_eq!(failed.help.as_ref().unwrap().resume_phase, Phase::Drafting);
         let run_dir = env.store.run_dir(&id).unwrap();
@@ -2478,9 +2834,16 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id2 = commands::start_run(&env2.manager, &project2.id, "Pausa", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id2 = commands::start_run(
+            &env2.manager,
+            &project2.id,
+            "Pausa",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
         commands::pause_run(&env2.manager, &id2).await.unwrap();
         let run_path2 = env2.store.run_dir(&id2).unwrap().join("run.json");
@@ -2510,6 +2873,7 @@ mod tests {
             &project.id,
             "En marcha",
             RunKind::Change,
+            None,
             None,
         )
         .await
@@ -2636,9 +3000,16 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
         let view = commands::approval_view(&env.manager, &id).await.unwrap();
         let started = Arc::new(Notify::new());
@@ -2678,9 +3049,16 @@ mod tests {
             .reply_error("drafter", AgentError::InvalidReply("primera".to_owned()));
         env.runner
             .reply_error("drafter", AgentError::InvalidReply("segunda".to_owned()));
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let failed = wait_phase(&env.manager, &id, Phase::NeedsHelp).await;
         assert_eq!(failed.help.as_ref().unwrap().resume_phase, Phase::Drafting);
 
@@ -2746,9 +3124,16 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
         commands::pause_run(&env.manager, &id).await.unwrap();
 
@@ -2780,9 +3165,16 @@ mod tests {
             },
         );
         env.push_happy_reviews();
-        let id = commands::start_run(&env.manager, &project.id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project.id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
 
         let mut changes = env.manager.subscribe_changes();
@@ -2810,7 +3202,7 @@ mod tests {
             );
             let id = env
                 .manager
-                .start_run(&project.id, "Petición", RunKind::Change, None)
+                .start_run(&project.id, "Petición", RunKind::Change, None, None)
                 .await
                 .unwrap();
             env.manager.wait_idle_for_test(&id).await;

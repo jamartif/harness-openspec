@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import {
+    projectBranches,
     startRun,
     toAppError,
     type Depth,
@@ -8,12 +9,15 @@
     type RunSummary,
   } from './api';
   import {
+    clearRequestBranchDraft,
     clearRequestDepthDraft,
     clearRequestDraft,
     clearRequestKindDraft,
+    getRequestBranchDraft,
     getRequestDepthDraft,
     getRequestDraft,
     getRequestKindDraft,
+    setRequestBranchDraft,
     setRequestDepthDraft,
     setRequestDraft,
     setRequestKindDraft,
@@ -54,14 +58,22 @@
   let requestText = $state(getRequestDraft(initialProject.id));
   let requestKind = $state<RequestKind>(getRequestKindDraft(initialProject.id));
   let requestDepth = $state<Depth>(getRequestDepthDraft(initialProject.id));
+  // Vacía mientras no se elige otra: vale la de la configuración.
+  let chosenBranch = $state(getRequestBranchDraft(initialProject.id));
+  let branches = $state<string[]>([]);
   let requestError = $state<string | null>(null);
   let submitting = $state(false);
   let visibleFinished = $state(10);
   let currentProjectId = initialProject.id;
+  let branchesGeneration = 0;
   let destroyed = false;
 
   onDestroy(() => {
     destroyed = true;
+  });
+
+  onMount(() => {
+    void loadBranches(currentProjectId);
   });
 
   const isBug = $derived(requestKind === 'bug');
@@ -99,6 +111,15 @@
   );
   const hasMoreFinished = $derived(finishedCount > visibleFinished);
 
+  const branchOptions = $derived([
+    ...new Set([project.config.baseBranch, ...branches]),
+  ]);
+  const requestBranch = $derived(
+    branchOptions.includes(chosenBranch)
+      ? chosenBranch
+      : project.config.baseBranch,
+  );
+
   $effect(() => {
     const incoming = project;
     untrack(() => {
@@ -107,11 +128,25 @@
         requestText = getRequestDraft(incoming.id);
         requestKind = getRequestKindDraft(incoming.id);
         requestDepth = getRequestDepthDraft(incoming.id);
+        chosenBranch = getRequestBranchDraft(incoming.id);
         requestError = null;
         visibleFinished = 10;
+        void loadBranches(incoming.id);
       }
     });
   });
+
+  async function loadBranches(projectId: string) {
+    const generation = ++branchesGeneration;
+    branches = [];
+    try {
+      const result = await projectBranches(projectId);
+      if (destroyed || generation !== branchesGeneration) return;
+      branches = result.branches;
+    } catch {
+      // Sin la lista se ofrece solo la de la configuración.
+    }
+  }
 
   function updateRequest(value: string) {
     requestText = value;
@@ -128,6 +163,11 @@
     setRequestDepthDraft(project.id, value);
   }
 
+  function updateBranch(value: string) {
+    chosenBranch = value === project.config.baseBranch ? '' : value;
+    setRequestBranchDraft(project.id, chosenBranch);
+  }
+
   async function submitRequest() {
     if (submitting) return;
     if (requestText.trim() === '') return;
@@ -137,20 +177,25 @@
     const projectId = project.id;
     const kind = requestKind;
     const depth: Depth = kind === 'bug' ? 'quick' : requestDepth;
+    const baseBranch =
+      requestBranch === project.config.baseBranch ? null : requestBranch;
     try {
       const runId = await startRun(
         projectId,
         requestText.trim(),
         kind,
         depth,
+        baseBranch,
       );
       clearRequestDraft(projectId);
       clearRequestKindDraft(projectId);
       clearRequestDepthDraft(projectId);
+      clearRequestBranchDraft(projectId);
       if (destroyed || projectId !== project.id) return;
       requestText = '';
       requestKind = 'change';
       requestDepth = 'quick';
+      chosenBranch = '';
       if (onRunStarted) onRunStarted(runId);
       else onOpenRun(runId);
     } catch (error) {
@@ -188,7 +233,7 @@
       <h1 id="project-title" tabindex="-1">{project.name}</h1>
       <p class="repo-path" title={project.config.repo}>{project.config.repo}</p>
       <p class="project-summary">
-        Parte de la rama {project.config.baseBranch}, con {project.config.checks
+        Rama habitual: {project.config.baseBranch}. {project.config.checks
           .length}
         {project.config.checks.length === 1
           ? 'comprobación'
@@ -270,6 +315,18 @@
           </label>
         </fieldset>
       {/if}
+      <label class="branch-field" for="request-branch">
+        <span>Partir de</span>
+        <select
+          id="request-branch"
+          value={requestBranch}
+          onchange={(event) => updateBranch(event.currentTarget.value)}
+        >
+          {#each branchOptions as branch (branch)}
+            <option value={branch}>{branch}</option>
+          {/each}
+        </select>
+      </label>
       <span id="request-cmd-hint" class="cmd-hint">Cmd+Intro</span>
       <button
         type="submit"
@@ -542,6 +599,32 @@
     padding: 0 6px;
     color: var(--tenue);
     font-size: 12.5px;
+  }
+
+  .branch-field {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    min-width: 0;
+    max-width: 100%;
+    color: var(--tenue);
+    font-size: 12.5px;
+  }
+
+  .branch-field > span {
+    white-space: nowrap;
+  }
+
+  .branch-field select {
+    width: auto;
+    min-width: 0;
+    max-width: min(9rem, 100%);
+    min-height: 30px;
+    padding: 0.2rem 1.7rem 0.2rem 0.5rem;
+    font-size: 13px;
+    text-overflow: ellipsis;
   }
 
   .depth-hint {

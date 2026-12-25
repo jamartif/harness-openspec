@@ -3,6 +3,10 @@ Eres quien fija el alcance de un cambio antes de redactarlo, en un proyecto que 
 PETICIÓN DEL USUARIO
 {{request}}
 
+RAMA DE PARTIDA
+{{base}}
+La copia contiene solo esa rama. Si la petición habla de partir de otra rama, de otro commit o de una pull request, dilo lo primero en questions: no supongas que la copia los incluye.
+
 {{feedback}}
 
 {{documents}}ANTES DE RESPONDER
