@@ -325,6 +325,8 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 
 ### Fase 6 — Mejoras pedidas al probar la app
 
+**Primer cambio real en Ariadna** (25-12-2026): un desplegable para elegir el modelo de cada CLI. La rama contiene las dos tareas, la especificación y tests nuevos, y no toca nada ajeno a la petición. **Por mejorar:** la propuesta fijó tres nombres de modelos de Codex y avisó de que no estaban verificados; ninguno aparece en la lista de la CLI instalada. Los agentes no pueden comprobar datos externos, así que ese aviso debería destacar más al aprobar.
+
 Se añaden según las vas diciendo. El orden se decide al empezar cada una.
 
 #### 6.1 Skills y agentes, existentes y propios
@@ -353,6 +355,22 @@ Hoy los agentes trabajan sin tus skills ni tus agentes: se desactivan a propósi
 - Se muestra cuánto ocupa, porque cada skill gasta tokens en cada llamada.
 
 **Salida:** un cambio de interfaz en Ariadna hecho con una skill de diseño existente y revisado por un agente propio, con la misma skill funcionando en dos CLI distintas.
+
+#### 6.2 Subir la rama al entregar
+
+Cambio previsto: `add-branch-push`
+
+Al entregar, la app preguntará si quieres subir también la rama. Hoy solo la deja en tu repositorio y hay que hacer el push a mano.
+
+- La pregunta aparece con la rama ya entregada y enseña el remoto y el nombre de la rama. Se puede dejar para más tarde desde la misma pantalla.
+- Sube solo la rama `harness/<id>`: nunca la principal, nunca forzando y sin merge.
+- Lo hace la app con tu configuración de git, no un agente. Si falla (sesión, permisos, sin red, un *hook* que lo rechaza), la rama local queda intacta, se ve el motivo y se puede reintentar.
+- Después ofrece el enlace a la rama y a la página para abrir la *pull request*.
+- Sin remoto no se pregunta. Con varios, eliges tú.
+
+Al hacerlo hay que cambiar la regla «No hay push» de la sección 6, de `AGENTS.md` y de `change-run`: pasa a ser «ningún push sin tu confirmación».
+
+**Salida:** la siguiente rama de Ariadna se sube desde la app.
 
 ### Futuro — Integraciones
 
