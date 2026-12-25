@@ -775,6 +775,7 @@ mod tests {
                 tree: "def".to_owned(),
                 comment: "Ajusta el código".to_owned(),
                 scope: Scope::Code,
+                skip_review: false,
             }
         );
 
@@ -791,6 +792,34 @@ mod tests {
                 tree: "ghi".to_owned(),
                 comment: "Cambia lo especificado".to_owned(),
                 scope: Scope::Spec,
+                skip_review: false,
+            }
+        );
+
+        let skipped: DecisionInput = serde_json::from_value(json!({
+            "kind": "requestChanges",
+            "tree": "ghi",
+            "comment": "Un retoque",
+            "scope": "spec",
+            "skipReview": true
+        }))
+        .unwrap();
+        assert_eq!(
+            skipped.into_core().unwrap(),
+            Decision::RequestChanges {
+                tree: "ghi".to_owned(),
+                comment: "Un retoque".to_owned(),
+                scope: Scope::Spec,
+                skip_review: true,
+            }
+        );
+
+        let review: DecisionInput =
+            serde_json::from_value(json!({"kind": "review", "tree": "jkl"})).unwrap();
+        assert_eq!(
+            review.into_core().unwrap(),
+            Decision::Review {
+                tree: "jkl".to_owned()
             }
         );
 
@@ -1541,6 +1570,7 @@ mod tests {
                 tree: "x".to_owned(),
                 comment: " ".to_owned(),
                 scope: crate::runs::ScopeInput::Code,
+                skip_review: false,
             },
         )
         .await

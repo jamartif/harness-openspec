@@ -694,6 +694,7 @@ async fn ajuste_pide_cambiar_test_y_correccion_no_falla_por_ello() {
                 tree,
                 comment: "Amplía el test con otro caso".to_owned(),
                 scope: Scope::Code,
+                skip_review: false,
             },
         )
         .await

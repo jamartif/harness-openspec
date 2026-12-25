@@ -1261,6 +1261,7 @@ async fn ajuste_de_codigo_anade_tarea_y_la_implementa() {
                 tree,
                 comment: "Cambia el nombre a total".to_owned(),
                 scope: Scope::Code,
+                skip_review: false,
             },
         )
         .await
@@ -1358,6 +1359,7 @@ async fn cambio_de_lo_especificado_conserva_codigo_y_termina_entregado() {
                 tree: tree_result,
                 comment: "Añade envío gratis".to_owned(),
                 scope: Scope::Spec,
+                skip_review: false,
             },
         )
         .await

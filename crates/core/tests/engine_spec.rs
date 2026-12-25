@@ -1673,6 +1673,7 @@ async fn decide_pedir_cambios_redacta_con_comentario_y_limpia_spec_feedback() {
                 tree,
                 comment: "Cambia el umbral a 50".to_owned(),
                 scope: Scope::Code,
+                skip_review: false,
             },
         )
         .await
@@ -2819,6 +2820,7 @@ async fn propuesta_rehecha_tras_escribir_codigo_hace_revision_entera() {
                 tree: result_tree,
                 comment: "Cambia la propuesta.".to_owned(),
                 scope: Scope::Spec,
+                skip_review: false,
             },
         )
         .await

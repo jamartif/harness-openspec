@@ -475,6 +475,7 @@ mod tests {
             diff_reviews: Vec::new(),
             spec_feedback: None,
             redrafted: false,
+            spec_unreviewed: false,
             diff_fixed: false,
             reproduction: None,
             result: None,
@@ -799,6 +800,7 @@ mod tests {
         let run = store.load(id).unwrap();
         assert_eq!(run.kind, crate::model::RunKind::Change);
         assert!(!run.baseline_pending);
+        assert!(!run.spec_unreviewed);
         assert!(run.reproduction.is_none());
         assert!(run.knowledge.is_none());
         assert!(run.skills.is_empty());

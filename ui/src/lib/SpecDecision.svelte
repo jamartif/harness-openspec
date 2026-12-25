@@ -28,7 +28,9 @@
     onApprove: () => Promise<boolean> | boolean | void;
     onRequestChanges: (
       comment: string,
+      skipReview: boolean,
     ) => Promise<boolean> | boolean | void;
+    onReview?: () => Promise<boolean> | boolean | void;
     onAnswersCleared?: (runId: string) => void;
     onDismiss?: (
       findings: FindingRef[],
@@ -44,6 +46,7 @@
     noticeCount = 0,
     onApprove,
     onRequestChanges,
+    onReview,
     onAnswersCleared,
     onDismiss,
   }: Props = $props();
@@ -58,6 +61,7 @@
     untrack(() => loadMarked(initialRunId, 'spec', view.run.specReviews ?? [])),
   );
   let formOpen = $state(false);
+  let skipReview = $state(false);
   let sending = $state(false);
   let destroyed = false;
 
@@ -73,6 +77,7 @@
         comment = getRunDraft(id, COMMENT_FIELD);
         marked = loadMarked(id, 'spec', view.run.specReviews ?? []);
         formOpen = false;
+        skipReview = false;
         sending = false;
       }
     });
@@ -141,6 +146,7 @@
 
   async function openForm() {
     if (disabled) return;
+    skipReview = false;
     formOpen = true;
     await tick();
     document.getElementById(`${uid}-comment`)?.focus();
@@ -148,6 +154,7 @@
 
   async function cancelForm() {
     if (sending) return;
+    skipReview = false;
     formOpen = false;
     await tick();
     document.getElementById(`${uid}-request`)?.focus();
@@ -165,6 +172,18 @@
     }
   }
 
+  async function review() {
+    if (disabled || !onReview) return;
+    sending = true;
+    try {
+      await onReview();
+    } catch {
+      // El padre muestra el error de la acción.
+    } finally {
+      if (!destroyed) sending = false;
+    }
+  }
+
   async function sendComment() {
     if (disabled) return;
     if (!canSend) return;
@@ -174,10 +193,11 @@
     );
     const sentRunId = view.run.id;
     const sentText = comment;
+    const sentSkipReview = formOpen && skipReview;
     sending = true;
     let ok = false;
     try {
-      const result = await onRequestChanges(message);
+      const result = await onRequestChanges(message, sentSkipReview);
       ok = result !== false;
     } catch {
       ok = false;
@@ -192,6 +212,7 @@
       if (!destroyed && view.run.id === sentRunId) {
         if (comment === sentText) comment = '';
         marked = [];
+        skipReview = false;
         formOpen = false;
       }
     }
@@ -216,6 +237,22 @@
         oninput={(event) => updateComment(event.currentTarget.value)}
         onkeydown={handleKeydown}
       ></textarea>
+    </div>
+    <div class="skip-review">
+      <label class="check-label" for={`${uid}-skip-review`}>
+        <input
+          id={`${uid}-skip-review`}
+          type="checkbox"
+          bind:checked={skipReview}
+          disabled={disabled}
+          aria-describedby={`${uid}-skip-review-hint`}
+        />
+        <span>No volver a revisarla</span>
+      </label>
+      <p id={`${uid}-skip-review-hint`} class="hint">
+        Para retoques: es más rápido y gasta menos, pero nadie comprobará la
+        propuesta nueva.
+      </p>
     </div>
   </div>
 {/snippet}
@@ -256,6 +293,15 @@
         Enviar respuestas
       </button>
     {:else}
+      {#if view.run.specUnreviewed}
+        <button
+          type="button"
+          onclick={() => void review()}
+          disabled={disabled}
+        >
+          Revisarla ahora
+        </button>
+      {/if}
       <button
         type="button"
         class="turn"
@@ -280,10 +326,44 @@
 
 <style>
   .decision-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
     padding-bottom: 12px;
   }
 
   .decision-form textarea {
     min-height: 4.5rem;
+  }
+
+  .skip-review {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .check-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-weight: 600;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+
+  .check-label input {
+    flex: none;
+    width: auto;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+  }
+
+  .skip-review .hint {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 </style>

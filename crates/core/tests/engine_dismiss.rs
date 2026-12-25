@@ -23,7 +23,7 @@ const CODE_INITIAL: &str = "export const total = 20;\n";
 const CODE_ADJUST_1: &str = "export const total = 20;\n// ajuste uno\n";
 const CODE_ADJUST_2: &str = "export const total = 20;\n// ajuste dos\n";
 const CODE_CORRECTION: &str = "export const total = 20;\n// correccion\n";
-const DISMISSED_NOTICE: &str = "En descartados.md hay hallazgos de revisiones anteriores que quien pidió el cambio ha decidido que no son un problema. No los repitas, tampoco con otras palabras.";
+const DISMISSED_NOTICE: &str = "En descartados.md hay hallazgos de revisiones anteriores que quien pidió el cambio ha decidido que no son un problema. No los repitas, tampoco con otras palabras, ni los menciones en el resumen.";
 
 fn text_reply() -> Result<AgentReply, AgentError> {
     Ok(AgentReply {
@@ -159,6 +159,7 @@ async fn request_changes(fixture: &Fixture, id: &str, scope: Scope, comment: &st
                 tree,
                 comment: comment.to_owned(),
                 scope,
+                skip_review: false,
             },
         )
         .await

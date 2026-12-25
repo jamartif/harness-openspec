@@ -528,6 +528,7 @@ async fn lo_pedido_despues_sobrevive_a_una_correccion_automatica() {
                 tree,
                 comment: "Incluye también cupones".to_owned(),
                 scope: Scope::Spec,
+                skip_review: false,
             },
         )
         .await

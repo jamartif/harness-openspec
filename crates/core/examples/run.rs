@@ -785,6 +785,7 @@ async fn session_loop(
                                 tree: view.tree,
                                 comment,
                                 scope: Scope::Spec,
+                                skip_review: false,
                             },
                         )
                         .await
@@ -858,6 +859,7 @@ async fn session_loop(
                                 tree: view.tree,
                                 comment,
                                 scope,
+                                skip_review: false,
                             },
                         )
                         .await

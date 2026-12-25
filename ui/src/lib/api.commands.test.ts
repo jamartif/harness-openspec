@@ -387,17 +387,28 @@ describe('comandos de la API', () => {
     expect(invokeMock).toHaveBeenNthCalledWith(3, 'discard_run', { id: 'r1' });
   });
 
-  it('envía la decisión de aprobación o cambios', async () => {    invokeMock.mockResolvedValue(undefined);
+  it('envía la decisión de aprobación, revisión o cambios', async () => {
+    invokeMock.mockResolvedValue(undefined);
     const approve: Decision = { kind: 'approve', tree: 'abc' };
+    const review: Decision = { kind: 'review', tree: 'abc' };
     const requestChanges: Decision = {
       kind: 'requestChanges',
       tree: 'def',
       comment: 'Cambia el alcance',
       scope: 'spec',
     };
+    const skipReview: Decision = {
+      kind: 'requestChanges',
+      tree: 'def',
+      comment: 'No hace falta revisar',
+      scope: 'spec',
+      skipReview: true,
+    };
 
     await decideRun('r1', approve);
-    await decideRun('r2', requestChanges);
+    await decideRun('r2', review);
+    await decideRun('r3', requestChanges);
+    await decideRun('r4', skipReview);
 
     expect(invokeMock).toHaveBeenNthCalledWith(1, 'decide_run', {
       id: 'r1',
@@ -405,7 +416,15 @@ describe('comandos de la API', () => {
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'decide_run', {
       id: 'r2',
+      decision: review,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'decide_run', {
+      id: 'r3',
       decision: requestChanges,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, 'decide_run', {
+      id: 'r4',
+      decision: skipReview,
     });
   });
 

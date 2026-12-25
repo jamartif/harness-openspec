@@ -80,7 +80,7 @@ The system SHALL esperar la aprobación de la propuesta antes de implementar y l
 
 #### Scenario: Petición de cambios en la propuesta
 - **WHEN** el usuario pide cambios con un comentario
-- **THEN** la propuesta se redacta de nuevo con ese comentario y vuelve a revisarse
+- **THEN** la propuesta se redacta de nuevo con ese comentario y vuelve a revisarse, salvo que el usuario haya pedido que no
 
 #### Scenario: Corrección del código
 - **WHEN** el usuario pide corregir el código al ver el resultado
@@ -490,3 +490,24 @@ The system SHALL permitir descartar hallazgos de la última revisión mientras s
 #### Scenario: Fuera de una decisión
 - **WHEN** se intenta descartar un hallazgo mientras trabaja un agente
 - **THEN** se rechaza sin modificar nada
+
+### Requirement: Propuesta rehecha sin revisar
+The system SHALL permitir, al pedir cambios en la propuesta, que la versión nueva llegue a la decisión sin pasar por los revisores, y pedir después su revisión sin cambiar nada más. SHALL revisar la propuesta si no se pide lo contrario. La revisión del código SHALL hacerse siempre.
+
+#### Scenario: Saltar la revisión
+- **WHEN** el usuario pide cambios en la propuesta y que no se vuelva a revisar
+- **THEN** la propuesta se redacta y se valida, y queda esperando la decisión sin llamar a ningún revisor
+- **AND** consta que esa versión no se ha revisado
+
+#### Scenario: Interrupción mientras se redacta
+- **WHEN** la redacción se pausa o falla y después continúa
+- **THEN** se conserva la decisión de no revisar
+
+#### Scenario: Pedir la revisión después
+- **WHEN** el usuario pide revisar una propuesta que no se ha revisado
+- **THEN** pasa por los revisores como en cualquier ronda
+- **AND** el revisor de diseño recibe todo lo que ha cambiado desde lo último que se revisó
+
+#### Scenario: Cambios desde el resultado
+- **WHEN** se piden cambios al ver el resultado
+- **THEN** no se puede saltar la revisión

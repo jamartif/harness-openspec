@@ -133,7 +133,7 @@ describe('SpecDecision', () => {
 
     await user.type(textarea, 'Cambia algo');
     await user.click(send);
-    expect(onRequestChanges).toHaveBeenCalledWith('Cambia algo');
+    expect(onRequestChanges).toHaveBeenCalledWith('Cambia algo', false);
     expect(send).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancelar' })).toBeDisabled();
     pending.resolve(true);
@@ -154,7 +154,9 @@ describe('SpecDecision', () => {
     const textarea = screen.getByLabelText('Comentario para pedir cambios');
     await user.type(textarea, '  Revisa el alcance  ');
     await user.click(screen.getByRole('button', { name: 'Enviar' }));
-    await waitFor(() => expect(failing).toHaveBeenCalledWith('Revisa el alcance'));
+    await waitFor(() =>
+      expect(failing).toHaveBeenCalledWith('Revisa el alcance', false),
+    );
     expect(textarea).toHaveValue('  Revisa el alcance  ');
     expect(getRunDraft('r1', 'comment:requestChanges')).toBe('  Revisa el alcance  ');
     expect(screen.getByRole('button', { name: 'Enviar' })).not.toBeDisabled();
@@ -202,7 +204,7 @@ describe('SpecDecision', () => {
       'Comentario de A',
     );
     await user.click(screen.getByRole('button', { name: 'Enviar' }));
-    expect(onRequestChanges).toHaveBeenCalledWith('Comentario de A');
+    expect(onRequestChanges).toHaveBeenCalledWith('Comentario de A', false);
     setRunDraft('r2', 'comment:requestChanges', 'Borrador de B');
 
     await rendered.rerender({
@@ -233,7 +235,7 @@ describe('SpecDecision', () => {
     await user.type(textarea, 'Comentario rápido');
     await fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true });
     await waitFor(() =>
-      expect(onRequestChanges).toHaveBeenCalledWith('Comentario rápido'),
+      expect(onRequestChanges).toHaveBeenCalledWith('Comentario rápido', false),
     );
   });
 });
@@ -279,6 +281,7 @@ describe('SpecDecision: hallazgos marcados', () => {
     await user.click(screen.getByRole('button', { name: 'Enviar' }));
     expect(onRequestChanges).toHaveBeenCalledWith(
       'Corrige también estos hallazgos de la revisión:\n- Cita: «cita A». Problema: problema A Sugerencia: haz A',
+      false,
     );
   });
 
@@ -314,6 +317,7 @@ describe('SpecDecision: hallazgos marcados', () => {
     await user.click(screen.getByRole('button', { name: 'Enviar' }));
     expect(onRequestChanges).toHaveBeenCalledWith(
       'Cambia esto\n\nCorrige también estos hallazgos de la revisión:\n- Cita: «cita B». Problema: problema B',
+      false,
     );
   });
 
@@ -423,11 +427,13 @@ describe('SpecDecision: hallazgos marcados', () => {
       onRequestChanges: vi.fn(),
     });
     await open(user);
-    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    expect(
+      screen.getAllByRole('checkbox', { name: /problema compartido entre revisores/ }),
+    ).toHaveLength(1);
     expect(screen.getByText('Pendiente desde la ronda 1')).toBeInTheDocument();
   });
 
-  it('sin hallazgos solo ofrece el comentario', async () => {
+  it('sin hallazgos solo ofrece el comentario y la casilla de no revisar', async () => {
     const user = userEvent.setup();
     render(SpecDecision, {
       view: makeView(),
@@ -435,7 +441,10 @@ describe('SpecDecision: hallazgos marcados', () => {
       onRequestChanges: vi.fn(),
     });
     await open(user);
-    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    expect(
+      screen.getByRole('checkbox', { name: 'No volver a revisarla' }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -517,6 +526,7 @@ describe('SpecDecision: hallazgos descartados', () => {
     await user.click(screen.getByRole('button', { name: 'Enviar' }));
     expect(onRequestChanges).toHaveBeenCalledWith(
       'Cambia esto\n\nCorrige también estos hallazgos de la revisión:\n- Cita: «cita B». Problema: problema B',
+      false,
     );
   });
 
@@ -565,7 +575,7 @@ describe('SpecDecision: hallazgos descartados', () => {
       ...props,
     });
     await user.click(screen.getByRole('button', { name: 'Enviar' }));
-    expect(onRequestChanges).toHaveBeenCalledWith('Cambia esto');
+    expect(onRequestChanges).toHaveBeenCalledWith('Cambia esto', false);
   });
 });
 
@@ -647,6 +657,7 @@ describe('SpecDecision: respuestas a las dudas', () => {
     );
     expect(onRequestChanges).toHaveBeenCalledWith(
       'Respuestas a tus dudas:\n- Duda: ¿Desde qué importe?\n  Respuesta: 50 €',
+      false,
     );
   });
 
@@ -695,6 +706,7 @@ describe('SpecDecision: respuestas a las dudas', () => {
         'Corrige también estos hallazgos de la revisión:',
         '- Cita: «cita A». Problema: problema A Sugerencia: haz A',
       ].join('\n'),
+      false,
     );
   });
 
@@ -797,7 +809,9 @@ describe('SpecDecision: hallazgos agrupados y agentes', () => {
     });
     await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
 
-    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    expect(
+      screen.getAllByRole('checkbox', { name: /problema compartido/ }),
+    ).toHaveLength(1);
     expect(screen.getByText('(Seguridad y Rendimiento)')).toBeInTheDocument();
     await user.click(
       screen.getByRole('checkbox', { name: /problema compartido/ }),
@@ -846,9 +860,226 @@ describe('SpecDecision: hallazgos agrupados y agentes', () => {
     });
     await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
 
-    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
     expect(
       screen.queryByText(/problema viejo del agente retirado/),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('SpecDecision: no volver a revisar', () => {
+  it('la casilla lleva etiqueta y explicación asociada y se desmarca al cancelar y al reabrir', async () => {
+    const user = userEvent.setup();
+    render(SpecDecision, {
+      view: makeView(),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    const box = screen.getByRole('checkbox', {
+      name: 'No volver a revisarla',
+    });
+    expect(box).not.toBeChecked();
+    const hint = screen.getByText(
+      'Para retoques: es más rápido y gasta menos, pero nadie comprobará la propuesta nueva.',
+    );
+    expect(box).toHaveAttribute('aria-describedby', hint.id);
+
+    await user.click(box);
+    expect(box).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    await user.click(
+      screen.getByRole('button', { name: /Pedir cambios|Seguir con/ }),
+    );
+    expect(
+      screen.getByRole('checkbox', { name: 'No volver a revisarla' }),
+    ).not.toBeChecked();
+  });
+
+  it('no guarda la casilla en borradores ni la arrastra al cambiar de ejecución', async () => {
+    const user = userEvent.setup();
+    const viewA = makeView('r1', 'a');
+    const viewB = makeView('r2', 'b');
+    const rendered = render(SpecDecision, {
+      view: viewA,
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.click(
+      screen.getByRole('checkbox', { name: 'No volver a revisarla' }),
+    );
+    await rendered.rerender({
+      view: viewB,
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    expect(
+      screen.getByRole('checkbox', { name: 'No volver a revisarla' }),
+    ).not.toBeChecked();
+  });
+
+  it('envía skipReview true solo si está marcada y la desmarca tras enviar', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    render(SpecDecision, {
+      view: makeView(),
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.type(
+      screen.getByLabelText('Comentario para pedir cambios'),
+      'Cambia el texto',
+    );
+    await user.click(
+      screen.getByRole('checkbox', { name: 'No volver a revisarla' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    await waitFor(() =>
+      expect(onRequestChanges).toHaveBeenCalledWith(
+        'Cambia el texto',
+        true,
+      ),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    expect(
+      screen.getByRole('checkbox', { name: 'No volver a revisarla' }),
+    ).not.toBeChecked();
+  });
+
+  it('Enviar respuestas sin abrir el formulario manda skipReview false', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const view = makeView('r1', 'arbol', ['¿Qué países?']);
+    view.run.specUnreviewed = true;
+    render(SpecDecision, {
+      view,
+      answers: ['España'],
+      onApprove: vi.fn(),
+      onRequestChanges,
+      onReview: vi.fn(),
+    });
+
+    expect(
+      screen.queryByRole('button', { name: 'Revisarla ahora' }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: 'Enviar respuestas' }),
+    );
+    expect(onRequestChanges).toHaveBeenCalledWith(
+      'Respuestas a tus dudas:\n- Duda: ¿Qué países?\n  Respuesta: España',
+      false,
+    );
+  });
+
+  it('con el formulario abierto y respuestas incluidas respeta la casilla', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const view = makeView('r1', 'arbol', ['¿Qué países?']);
+    view.run.specUnreviewed = true;
+    render(SpecDecision, {
+      view,
+      answers: ['España'],
+      onApprove: vi.fn(),
+      onRequestChanges,
+      onReview: vi.fn(),
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    await user.click(
+      screen.getByRole('checkbox', { name: 'No volver a revisarla' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Enviar' }));
+    await waitFor(() =>
+      expect(onRequestChanges).toHaveBeenCalledWith(
+        'Respuestas a tus dudas:\n- Duda: ¿Qué países?\n  Respuesta: España',
+        true,
+      ),
+    );
+  });
+});
+
+describe('SpecDecision: revisarla ahora', () => {
+  it('solo aparece con specUnreviewed, sin formulario abierto y sin respuestas pendientes', async () => {
+    const user = userEvent.setup();
+    const view = makeView('r1', 'arbol', ['¿Qué países?']);
+    view.run.specUnreviewed = true;
+    const props = {
+      view,
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+      onReview: vi.fn().mockResolvedValue(true),
+    };
+    const rendered = render(SpecDecision, props);
+
+    const review = screen.getByRole('button', { name: 'Revisarla ahora' });
+    expect(review).not.toHaveClass('turn');
+    expect(
+      screen.getByRole('button', { name: 'Aprobar propuesta' }),
+    ).toHaveClass('turn');
+
+    await user.click(screen.getByRole('button', { name: 'Pedir cambios' }));
+    expect(
+      screen.queryByRole('button', { name: 'Revisarla ahora' }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    expect(
+      screen.getByRole('button', { name: 'Revisarla ahora' }),
+    ).toBeInTheDocument();
+
+    await rendered.rerender({ ...props, answers: ['España'] });
+    expect(
+      screen.queryByRole('button', { name: 'Revisarla ahora' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Enviar respuestas' }),
+    ).toBeInTheDocument();
+  });
+
+  it('no aparece cuando specUnreviewed falta', async () => {
+    render(SpecDecision, {
+      view: makeView(),
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+      onReview: vi.fn(),
+    });
+    expect(
+      screen.queryByRole('button', { name: 'Revisarla ahora' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeInTheDocument();
+  });
+
+  it('pide revisar, desactiva mientras envía y tolera errores', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<boolean>();
+    const onReview = vi.fn().mockReturnValue(pending.promise);
+    const view = makeView();
+    view.run.specUnreviewed = true;
+    render(SpecDecision, {
+      view,
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+      onReview,
+    });
+
+    const review = screen.getByRole('button', { name: 'Revisarla ahora' });
+    await user.click(review);
+    expect(onReview).toHaveBeenCalledTimes(1);
+    expect(review).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Aprobar propuesta' }),
+    ).toBeDisabled();
+
+    pending.resolve(true);
+    await flushMicrotasks();
+    await waitFor(() => expect(review).not.toBeDisabled());
   });
 });

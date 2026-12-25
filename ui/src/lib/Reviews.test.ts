@@ -149,6 +149,53 @@ describe('Reviews', () => {
   });
 });
 
+describe('Reviews: versión anterior', () => {
+  it('muestra el aviso bajo el título cuando outdated y hay revisiones', () => {
+    render(Reviews, {
+      title: 'Revisión de la propuesta',
+      reviews,
+      outdated: true,
+    });
+
+    const title = screen.getByRole('heading', {
+      level: 2,
+      name: 'Revisión de la propuesta',
+    });
+    const note = screen.getByText(
+      'Estas revisiones son de una versión anterior de la propuesta.',
+    );
+    expect(title.compareDocumentPosition(note)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(title.nextElementSibling).toBe(note);
+  });
+
+  it('no muestra el aviso si no hay revisiones que enseñar', () => {
+    render(Reviews, {
+      title: 'Revisión de la propuesta',
+      reviews: [],
+      outdated: true,
+    });
+    expect(
+      screen.queryByText(
+        'Estas revisiones son de una versión anterior de la propuesta.',
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it('no muestra el aviso sin outdated', () => {
+    render(Reviews, {
+      title: 'Revisión de la propuesta',
+      reviews,
+    });
+    expect(
+      screen.queryByText(
+        'Estas revisiones son de una versión anterior de la propuesta.',
+      ),
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe('Reviews: revisión completa', () => {
   it('rotula y ordena los cuatro revisores', () => {
     render(Reviews, {

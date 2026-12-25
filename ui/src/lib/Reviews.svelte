@@ -170,6 +170,7 @@
     reviews: Review[];
     title: string;
     agents?: RunAgent[];
+    outdated?: boolean;
     onDismiss?: (
       findings: FindingRef[],
       dismissed: boolean,
@@ -180,6 +181,7 @@
     reviews,
     title,
     agents = [],
+    outdated = false,
     onDismiss,
   }: Props = $props();
 
@@ -235,6 +237,11 @@
 
 <section class="reviews" aria-label={title} bind:this={rootEl}>
   <h2>{title}</h2>
+  {#if outdated && shownReviews.length > 0}
+    <p class="outdated-note">
+      Estas revisiones son de una versión anterior de la propuesta.
+    </p>
+  {/if}
   {#if shownReviews.length === 0}
     <p class="muted">Sin revisiones.</p>
   {:else}
@@ -362,6 +369,12 @@
     margin: 4px 0 0;
     font-size: 13px;
     font-weight: 600;
+  }
+
+  .outdated-note {
+    margin: 0;
+    color: var(--tenue);
+    overflow-wrap: anywhere;
   }
 
   .review-summaries,

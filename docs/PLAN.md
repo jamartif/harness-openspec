@@ -441,13 +441,20 @@ Mientras se espera la decisión, cada hallazgo tiene «No es un problema», en �
 
 **Comprobado en la ventana** (25-12-2026): descartar y deshacer en la propuesta, descartar en el resultado, y una ronda real en la que los tres revisores recibieron lo descartado y ninguno lo repitió. Es una sola ronda: no demuestra que nunca vuelva.
 
-#### 6.9 Siguientes mejoras
+#### 6.9 Rehacer la propuesta sin revisarla
+
+Terminado: `skip-spec-review`
+
+Al pedir cambios en la propuesta se puede marcar «No volver a revisarla», pensado para retoques y siempre desmarcado de entrada. La app avisa junto al botón de aprobar de que nadie ha revisado esa versión y ofrece «Revisarla ahora»; el revisor de diseño recibe entonces todo lo cambiado desde lo último que se revisó. La revisión del código no se salta nunca.
+
+**Comprobado en la ventana** (25-12-2026, con Claude Sonnet y OpenCode): un retoque en el README llegó sin revisar y se revisó después. En esa prueba, rehacer costó 0,11 $ y 24 segundos, y la revisión posterior otros 0,11 $ (sin contar el agente de OpenCode, que no informa del coste) y 22 segundos. Es una sola medida en un proyecto pequeño.
+
+#### 6.10 Siguientes mejoras
 
 Salen de las tres primeras peticiones reales, en este orden:
 
-1. Rehacer la propuesta sin revisarla otra vez cuando el cambio es pequeño.
-2. Ver lo gastado y lo que suele costar otra ronda al pedir cambios.
-3. Crear la pull request desde la app después del push, con confirmación.
+1. Ver lo gastado y lo que suele costar otra ronda al pedir cambios.
+2. Crear la pull request desde la app después del push, con confirmación.
 
 ### Fase 7 — Integraciones
 
