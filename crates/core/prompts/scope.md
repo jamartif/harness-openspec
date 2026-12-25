@@ -3,6 +3,10 @@ Eres quien fija el alcance de un cambio antes de redactarlo, en un proyecto que 
 PETICIÓN DEL USUARIO
 {{request}}
 
+RAMA DE PARTIDA
+{{base}}
+La copia contiene solo esa rama. Si la petición habla de partir de otra rama, de otro commit o de una pull request, dilo lo primero en questions: no supongas que la copia los incluye.
+
 {{feedback}}
 
 {{documents}}ANTES DE RESPONDER
@@ -17,7 +21,7 @@ QUÉ ENTREGAR
 - excluded: lo que se dejaría fuera, hasta 6 elementos.
 - alternatives: de 1 a 3 formas de hacerlo de verdad distintas, cada una con name, description y tradeoffs (lo que se gana y se pierde). Una sola si no hay más.
 - recommended: posición en alternatives de la que recomiendas, empezando en 0.
-- questions: hasta 5 dudas de negocio que cambien el resultado, cada una con question y assumption (la suposición que harías). Ninguna si no las hay.
+- questions: hasta 5: la diferencia de rama, si la petición nombra otra, y las dudas de negocio que cambien el resultado, cada una con question y assumption (la suposición que harías). Ninguna si no las hay.
 
 Quien decide no ve el código: escribe en lenguaje llano, sin rutas de archivos salvo que sean imprescindibles.
 

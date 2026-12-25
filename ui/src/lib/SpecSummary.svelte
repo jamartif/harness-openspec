@@ -1,3 +1,7 @@
+<script module lang="ts">
+  let nextSpecSummaryId = 0;
+</script>
+
 <script lang="ts">
   import type { Document, Run, SpecChange } from './api';
   import Markdown from './Markdown.svelte';
@@ -8,9 +12,21 @@
     run: Run;
     documents?: Document[];
     specChanges?: SpecChange[];
+    answers?: string[];
+    disabled?: boolean;
+    onAnswersChange?: (answers: string[]) => void;
   };
 
-  let { run, documents = [], specChanges = [] }: Props = $props();
+  let {
+    run,
+    documents = [],
+    specChanges = [],
+    answers = [],
+    disabled = false,
+    onAnswersChange,
+  }: Props = $props();
+
+  const uid = `spec-summary-${++nextSpecSummaryId}`;
 
   const change = $derived(run.change ?? null);
   const isBug = $derived(run.kind === 'bug');
@@ -80,6 +96,13 @@
     proposalDocument !== null &&
       (proposalDocument.content ?? '').trim() !== '',
   );
+  const awaitingDecision = $derived(run.phase.name === 'awaitingSpec');
+
+  function updateAnswer(index: number, value: string) {
+    const next = questions.map((_, position) => answers[position] ?? '');
+    next[index] = value;
+    onAnswersChange?.(next);
+  }
 </script>
 
 <div class="spec-summary">
@@ -159,6 +182,39 @@
       {:else}
         <p class="muted">La propuesta no tiene datos guardados.</p>
       {/if}
+      {#if questions.length > 0}
+        <section class="assumptions" aria-label="He supuesto">
+          <h2>
+            {questions.length === 1
+              ? 'He supuesto una cosa'
+              : `He supuesto ${questions.length} cosas`}
+          </h2>
+          {#each questions as question, index (index)}
+            <div class="assumption">
+              <Markdown source={question} />
+              {#if awaitingDecision}
+                <div class="field answer-field">
+                  <label for={`${uid}-answer-${index}`}>
+                    Tu respuesta
+                    <span class="visually-hidden"> a la duda {index + 1}</span>
+                  </label>
+                  <textarea
+                    id={`${uid}-answer-${index}`}
+                    aria-describedby={`${uid}-answer-${index}-help`}
+                    value={answers[index] ?? ''}
+                    oninput={(event) =>
+                      updateAnswer(index, event.currentTarget.value)}
+                    {disabled}
+                  ></textarea>
+                  <p id={`${uid}-answer-${index}-help`} class="muted">
+                    Vacía: vale lo que he supuesto
+                  </p>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </section>
+      {/if}
       <SpecChanges {specChanges} />
     </div>
   {:else if hasProposal}
@@ -230,20 +286,6 @@
     {/if}
   {/if}
 
-  {#if change && questions.length > 0}
-    <section class="assumptions" aria-label="He supuesto">
-      <h2>
-        {questions.length === 1
-          ? 'He supuesto una cosa'
-          : `He supuesto ${questions.length} cosas`}
-      </h2>
-      {#each questions as question, index (index)}
-        <div class="assumption">
-          <Markdown source={question} />
-        </div>
-      {/each}
-    </section>
-  {/if}
 </div>
 
 <style>
@@ -325,6 +367,19 @@
 
   .assumption :global(.markdown p) {
     margin: 0;
+  }
+
+  .answer-field {
+    margin-top: 8px;
+  }
+
+  .answer-field textarea {
+    min-height: 3rem;
+  }
+
+  .answer-field p {
+    margin: 0;
+    font-size: 12.5px;
   }
 
   .knowledge-sources h2 {

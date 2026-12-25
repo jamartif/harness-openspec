@@ -7,7 +7,7 @@ Que el usuario pida un cambio, siga su progreso, decida con toda la información
 ## Requirements
 
 ### Requirement: Nueva petición
-The system SHALL iniciar una ejecución con el texto del usuario y la configuración actual del proyecto. SHALL admitir una sola ejecución trabajando por proyecto a la vez.
+The system SHALL iniciar una ejecución con el texto del usuario y la configuración actual del proyecto. SHALL permitir elegir en la petición la rama de partida entre las locales del repositorio, con la del proyecto por defecto, y SHALL mostrarla en la ejecución. SHALL admitir una sola ejecución trabajando por proyecto a la vez.
 
 #### Scenario: Petición enviada
 - **WHEN** el usuario escribe una petición y la envía
@@ -20,6 +20,18 @@ The system SHALL iniciar una ejecución con el texto del usuario y la configurac
 #### Scenario: Ya hay una trabajando
 - **WHEN** otra ejecución del mismo proyecto está trabajando
 - **THEN** no se inicia la nueva, se explica el motivo y el texto escrito se conserva
+
+#### Scenario: Otra rama de partida
+- **WHEN** el usuario elige en la petición una rama distinta de la del proyecto
+- **THEN** la ejecución parte de ella y la configuración del proyecto no cambia
+
+#### Scenario: La petición nombra otra rama
+- **WHEN** el texto nombra una rama local distinta de la elegida y no nombra la elegida
+- **THEN** se avisa antes de empezar de cuál va a partir y se puede cambiar a la nombrada
+
+#### Scenario: La rama elegida ya no existe
+- **WHEN** se envía la petición con una rama que se ha borrado
+- **THEN** no se inicia, se explica y el texto escrito se conserva
 
 ### Requirement: Progreso
 The system SHALL mostrar, mientras trabaja, en qué paso está la ejecución, cuáles quedan, cuáles son decisiones del usuario, el tiempo que lleva y los sucesos registrados, sin que el usuario tenga que actualizar la vista.
@@ -68,6 +80,12 @@ The system SHALL ofrecer en la misma pantalla de cada aprobación un resumen y e
 - **WHEN** el alcance está listo
 - **THEN** se ven el objetivo, lo que incluye, lo que deja fuera, las alternativas con la recomendada y las dudas con su suposición
 - **AND** el usuario puede elegir, responder y aprobar, o pedir otro alcance con un comentario
+
+#### Scenario: Responder a lo que se ha supuesto
+- **WHEN** la propuesta incluye dudas con lo que se ha supuesto
+- **THEN** cada una tiene su cuadro de respuesta, y dejarlo vacío acepta la suposición
+- **AND** con alguna respuesta escrita, la acción principal es enviarlas para rehacer la propuesta, no aprobarla
+- **AND** las respuestas sin enviar se conservan al salir de la ejecución
 
 ### Requirement: Pausar y continuar
 The system SHALL permitir pausar una ejecución y continuarla después, también tras cerrar la app. SHALL NOT continuar por su cuenta al abrir la app.

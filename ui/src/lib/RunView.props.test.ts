@@ -84,9 +84,9 @@ describe('RunView propiedades nuevas', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'Petición visible' }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText('Cambio en Tienda, pedido hace 9 minutos'),
-    ).toBeInTheDocument();
+    expect(container.querySelector('.run-meta')?.textContent).toBe(
+      'Cambio en Tienda desde main, pedido hace 9 minutos',
+    );
     expect(container.querySelector('section.run-view')).not.toBeNull();
     expect(onRunChanged).not.toHaveBeenCalled();
 

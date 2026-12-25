@@ -8,8 +8,8 @@ Aplicación de escritorio para macOS que usa las CLI de agentes instaladas en el
 
 1. Añades una carpeta con un repositorio git. La app lee sus manifiestos y su integración continua y propone los comandos de preparación y las comprobaciones (por ejemplo, `npm test`); los revisas y guardas, junto con la rama de partida y el modelo de cada función, que eliges entre los que ofrece cada CLI instalada.
 2. Si quieres, indicas carpetas de **documentos** del proyecto (Markdown, texto, PDF con texto y DOCX). La app busca en ellas antes de redactar, la propuesta cita en qué se apoya y te avisa si un documento contradice al código. Los originales no se modifican.
-3. Eliges «Cambio» o «Bug» y lo escribes con tus palabras. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación. Para un cambio grande, elige la revisión «Completa»: primero apruebas el alcance y después revisan cuatro agentes (comprensión, simplicidad, diseño y preparación).
-4. Apruebas la propuesta o pides cambios, con un comentario o marcando hallazgos de la revisión. Si el cambio modifica una especificación, ves qué líneas se quitan y cuáles se añaden.
+3. Eliges «Cambio» o «Bug» y lo escribes con tus palabras. Parte de la rama de la configuración, salvo que elijas otra en «Partir de» para esa petición. Un agente redacta la propuesta con OpenSpec y otros dos la revisan sin conocer la conversación. Para un cambio grande, elige la revisión «Completa»: primero apruebas el alcance y después revisan cuatro agentes (comprensión, simplicidad, diseño y preparación).
+4. Apruebas la propuesta o pides cambios, con un comentario o marcando hallazgos de la revisión. Si el agente ha supuesto algo, puedes responder a cada duda y la propuesta se rehace con tus respuestas. Si el cambio modifica una especificación, ves qué líneas se quitan y cuáles se añaden.
 5. Otro agente la implementa en una copia aparte, la app ejecuta tus comprobaciones y un revisor lee el diff.
 6. Ves el diff completo y decides. Al aprobar se crea la rama `harness/<id>` en tu repositorio, sin push ni merge y sin tocar la rama activa ni tus archivos.
 

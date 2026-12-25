@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearProjectDraft,
   clearProjectDrafts,
+  clearRequestBranchDraft,
   clearRequestDraft,
   clearRequestKindDraft,
   clearRunDraft,
   clearRunDrafts,
   getProjectDraft,
+  getRequestBranchDraft,
   getRequestDraft,
   getRequestKindDraft,
   getRunDraft,
@@ -47,6 +49,13 @@ describe('borradores', () => {
     clearRequestKindDraft('p1');
     expect(getRequestKindDraft('p1')).toBe('change');
     expect(getRequestDraft('p1')).toBe('Texto antiguo');
+  });
+
+  it('guarda la rama elegida por proyecto y la borra al limpiarla', () => {
+    setProjectDraft('p1', 'requestBranch', 'dev');
+    expect(getRequestBranchDraft('p1')).toBe('dev');
+    clearRequestBranchDraft('p1');
+    expect(getRequestBranchDraft('p1')).toBe('');
   });
 
   it('separa borradores de proyecto y de ejecución', () => {

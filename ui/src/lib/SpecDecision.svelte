@@ -6,6 +6,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import type { Snippet } from 'svelte';
   import type { ApprovalView } from './api';
+  import { clearAnswers, commentWithAnswers } from './answers';
   import DecisionBar from './DecisionBar.svelte';
   import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
   import FindingPicker from './FindingPicker.svelte';
@@ -20,6 +21,7 @@
 
   type Props = {
     view: ApprovalView;
+    answers?: string[];
     busy?: boolean;
     notices?: Snippet;
     noticeCount?: number;
@@ -27,15 +29,18 @@
     onRequestChanges: (
       comment: string,
     ) => Promise<boolean> | boolean | void;
+    onAnswersCleared?: (runId: string) => void;
   };
 
   let {
     view,
+    answers = [],
     busy = false,
     notices,
     noticeCount = 0,
     onApprove,
     onRequestChanges,
+    onAnswersCleared,
   }: Props = $props();
 
   const COMMENT_FIELD = 'comment:requestChanges';
@@ -69,15 +74,42 @@
   });
 
   const disabled = $derived(busy || sending);
+  const questions = $derived(view.run.change?.openQuestions ?? []);
+  const answeredCount = $derived(
+    questions.reduce(
+      (count, _, index) =>
+        count + ((answers[index] ?? '').trim() !== '' ? 1 : 0),
+      0,
+    ),
+  );
+  const hasAnswers = $derived(answeredCount > 0);
   const findings = $derived(latestFindings(view.run.specReviews ?? []));
   const selected = $derived(
     findings.filter((finding) => marked.includes(findingKey(finding))),
   );
-  const canSend = $derived(comment.trim() !== '' || selected.length > 0);
+  const canSend = $derived(
+    comment.trim() !== '' || selected.length > 0 || hasAnswers,
+  );
   const hasDraft = $derived(comment.trim() !== '');
   const requestLabel = $derived(
     hasDraft ? 'Seguir con tu comentario' : 'Pedir cambios',
   );
+  const barTitle = $derived.by(() => {
+    if (formOpen) return 'Pedir cambios';
+    if (hasAnswers) {
+      return answeredCount === 1
+        ? 'Has respondido a una duda'
+        : `Has respondido a ${answeredCount} dudas`;
+    }
+    return '¿Seguimos con este plan?';
+  });
+  const barNote = $derived.by(() => {
+    if (formOpen) return undefined;
+    if (hasAnswers) {
+      return 'La propuesta se rehace con tus respuestas. Para aprobarla tal cual, bórralas.';
+    }
+    return 'Nadie ha tocado tu código todavía.';
+  });
 
   function updateComment(value: string) {
     comment = value;
@@ -118,7 +150,10 @@
   async function sendComment() {
     if (disabled) return;
     if (!canSend) return;
-    const message = commentWithFindings(comment, selected);
+    const message = commentWithFindings(
+      commentWithAnswers(comment, questions, answers),
+      selected,
+    );
     const sentRunId = view.run.id;
     const sentText = comment;
     sending = true;
@@ -134,6 +169,8 @@
     if (ok) {
       clearRunDraft(sentRunId, COMMENT_FIELD);
       clearMarked(sentRunId, 'spec');
+      clearAnswers(sentRunId);
+      onAnswersCleared?.(sentRunId);
       if (!destroyed && view.run.id === sentRunId) {
         if (comment === sentText) comment = '';
         marked = [];
@@ -191,22 +228,31 @@
     >
       {requestLabel}
     </button>
-    <button
-      type="button"
-      class="turn"
-      onclick={() => void approve()}
-      disabled={disabled}
-    >
-      Aprobar propuesta
-    </button>
+    {#if hasAnswers}
+      <button
+        type="button"
+        class="turn"
+        onclick={() => void sendComment()}
+        disabled={disabled}
+      >
+        Enviar respuestas
+      </button>
+    {:else}
+      <button
+        type="button"
+        class="turn"
+        onclick={() => void approve()}
+        disabled={disabled}
+      >
+        Aprobar propuesta
+      </button>
+    {/if}
   {/if}
 {/snippet}
 
 <DecisionBar
-  title={formOpen ? 'Pedir cambios' : '¿Seguimos con este plan?'}
-  note={formOpen
-    ? undefined
-    : 'Nadie ha tocado tu código todavía.'}
+  title={barTitle}
+  note={barNote}
   tone="turn"
   {noticeCount}
   {notices}

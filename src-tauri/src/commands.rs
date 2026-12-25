@@ -93,8 +93,11 @@ pub async fn start_run(
     request: &str,
     kind: RunKind,
     depth: Option<Depth>,
+    base_branch: Option<String>,
 ) -> Result<String, AppError> {
-    manager.start_run(project_id, request, kind, depth).await
+    manager
+        .start_run(project_id, request, kind, depth, base_branch)
+        .await
 }
 
 pub async fn resume_run(manager: &RunManager, id: &str) -> Result<(), AppError> {
@@ -280,8 +283,17 @@ pub async fn tauri_start_run(
     request: String,
     kind: RunKind,
     depth: Option<Depth>,
+    base_branch: Option<String>,
 ) -> Result<String, AppError> {
-    start_run(manager.inner(), &project_id, &request, kind, depth).await
+    start_run(
+        manager.inner(),
+        &project_id,
+        &request,
+        kind,
+        depth,
+        base_branch,
+    )
+    .await
 }
 
 #[tauri::command(rename = "resume_run")]
@@ -487,6 +499,7 @@ mod tests {
             "Petición",
             RunKind::Change,
             Some(Depth::Full),
+            None,
         )
         .await
         .unwrap();
@@ -657,9 +670,16 @@ mod tests {
                 started: started.clone(),
             },
         );
-        let id = commands::start_run(&env.manager, &project_id, "Petición", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id = commands::start_run(
+            &env.manager,
+            &project_id,
+            "Petición",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         started.notified().await;
 
         let details = commands::get_run(&env.manager, &id).await.unwrap();
@@ -775,9 +795,16 @@ mod tests {
             ),
         );
         env.push_happy_reviews();
-        let id2 = commands::start_run(&env.manager, &project_id, "Otra", RunKind::Change, None)
-            .await
-            .unwrap();
+        let id2 = commands::start_run(
+            &env.manager,
+            &project_id,
+            "Otra",
+            RunKind::Change,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         env.manager.wait_idle_for_test(&id2).await;
         let view = commands::approval_view(&env.manager, &id2).await.unwrap();
         let view_json = serde_json::to_value(&view).unwrap();
@@ -1082,6 +1109,7 @@ mod tests {
             &added.project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
         )
         .await

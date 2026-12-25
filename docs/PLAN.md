@@ -323,9 +323,78 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 
 **Empaquetado** (`package-macos-app`, 25-12-2026): `scripts/package-macos.sh` construye, comprueba la firma y sustituye la app conservando solo la versión anterior. La firma es ad hoc y cubre el paquete entero. Sin comprobar: los avisos de permisos de macOS en pantalla. Developer ID y notarización quedan para cuando se decida distribuirla.
 
+### Fase 6 — Mejoras pedidas al probar la app
+
+**Primer cambio real en Ariadna** (25-12-2026): un desplegable para elegir el modelo de cada CLI. La rama contiene las dos tareas, la especificación y tests nuevos, y no toca nada ajeno a la petición. **Por mejorar:** la propuesta fijó tres nombres de modelos de Codex y avisó de que no estaban verificados; ninguno aparece en la lista de la CLI instalada. Los agentes no pueden comprobar datos externos, así que ese aviso debería destacar más al aprobar.
+
+Se añaden según las vas diciendo. El orden se decide al empezar cada una.
+
+#### 6.1 Skills y agentes, existentes y propios
+
+Cambios previstos: `add-skills`, `add-custom-agents`
+
+Hoy los agentes trabajan sin tus skills ni tus agentes: se desactivan a propósito para que nada ajeno cambie sus permisos ni contamine a los revisores. Se podrán usar, pero solo los que elijas.
+
+**Skills:** instrucciones especializadas, como diseño de interfaz o accesibilidad.
+
+- **De dónde salen:** las instaladas para Claude, Codex, Copilot y OpenCode, incluidas las de plugins; las del repositorio; y las que crees o importes en la app.
+- **Dónde se activan:** por proyecto y función (redactar, implementar, revisar), y se pueden cambiar en cada petición. La app puede sugerir cuáles encajan; decides tú.
+- **Cómo llegan al agente:** las entrega la app, no la CLI. Así una misma skill sirve con las cuatro CLI y el resto de tu configuración sigue desactivado.
+
+**Agentes:** un papel con nombre, instrucciones, CLI y modelo, y las skills que use.
+
+- Se pueden importar los que ya tengas o crearlos en la app.
+- Dos usos: sustituir a quien implementa, por ejemplo un especialista en interfaz para ciertas tareas, o añadir un revisor propio, por ejemplo de seguridad.
+- Los revisores de serie no se sustituyen; los tuyos se suman.
+
+**Reglas**
+
+- Una skill o un agente nunca da más permisos que su función: sin terminal, sin red y sin escribir fuera de la copia. Si una skill necesita ejecutar scripts u otras herramientas, la app avisa de qué parte no funcionará.
+- Antes de activar una se ve su contenido y su origen. Las del repositorio no se activan solas.
+- Cada ejecución guarda la versión exacta que usó. Si la skill cambia después, se avisa y no altera una ejecución en marcha.
+- Se muestra cuánto ocupa, porque cada skill gasta tokens en cada llamada.
+
+**Salida:** un cambio de interfaz en Ariadna hecho con una skill de diseño existente y revisado por un agente propio, con la misma skill funcionando en dos CLI distintas.
+
+#### 6.2 Subir la rama al entregar
+
+Cambio previsto: `add-branch-push`
+
+Al entregar, la app preguntará si quieres subir también la rama. Hoy solo la deja en tu repositorio y hay que hacer el push a mano.
+
+- La pregunta aparece con la rama ya entregada y enseña el remoto y el nombre de la rama. Se puede dejar para más tarde desde la misma pantalla.
+- Sube solo la rama `harness/<id>`: nunca la principal, nunca forzando y sin merge.
+- Lo hace la app con tu configuración de git, no un agente. Si falla (sesión, permisos, sin red, un *hook* que lo rechaza), la rama local queda intacta, se ve el motivo y se puede reintentar.
+- Después ofrece el enlace a la rama y a la página para abrir la *pull request*.
+- Sin remoto no se pregunta. Con varios, eliges tú.
+
+Al hacerlo hay que cambiar la regla «No hay push» de la sección 6, de `AGENTS.md` y de `change-run`: pasa a ser «ningún push sin tu confirmación».
+
+**Salida:** la siguiente rama de Ariadna se sube desde la app.
+
+#### 6.3 Responder a cada pregunta y elegir la rama
+
+Cambio: `add-answers-and-base-branch`
+
+En el segundo cambio de Ariadna se pidió en el texto partir de otra rama. La app no lo tuvo en cuenta, el agente no sabía de cuál partía y lo preguntó, y no había dónde contestarle. El cambio siguió desde `main`.
+
+- Cada cosa que el agente ha supuesto lleva su cuadro de respuesta. Con alguna respuesta escrita, el botón principal pasa a enviarlas y la propuesta se rehace con ellas.
+- La rama de partida se elige en la propia petición; por defecto, la del proyecto. Se ve siempre en la cabecera de la ejecución.
+- El agente sabe de qué rama parte. Si la petición nombra otra, la app lo avisa antes de empezar: en la prueba real, el agente no lo hizo.
+
+**Comprobado en la ventana** (25-12-2026, con Codex y Claude Sonnet): aviso de rama y cambio con un botón; ejecución desde la rama elegida; tres dudas con su cuadro; una respuesta que se conserva al salir y volver, y una propuesta rehecha con ella. Contradecía un documento y la propuesta lo señaló.
+
+#### 6.4 Pulido
+
+- Destacar al aprobar lo que la propuesta da por bueno sin haberlo comprobado.
+- Contar en el límite los tokens de las llamadas que fallan.
+- En la revisión completa, juntar los hallazgos repetidos.
+- Rechazar antes de revisar un requisito «modificado» o «retirado» que no existe en la especificación vigente. Hoy lo detectan los revisores y cuesta una vuelta.
+
 ### Futuro — Integraciones
 
 - Jira y Azure DevOps se conectan a `crates/work-items`, que normaliza título, descripción, tipo, enlaces y adjuntos.
+- Se empieza por Azure DevOps; Jira, después.
 - Primero, importar en modo lectura. Después, publicar comentarios y estados, siempre con confirmación.
 - También: creación de *pull requests*.
 
