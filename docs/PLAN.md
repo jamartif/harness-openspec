@@ -323,6 +323,8 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 
 **Empaquetado** (`package-macos-app`, 25-12-2026): `scripts/package-macos.sh` construye, comprueba la firma y sustituye la app conservando solo la versión anterior. La firma es ad hoc y cubre el paquete entero. Sin comprobar: los avisos de permisos de macOS en pantalla. Developer ID y notarización quedan para cuando se decida distribuirla.
 
+**Versiones** (`release-dmg`, 25-12-2026): al publicar una release en GitHub se construye el DMG, se comprueba y se adjunta con su SHA-256. La primera es la 1.0.0, solo para Apple Silicon y sin notarizar: macOS pide permitirla la primera vez.
+
 ### Fase 6 — Mejoras pedidas al probar la app
 
 **Primer cambio real en Ariadna** (25-12-2026): un desplegable para elegir el modelo de cada CLI. La rama contiene las dos tareas, la especificación y tests nuevos, y no toca nada ajeno a la petición. **Por mejorar:** la propuesta fijó tres nombres de modelos de Codex y avisó de que no estaban verificados; ninguno aparece en la lista de la CLI instalada. Los agentes no pueden comprobar datos externos, así que ese aviso debería destacar más al aprobar.
@@ -523,7 +525,7 @@ Terminado: `correct-failed-checks`
 
 #### Después
 
-- Publicar comentarios y estados, siempre con confirmación.
+- Publicar comentarios y estados, siempre con confirmación. Queda fuera de la 1.0.0: espera a que el usuario pruebe la lectura con una cuenta real.
 
 ## 8. Riesgos
 

@@ -6,6 +6,16 @@ A macOS desktop app that uses the agent CLIs installed on your machine and OpenS
 
 The app's interface is in Spanish. This document quotes its labels as they appear on screen, with a translation.
 
+## Install
+
+On a Mac with Apple Silicon:
+
+1. Download the `.dmg` from the [latest release](https://github.com/jamartif/harness-openspec/releases/latest), open it and drag the app to Applications.
+2. Open the app. It isn't notarized by Apple, so macOS blocks it the first time. If you trust this download, go to System Settings > Privacy & Security and choose **Open Anyway**.
+3. Install the CLIs you want to use, as described in [Pausing, data and requirements for running changes](#pausing-data-and-requirements-for-running-changes).
+
+Each release includes a `.sha256` file for checking the download with `shasum -a 256 -c`. There are no automatic updates.
+
 ## What it does today
 
 1. You add a folder that contains a git repository. The app reads its manifests and continuous integration setup, and suggests the setup commands and the checks (for example, `npm test`). You review and save them, along with the base branch and the model for each role, chosen from those each installed CLI offers. If a model supports several effort levels, you also choose how much it reasons.
@@ -140,6 +150,15 @@ To put it in another folder: `scripts/package-macos.sh --destino /Applications`.
 
 The signature is local (ad hoc): it works for your Mac, not for distributing the app. macOS may ask again for permission to access your folders after each update. Distributing it would require an Apple Developer account, Developer ID signing and notarization.
 
+### Publish a version
+
+1. Set the new version in `src-tauri/tauri.conf.json`, in the `Cargo.toml` files and in `ui/package.json`, update both lock files, and merge it into `main`.
+2. Publish a GitHub release whose tag is `v` followed by that version, for example `v1.0.0`.
+
+The [Release workflow](.github/workflows/release.yml) then builds the DMG, checks it and attaches it to the release, which takes several minutes. If the tag doesn't match the app's version, it fails without building anything. Draft releases don't trigger it.
+
+To build the DMG on your Mac: `scripts/build-dmg.sh v1.0.0 dist`.
+
 ## Test and check
 
 These are the same commands continuous integration runs, in the same order, plus the Tauri build. From the root:
@@ -224,5 +243,5 @@ fixtures/demo/     demo project without .git
 fixtures/README.md known tasks for the demo (in Spanish)
 openspec/          changes and specifications (in Spanish)
 docs/PLAN.md       application plan (in Spanish)
-scripts/           OpenSpec and EGM setup, and app packaging
+scripts/           OpenSpec and EGM setup, app packaging and DMG
 ```

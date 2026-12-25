@@ -1185,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "harness-agents"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ariadna-process",
  "futures",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "harness-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "futures",
  "harness-agents",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "harness-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "futures",
  "getrandom 0.4.4",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "harness-knowledge"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "harness-runner",
  "serde",
@@ -1256,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "harness-runner"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "serde",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "harness-skills"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1280,7 +1280,7 @@ dependencies = [
 
 [[package]]
 name = "harness-work-items"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "harness-runner",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "harness-workspace"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "harness-runner",
  "serde",
