@@ -1207,6 +1207,7 @@ dependencies = [
  "harness-agents",
  "harness-core",
  "harness-knowledge",
+ "harness-skills",
  "harness-workspace",
  "serde",
  "serde_json",

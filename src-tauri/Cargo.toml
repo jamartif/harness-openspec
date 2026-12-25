@@ -11,6 +11,7 @@ futures = "0.3"
 harness-agents = { path = "../crates/agents" }
 harness-core = { path = "../crates/core" }
 harness-knowledge = { path = "../crates/knowledge" }
+harness-skills = { path = "../crates/skills" }
 harness-workspace = { path = "../crates/workspace" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
