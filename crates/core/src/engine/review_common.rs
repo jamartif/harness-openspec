@@ -222,6 +222,22 @@ pub(super) fn filter_change_patch(patch: &str, change_id: &str) -> String {
     out
 }
 
+/// Bytes de las líneas añadidas de un parche, sin contar las cabeceras.
+pub(super) fn added_bytes(patch: &str) -> usize {
+    let mut in_content = false;
+    let mut total = 0;
+    for line in patch.split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            in_content = false;
+        } else if line.starts_with("@@ ") {
+            in_content = true;
+        } else if in_content && line.starts_with('+') {
+            total += line.len() - 1;
+        }
+    }
+    total
+}
+
 pub(super) fn previous_findings_markdown(findings: &[Finding]) -> String {
     let mut out = String::from("# Hallazgos de la revisión anterior\n\n");
     if findings.is_empty() {
@@ -641,6 +657,25 @@ pub(super) async fn run_reviewer_with_schema(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_bytes_no_cuenta_cabeceras_contexto_ni_borrados() {
+        let patch = concat!(
+            "diff --git a/x.md b/x.md\n",
+            "--- a/x.md\n",
+            "+++ b/x.md\n",
+            "@@ -1,3 +1,3 @@\n",
+            " igual\n",
+            "-viejo y largo\n",
+            "+nuevo\n",
+            "diff --git a/y.md b/y.md\n",
+            "--- /dev/null\n",
+            "+++ b/y.md\n",
+            "@@ -0,0 +1 @@\n",
+            "+++ suma\n",
+        );
+        assert_eq!(added_bytes(patch), "nuevo\n".len() + "++ suma\n".len());
+    }
 
     #[test]
     fn filter_change_patch_solo_deja_el_cambio_y_rutas_relativas() {

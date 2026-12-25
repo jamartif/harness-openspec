@@ -21,7 +21,7 @@ use crate::prompts::{
 };
 
 use super::review_common::{
-    collect_change_files, collect_code_files, filter_change_patch, prepare_folder,
+    added_bytes, collect_change_files, collect_code_files, filter_change_patch, prepare_folder,
     previous_findings_markdown, run_reviewer_with_schema, validation_files, write_review_file,
 };
 use super::skills;
@@ -43,6 +43,9 @@ struct Reviewer {
     agent: Option<RunAgent>,
     follow_up: bool,
 }
+
+/// Con más texto nuevo que esto, la propuesta se considera reescrita.
+const MAX_ADDED_PERCENT: usize = 60;
 
 struct FollowUp {
     findings: Vec<Finding>,
@@ -94,7 +97,7 @@ async fn follow_up_context(
     };
     let patch = filter_change_patch(&diff.patch, change_id);
     let current_bytes: usize = change_files.iter().map(|(_, bytes)| bytes.len()).sum();
-    if patch.len() > current_bytes {
+    if added_bytes(&patch) * 100 > current_bytes * MAX_ADDED_PERCENT {
         return Ok(None);
     }
     Ok(Some(FollowUp {

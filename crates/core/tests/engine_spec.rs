@@ -2673,11 +2673,11 @@ async fn fallo_al_calcular_la_diferencia_hace_revision_entera_y_avisa() {
 }
 
 #[tokio::test]
-async fn diferencia_mas_grande_que_la_propuesta_hace_revision_entera() {
+async fn propuesta_reescrita_casi_entera_hace_revision_entera() {
     let fixture = Fixture::with_config();
     let large = format!(
         "## Why\n\n{}\n",
-        "La propuesta anterior tenía muchísimo texto. ".repeat(200)
+        "La propuesta nueva lo explica todo de otra manera. ".repeat(200)
     );
     let first_design = review_json(
         "Hay un bloqueante.",
@@ -2685,8 +2685,8 @@ async fn diferencia_mas_grande_que_la_propuesta_hace_revision_entera() {
     );
     let id = queue_two_round_design(
         &fixture,
-        &large,
         "## Why\n\nCorta.\n",
+        &large,
         first_design,
         review_json("Bien.", vec![]),
     );
