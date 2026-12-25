@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { knownFix } from './checkFix';
 
 export type AgentId = 'claude' | 'codex' | 'copilot' | 'opencode';
 
@@ -58,6 +59,7 @@ export type CliModels = {
 export type Check = {
   name: string;
   command: string;
+  fix?: string;
 };
 
 export type ProjectConfig = {
@@ -844,7 +846,15 @@ export async function projectBranches(id: string): Promise<ProjectBranches> {
 }
 
 export async function suggestCommands(id: string): Promise<CommandSuggestion> {
-  return call<CommandSuggestion>('suggest_commands', { id });
+  const suggestion = await call<CommandSuggestion>('suggest_commands', { id });
+  return {
+    ...suggestion,
+    checks: suggestion.checks.map((check) => {
+      if (typeof check.fix === 'string' && check.fix.trim() !== '') return check;
+      const fix = knownFix(check.command);
+      return fix === null ? check : { ...check, fix };
+    }),
+  };
 }
 
 export async function checkDocuments(

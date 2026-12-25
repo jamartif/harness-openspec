@@ -1,4 +1,5 @@
 import type { Check } from './api';
+import { knownFix } from './checkFix';
 
 export type CommandSuggestion = {
   setup: string[];
@@ -30,10 +31,14 @@ export function mergeSuggestions(
   suggestion: CommandSuggestion,
 ): MergeSuggestionsResult {
   const setup = [...current.setup];
-  const checks = current.checks.map((check) => ({
-    name: check.name,
-    command: check.command,
-  }));
+  const checks = current.checks.map((check) => {
+    const copy: Check = {
+      name: check.name,
+      command: check.command,
+    };
+    if (typeof check.fix === 'string') copy.fix = check.fix;
+    return copy;
+  });
 
   const seenSetup = new Set(
     setup.map((command) => command.trim()).filter((command) => command !== ''),
@@ -67,7 +72,11 @@ export function mergeSuggestions(
     offered += 1;
     if (seenCommands.has(trimmedCommand)) continue;
     const name = freeCheckName(check.name, usedNames);
-    checks.push({ name, command });
+    const fix =
+      typeof check.fix === 'string' && check.fix.trim() !== ''
+        ? check.fix
+        : knownFix(command);
+    checks.push(fix === null ? { name, command } : { name, command, fix });
     seenCommands.add(trimmedCommand);
     if (name !== '') usedNames.add(name);
     added += 1;

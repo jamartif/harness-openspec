@@ -1544,3 +1544,170 @@ describe('ProjectSettings: refuerzo y límite de tokens', () => {
       .toBeInTheDocument();
   });
 });
+
+describe('ProjectSettings: orden de arreglo', () => {
+  it('muestra el campo bajo cada comprobación y guarda el arreglo', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      config: makeConfig({
+        checks: [{ name: 'formato', command: 'cargo fmt --all --check' }],
+      }),
+    });
+    updateProjectMock.mockImplementation(async (value: Project) => value);
+
+    await renderSettings(project);
+    const fix = screen.getByLabelText('Orden para arreglarla (opcional)');
+    expect(fix).toHaveValue('');
+
+    await user.type(fix, 'cargo fmt --all');
+    expect(screen.getByText('Hay cambios sin guardar')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(updateProjectMock).toHaveBeenCalledTimes(1));
+    expect(updateProjectMock.mock.calls[0][0].config.checks).toEqual([
+      {
+        name: 'formato',
+        command: 'cargo fmt --all --check',
+        fix: 'cargo fmt --all',
+      },
+    ]);
+  });
+
+  it('omite al guardar un arreglo vacío o en blanco', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      config: makeConfig({
+        checks: [
+          {
+            name: 'formato',
+            command: 'cargo fmt --all --check',
+            fix: 'cargo fmt --all',
+          },
+        ],
+      }),
+    });
+    updateProjectMock.mockImplementation(async (value: Project) => value);
+
+    await renderSettings(project);
+    const fix = screen.getByLabelText('Orden para arreglarla (opcional)');
+    expect(fix).toHaveValue('cargo fmt --all');
+
+    await user.clear(fix);
+    await user.type(fix, '   ');
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(updateProjectMock).toHaveBeenCalledTimes(1));
+    const checks = updateProjectMock.mock.calls[0][0].config.checks;
+    expect(checks).toEqual([
+      { name: 'formato', command: 'cargo fmt --all --check' },
+    ]);
+    expect('fix' in checks[0]).toBe(false);
+  });
+
+  it('ofrece usar el arreglo reconocido solo con el campo vacío y enfoca al rellenarlo', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        checks: [
+          { name: 'formato', command: 'cargo fmt --all --check' },
+          { name: 'tests', command: 'npm test' },
+        ],
+      }),
+    });
+
+    await renderSettings(project);
+    expect(
+      screen.getAllByRole('button', { name: /^Usar «/ }),
+    ).toHaveLength(1);
+    const use = screen.getByRole('button', {
+      name: 'Usar «cargo fmt --all»',
+    });
+    const fix = screen.getAllByLabelText('Orden para arreglarla (opcional)')[0];
+    await user.click(use);
+
+    expect(fix).toHaveValue('cargo fmt --all');
+    await waitFor(() => expect(fix).toHaveFocus());
+    expect(
+      screen.queryByRole('button', { name: 'Usar «cargo fmt --all»' }),
+    ).not.toBeInTheDocument();
+
+    await user.clear(fix);
+    expect(
+      screen.getByRole('button', { name: 'Usar «cargo fmt --all»' }),
+    ).toBeInTheDocument();
+  });
+
+  it('al detectar comandos conserva el arreglo existente y completa el de los formateadores', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        checks: [
+          {
+            name: 'lint',
+            command: 'npm run lint',
+            fix: 'npm run lint --fix',
+          },
+        ],
+      }),
+    });
+    suggestCommandsMock.mockResolvedValueOnce({
+      setup: [],
+      checks: [
+        { name: 'formato', command: 'cargo fmt --all --check' },
+        { name: 'tests', command: 'cargo test' },
+      ],
+    });
+
+    await renderSettings(project);
+    await user.click(screen.getByRole('button', { name: 'Detectar comandos' }));
+    expect(
+      await screen.findByText(
+        'Comandos detectados en el repositorio. Revísalos y guarda.',
+      ),
+    ).toBeInTheDocument();
+
+    const fixes = screen.getAllByLabelText('Orden para arreglarla (opcional)');
+    expect(fixes[0]).toHaveValue('npm run lint --fix');
+    expect(fixes[1]).toHaveValue('cargo fmt --all');
+    expect(fixes[2]).toHaveValue('');
+    expect(updateProjectMock).not.toHaveBeenCalled();
+  });
+
+  it('muestra y enfoca el error del arreglo y lo limpia al editar', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      config: makeConfig({
+        checks: [{ name: 'formato', command: 'cargo fmt --all --check' }],
+      }),
+    });
+    updateProjectMock.mockRejectedValueOnce({
+      code: 'invalid',
+      message: 'Revisa los campos marcados.',
+      fields: {
+        'checks.0.fix': 'La orden de arreglo no puede tener saltos de línea.',
+      },
+    });
+
+    await renderSettings(project);
+    const fix = screen.getByLabelText('Orden para arreglarla (opcional)');
+    await user.type(fix, 'cargo');
+    await user.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    const error = await screen.findByText(
+      'La orden de arreglo no puede tener saltos de línea.',
+    );
+    expect(fix).toHaveAttribute('aria-invalid', 'true');
+    expect(fix).toHaveAttribute('aria-describedby', error.id);
+    await waitFor(() => expect(fix).toHaveFocus());
+
+    await user.type(fix, ' fmt --all');
+    expect(
+      screen.queryByText(
+        'La orden de arreglo no puede tener saltos de línea.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(fix).not.toHaveAttribute('aria-invalid');
+  });
+});

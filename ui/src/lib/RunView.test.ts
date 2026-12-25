@@ -4430,3 +4430,175 @@ describe('RunView: propuesta sin revisar', () => {
     expect(decideRunMock.mock.calls[0][1]).not.toHaveProperty('skipReview');
   });
 });
+
+describe('RunView: ayuda tras fallo de comprobaciones', () => {
+  function failedAttemptDetails(options: {
+    detail?: string;
+    lastFailure?: string | null;
+    checks?: Run['project']['checks'];
+    tokenLimit?: boolean;
+  } = {}): RunDetails {
+    const detail = options.detail ?? 'formato:\nDiff in src/lib.rs';
+    const lastFailure =
+      options.lastFailure === undefined ? detail : options.lastFailure;
+    return makeRunDetails({
+      run: makeRun({
+        id: 'r1',
+        phase: { name: 'needsHelp' },
+        project: makeConfig({
+          checks: options.checks ?? [
+            { name: 'formato', command: 'cargo fmt --all --check' },
+          ],
+        }),
+        change: makeChange(1, {
+          tasks: [
+            {
+              title: 'Tarea 1',
+              instructions: 'Instrucciones de la tarea 1',
+              files: ['src/t1.ts'],
+              commit: null,
+              lastFailure,
+            },
+          ],
+        }),
+        help: {
+          reason: 'La tarea 1 falló en el segundo intento',
+          detail,
+          resumePhase: { name: 'implementing', task: 0, attempt: 1 },
+          tokenLimit: options.tokenLimit === true,
+        },
+      }),
+      working: false,
+    });
+  }
+
+  it('conserva lo hecho y propone añadir el arreglo de las comprobaciones que fallan', async () => {
+    getRunMock.mockResolvedValueOnce(
+      failedAttemptDetails({
+        checks: [
+          { name: 'formato', command: 'cargo fmt --all --check' },
+          {
+            name: 'ui',
+            command: 'cd ui && npx prettier --check .',
+          },
+          {
+            name: 'estilo',
+            command: 'black --check .',
+            fix: 'black --quiet .',
+          },
+          { name: 'tests', command: 'cargo test' },
+        ],
+        detail:
+          'formato:\nDiff in src/lib.rs\n\nui:\n[error] .\n\nestilo:\nmal\n\ntests:\nfallo',
+      }),
+    );
+
+    renderRun();
+
+    expect(
+      await screen.findByText('Se conserva lo hecho en esta tarea.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'La app puede arreglar «formato» sin agente: añade «cargo fmt --all» en Configuración, en esa comprobación, y pulsa Reintentar.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'La app puede arreglar «ui» sin agente: añade «cd ui && npx prettier --write .» en Configuración, en esa comprobación, y pulsa Reintentar.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/^La app puede arreglar/),
+    ).toHaveLength(2);
+  });
+
+  it('solo reconoce el nombre que ocupa una línea exacta con dos puntos', async () => {
+    getRunMock.mockResolvedValueOnce(
+      failedAttemptDetails({
+        checks: [
+          { name: 'formato', command: 'cargo fmt --all --check' },
+          { name: 'otro', command: 'cargo fmt --all --check' },
+        ],
+        detail:
+          'formato: hay diff\n\notro\n\nformato extra:\nOtro fallo.',
+      }),
+    );
+
+    renderRun();
+
+    expect(
+      await screen.findByText('Se conserva lo hecho en esta tarea.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/^La app puede arreglar/),
+    ).not.toBeInTheDocument();
+  });
+
+  it('no lo dice cuando la ayuda viene de un error del agente', async () => {
+    getRunMock.mockResolvedValueOnce(
+      failedAttemptDetails({
+        detail: 'El agente agotó el tiempo límite',
+        lastFailure: 'formato:\nDiff in src/lib.rs',
+      }),
+    );
+
+    renderRun();
+
+    expect(
+      await screen.findByText('El agente agotó el tiempo límite'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Se conserva lo hecho en esta tarea.'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/^La app puede arreglar/),
+    ).not.toBeInTheDocument();
+  });
+
+  it('no lo dice cuando la ayuda viene del límite de tokens', async () => {
+    getRunMock.mockResolvedValueOnce(
+      failedAttemptDetails({
+        detail: 'formato:\nDiff in src/lib.rs',
+        tokenLimit: true,
+      }),
+    );
+
+    renderRun();
+
+    expect(
+      await screen.findByRole('heading', {
+        name: 'La tarea 1 falló en el segundo intento',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Se conserva lo hecho en esta tarea.'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/^La app puede arreglar/),
+    ).not.toBeInTheDocument();
+  });
+
+  it('no propone arreglo cuando la comprobación ya lo tiene', async () => {
+    getRunMock.mockResolvedValueOnce(
+      failedAttemptDetails({
+        checks: [
+          {
+            name: 'formato',
+            command: 'cargo fmt --all --check',
+            fix: 'cargo fmt --all',
+          },
+        ],
+      }),
+    );
+
+    renderRun();
+
+    expect(
+      await screen.findByText('Se conserva lo hecho en esta tarea.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/^La app puede arreglar/),
+    ).not.toBeInTheDocument();
+  });
+});

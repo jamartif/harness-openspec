@@ -54,6 +54,7 @@
   import Track from './Track.svelte';
   import WorkSummary from './WorkSummary.svelte';
   import { agentTaskText } from './agents';
+  import { knownFix } from './checkFix';
   import { parseDiff } from './diff';
   import { duration, relativeTime } from './format';
   import { clearAnswers, loadAnswers, saveAnswers } from './answers';
@@ -273,6 +274,35 @@
     return run.phase;
   });
 
+  const failedAttemptHelp = $derived.by(() => {
+    if (!run || run.phase.name !== 'needsHelp') return false;
+    const help = run.help;
+    if (!help || help.tokenLimit === true) return false;
+    const phase = help.resumePhase;
+    if (phase.name !== 'implementing') return false;
+    const task = run.change?.tasks[phase.task];
+    return (
+      task !== undefined &&
+      typeof task.lastFailure === 'string' &&
+      task.lastFailure === help.detail
+    );
+  });
+
+  const fixableChecks = $derived.by(() => {
+    if (!run || !failedAttemptHelp) return [];
+    const detail = run.help?.detail ?? '';
+    const lines = new Set(detail.split(/\r?\n/));
+    const result: Array<{ name: string; fix: string }> = [];
+    for (const check of run.project.checks) {
+      if (!lines.has(`${check.name}:`)) continue;
+      if (typeof check.fix === 'string' && check.fix.trim() !== '') continue;
+      const fix = knownFix(check.command);
+      if (fix === null) continue;
+      result.push({ name: check.name, fix });
+    }
+    return result;
+  });
+
   function afterSpec(phase: Phase | null): boolean {
     if (!phase) return false;
     switch (phase.name) {
@@ -472,7 +502,24 @@
       run.phase.name === 'awaitingSpec' ||
       run.phase.name === 'awaitingResult';
 
-    if (run.phase.name === 'awaitingScope') {
+    if (run.phase.name === 'needsHelp') {
+      if (failedAttemptHelp) {
+        list.push({
+          key: 'keep-edits',
+          tone: 'info',
+          text: 'Se conserva lo hecho en esta tarea.',
+          role: 'status',
+        });
+        fixableChecks.forEach((entry, index) => {
+          list.push({
+            key: `fix-help-${index}`,
+            tone: 'info',
+            text: `La app puede arreglar «${entry.name}» sin agente: añade «${entry.fix}» en Configuración, en esa comprobación, y pulsa Reintentar.`,
+            role: 'status',
+          });
+        });
+      }
+    } else if (run.phase.name === 'awaitingScope') {
       if (staleNotice) {
         list.push({
           key: 'stale',

@@ -53,10 +53,22 @@ export function cloneModels(models: Models): Models {
 }
 
 export function cloneChecks(checks: Check[]): Check[] {
-  return checks.map((check) => ({
-    name: check.name,
-    command: check.command,
-  }));
+  return checks.map((check) => {
+    const copy: Check = {
+      name: check.name,
+      command: check.command,
+    };
+    if (typeof check.fix === 'string' && check.fix.trim() !== '') {
+      copy.fix = check.fix;
+    }
+    return copy;
+  });
+}
+
+function fixSignature(check: Check): string | null {
+  return typeof check.fix === 'string' && check.fix.trim() !== ''
+    ? check.fix
+    : null;
 }
 
 export function minutesFromSeconds(seconds: number): string {
@@ -159,8 +171,10 @@ export function parseForm(value: unknown): ConfigFormState | null {
     baseBranch: value.baseBranch,
     setup: [...value.setup],
     checks: value.checks.map((item) => {
-      const check = item as { name: string; command: string };
-      return { name: check.name, command: check.command };
+      const check = item as { name: string; command: string; fix?: unknown };
+      const copy: Check = { name: check.name, command: check.command };
+      if (typeof check.fix === 'string') copy.fix = check.fix;
+      return copy;
     }),
     timeoutMinutes: value.timeoutMinutes,
     documents,
@@ -211,6 +225,7 @@ export function formSignature(form: ConfigFormState): string {
     checks: form.checks.map((check) => ({
       name: check.name,
       command: check.command,
+      fix: fixSignature(check),
     })),
     checkTimeoutSecs: secondsFromMinutes(form.timeoutMinutes),
     documents: form.documents,
@@ -233,6 +248,7 @@ export function projectSignature(source: Project): string {
     checks: source.config.checks.map((check) => ({
       name: check.name,
       command: check.command,
+      fix: fixSignature(check),
     })),
     checkTimeoutSecs: source.config.checkTimeoutSecs,
     documents: Array.isArray(source.config.documents)
