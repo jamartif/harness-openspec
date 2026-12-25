@@ -433,13 +433,21 @@ En Ariadna se esperaban unos 3 minutos de comprobaciones antes de que empezara e
 
 **Comprobado en la ventana** (25-12-2026, con Claude Sonnet y una comprobación de 45 segundos): redacción y comprobaciones a la vez, pausa sin procesos ni copias sueltas, continuación, y un bug que sigue comprobando antes. **Sin medir** todavía en una petición real de Ariadna.
 
-#### 6.8 Siguientes mejoras
+#### 6.8 Descartar hallazgos
+
+Terminado: `dismiss-findings`
+
+Mientras se espera la decisión, cada hallazgo tiene «No es un problema», en «Revisión» y al pedir cambios. Lo descartado deja de contar, los revisores de las rondas siguientes saben que no deben repetirlo y, si alguno lo repite, aparece ya descartado. Queda en «Descartados», donde se puede deshacer. Si un aviso menor descartado vuelve como bloqueante, sí se muestra. Vale solo para esa petición y esa etapa.
+
+**Comprobado en la ventana** (25-12-2026): descartar y deshacer en la propuesta, descartar en el resultado, y una ronda real en la que los tres revisores recibieron lo descartado y ninguno lo repitió. Es una sola ronda: no demuestra que nunca vuelva.
+
+#### 6.9 Siguientes mejoras
 
 Salen de las tres primeras peticiones reales, en este orden:
 
-1. Descartar un hallazgo («No es un problema») para que no vuelva en la siguiente ronda.
-2. Rehacer la propuesta sin revisarla otra vez cuando el cambio es pequeño.
-3. Ver lo gastado y lo que suele costar otra ronda al pedir cambios.
+1. Rehacer la propuesta sin revisarla otra vez cuando el cambio es pequeño.
+2. Ver lo gastado y lo que suele costar otra ronda al pedir cambios.
+3. Crear la pull request desde la app después del push, con confirmación.
 
 ### Fase 7 — Integraciones
 
