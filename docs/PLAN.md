@@ -380,7 +380,14 @@ En el segundo cambio de Ariadna se pidió en el texto partir de otra rama. La ap
 
 - Cada cosa que el agente ha supuesto lleva su cuadro de respuesta. Con alguna respuesta escrita, el botón principal pasa a enviarlas y la propuesta se rehace con ellas.
 - La rama de partida se elige en la propia petición; por defecto, la del proyecto. Se ve siempre en la cabecera de la ejecución.
-- El agente sabe de qué rama parte y avisa si la petición habla de otra.
+- El agente sabe de qué rama parte. Si la petición nombra otra, la app lo avisa antes de empezar: en la prueba real, el agente no lo hizo.
+
+#### 6.4 Pulido
+
+- Destacar al aprobar lo que la propuesta da por bueno sin haberlo comprobado.
+- Contar en el límite los tokens de las llamadas que fallan.
+- En la revisión completa, juntar los hallazgos repetidos.
+- Rechazar antes de revisar un requisito «modificado» o «retirado» que no existe en la especificación vigente. Hoy lo detectan los revisores y cuesta una vuelta.
 
 ### Futuro — Integraciones
 

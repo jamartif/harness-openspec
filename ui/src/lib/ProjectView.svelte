@@ -8,6 +8,7 @@
     type Project,
     type RunSummary,
   } from './api';
+  import { otherBranchMentioned } from './branches';
   import {
     clearRequestBranchDraft,
     clearRequestDepthDraft,
@@ -114,7 +115,7 @@
   const branchOptions = $derived([
     ...new Set([project.config.baseBranch, ...branches]),
   ]);
-  const requestBranch = $derived(
+  const requestBranch: string = $derived(
     branchOptions.includes(chosenBranch)
       ? chosenBranch
       : project.config.baseBranch,
@@ -147,6 +148,11 @@
       // Sin la lista se ofrece solo la de la configuración.
     }
   }
+
+  // La app no cambia de rama por lo que diga el texto: lo avisa antes de empezar.
+  const mentionedBranch = $derived(
+    otherBranchMentioned(requestText, branchOptions, requestBranch),
+  );
 
   function updateRequest(value: string) {
     requestText = value;
@@ -260,6 +266,17 @@
       onkeydown={handleRequestKeydown}
       aria-describedby="request-cmd-hint"
     ></textarea>
+    {#if mentionedBranch}
+      <div class="notice warning branch-mismatch" role="status">
+        <p>
+          Tu petición nombra la rama <strong>{mentionedBranch}</strong>, pero
+          partirá de <strong>{requestBranch}</strong>.
+        </p>
+        <button type="button" onclick={() => updateBranch(mentionedBranch)}>
+          Partir de la que nombras
+        </button>
+      </div>
+    {/if}
     {#if requestError}
       <p class="notice error request-error" role="alert">{requestError}</p>
     {/if}
@@ -599,6 +616,20 @@
     padding: 0 6px;
     color: var(--tenue);
     font-size: 12.5px;
+  }
+
+  .branch-mismatch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  .branch-mismatch p {
+    flex: 1 1 16rem;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 
   .branch-field {

@@ -19,6 +19,10 @@ The system SHALL iniciar una ejecución con el texto del usuario y la configurac
 - **WHEN** el usuario elige en la petición una rama distinta de la del proyecto
 - **THEN** la ejecución parte de ella y la configuración del proyecto no cambia
 
+#### Scenario: La petición nombra otra rama
+- **WHEN** el texto nombra una rama local distinta de la elegida y no nombra la elegida
+- **THEN** se avisa antes de empezar de cuál va a partir y se puede cambiar a la nombrada
+
 #### Scenario: La rama elegida ya no existe
 - **WHEN** se envía la petición con una rama que se ha borrado
 - **THEN** no se inicia, se explica y el texto escrito se conserva

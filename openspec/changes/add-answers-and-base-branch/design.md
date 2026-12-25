@@ -49,6 +49,8 @@
 - Cabecera de la ejecución: «Cambio en Ariadna desde `main`, pedido hace 6 minutos». Un nombre de rama largo se corta con puntos suspensivos y se lee entero en `title`.
 - El pie de la petición debe seguir cabiendo sin desplazamiento horizontal a 640 px de ancho.
 
+- `ui/src/lib/branches.ts` busca en el texto el nombre de otra rama local y avisa bajo la petición, con un botón para partir de ella. No impide empezar. Se añadió tras el recorrido real: con la rama en el prompt, el agente no avisó de la diferencia.
+
 ## Descartado
 
 - Deducir la rama del texto de la petición: es ambiguo y un error pasa desapercibido.

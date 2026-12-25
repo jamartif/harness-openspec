@@ -809,6 +809,36 @@ describe('ProjectView: rama de partida', () => {
     );
   });
 
+  it('avisa si la petición nombra otra rama y deja cambiar a ella', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1' });
+    projectBranchesMock.mockResolvedValueOnce({
+      branches: ['main', 'feature/x'],
+    });
+    renderView({ project });
+    const select = screen.getByLabelText('Partir de') as HTMLSelectElement;
+    await waitFor(() => expect(select.options).toHaveLength(2));
+
+    await user.type(
+      screen.getByLabelText('¿Qué quieres cambiar?'),
+      'Usa la rama feature/x',
+    );
+    expect(
+      screen
+        .getByRole('button', { name: 'Partir de la que nombras' })
+        .closest('[role="status"]'),
+    ).toHaveTextContent(
+      'Tu petición nombra la rama feature/x, pero partirá de main.',
+    );
+    await user.click(
+      screen.getByRole('button', { name: 'Partir de la que nombras' }),
+    );
+    expect(select).toHaveValue('feature/x');
+    expect(
+      screen.queryByRole('button', { name: 'Partir de la que nombras' }),
+    ).not.toBeInTheDocument();
+  });
+
   it('vuelve a la del proyecto si la rama guardada ya no existe', async () => {
     const user = userEvent.setup();
     const project = makeProject({ id: 'p1' });
