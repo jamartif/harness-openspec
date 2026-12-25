@@ -317,6 +317,116 @@ describe('SpecDecision: hallazgos marcados', () => {
     );
   });
 
+  it('indica desde qué ronda está pendiente un hallazgo y conserva lo marcado aunque cambie since', async () => {
+    const user = userEvent.setup();
+    const onRequestChanges = vi.fn().mockResolvedValue(true);
+    const makePendingView = (since: number): ApprovalView => {
+      const view = makeView();
+      view.run.specReviews = [
+        {
+          kind: 'design',
+          round: 3,
+          summary: 'Resumen',
+          findings: [
+            {
+              blocking: false,
+              quote: 'cita A',
+              problem: 'problema A',
+              suggestion: 'haz A',
+              since,
+            },
+            {
+              blocking: true,
+              quote: 'cita B',
+              problem: 'problema B',
+              suggestion: '',
+            },
+          ],
+        },
+      ];
+      return view;
+    };
+
+    const first = render(SpecDecision, {
+      view: makePendingView(1),
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+    await open(user);
+    expect(screen.getByText('Pendiente desde la ronda 1')).toBeInTheDocument();
+    expect(screen.getAllByText(/Pendiente desde la ronda/)).toHaveLength(1);
+    await user.click(screen.getByRole('checkbox', { name: /problema A/ }));
+    first.unmount();
+
+    render(SpecDecision, {
+      view: makePendingView(2),
+      onApprove: vi.fn(),
+      onRequestChanges,
+    });
+    await open(user);
+    expect(screen.getByText('Pendiente desde la ronda 2')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /problema A/ })).toBeChecked();
+  });
+
+  it('en un grupo pendiente indica el since más bajo', async () => {
+    const user = userEvent.setup();
+    const view = makeView();
+    const runAgent = (id: string, name: string): RunAgent => ({
+      id,
+      name,
+      kind: 'reviewer',
+      paths: [],
+      stages: ['spec'],
+      choice: null,
+      skills: [],
+      hash: `h-${id}`,
+    });
+    view.run.agents = [runAgent('g1', 'Seguridad'), runAgent('g2', 'Rendimiento')];
+    const quote = 'El envío es gratis a partir de 50 €';
+    const problem = 'problema compartido entre revisores';
+    view.run.specReviews = [
+      {
+        kind: 'custom',
+        agent: 'g1',
+        round: 3,
+        summary: 'Seguridad',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem,
+            suggestion: '',
+            since: 2,
+          },
+        ],
+      },
+      {
+        kind: 'custom',
+        agent: 'g2',
+        round: 3,
+        summary: 'Rendimiento',
+        findings: [
+          {
+            blocking: false,
+            quote,
+            problem,
+            suggestion: '',
+            since: 1,
+          },
+        ],
+      },
+    ];
+
+    render(SpecDecision, {
+      view,
+      onApprove: vi.fn(),
+      onRequestChanges: vi.fn(),
+    });
+    await open(user);
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    expect(screen.getByText('Pendiente desde la ronda 1')).toBeInTheDocument();
+  });
+
   it('sin hallazgos solo ofrece el comentario', async () => {
     const user = userEvent.setup();
     render(SpecDecision, {

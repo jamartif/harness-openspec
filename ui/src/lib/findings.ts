@@ -368,6 +368,16 @@ export function groupFindings(entries: SourcedFinding[]): GroupedFinding[] {
       blocking: group.blocking,
       suggestion,
     };
+    if (group.members.length > 1) {
+      const sinces = group.members
+        .map((member) => member.finding.since)
+        .filter((since): since is number => since !== undefined);
+      if (sinces.length > 0) {
+        output.since = Math.min(...sinces);
+      } else {
+        delete output.since;
+      }
+    }
     const source = (representative.finding as KeyedFinding)[FINDING_SOURCE_KEY];
     if (source !== undefined) {
       Object.defineProperty(output, FINDING_SOURCE_KEY, {

@@ -403,6 +403,14 @@ export type Finding = {
   quote: string;
   problem: string;
   suggestion: string;
+  since?: number;
+};
+
+export type ResolvedFinding = {
+  problem: string;
+  blocking: boolean;
+  since: number;
+  note: string;
 };
 
 export type ReviewKind =
@@ -419,6 +427,8 @@ export type Review = {
   summary: string;
   findings: Finding[];
   agent?: string | null;
+  commit?: string;
+  resolved?: ResolvedFinding[];
 };
 
 export type Task = {

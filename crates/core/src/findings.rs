@@ -1,13 +1,13 @@
 //! Validación de hallazgos de revisión, tests modificados y archivos de entorno.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use harness_workspace::{ChangeStatus, ChangedFile};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::model::Finding;
+use crate::model::{Finding, ResolvedFinding};
 
 /// Respuesta de un revisor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +15,17 @@ use crate::model::Finding;
 pub struct ReviewOutput {
     pub summary: String,
     pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Vec<PreviousAnswer>>,
+}
+
+/// Respuesta del revisor de seguimiento sobre un hallazgo anterior.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreviousAnswer {
+    pub number: usize,
+    pub resolved: bool,
+    pub note: String,
 }
 
 /// Esquema JSON estricto de la respuesta de un revisor.
@@ -44,6 +55,35 @@ pub fn review_schema() -> Value {
     })
 }
 
+/// Esquema del revisor de seguimiento: el de siempre más `previous`.
+pub fn follow_up_schema() -> Value {
+    let mut schema = review_schema();
+    schema["required"]
+        .as_array_mut()
+        .expect("el esquema de revisión tiene required")
+        .push(json!("previous"));
+    schema["properties"]
+        .as_object_mut()
+        .expect("el esquema de revisión tiene properties")
+        .insert(
+            "previous".to_owned(),
+            json!({
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["number", "resolved", "note"],
+                    "properties": {
+                        "number": { "type": "integer" },
+                        "resolved": { "type": "boolean" },
+                        "note": { "type": "string" }
+                    }
+                }
+            }),
+        );
+    schema
+}
+
 /// Aplica la regla de citas: un bloqueante sin cita válida pasa a menor.
 pub fn validate_findings(output: &ReviewOutput, files: &[(String, String)]) -> Vec<Finding> {
     let normalized_files: Vec<String> = files
@@ -56,12 +96,87 @@ pub fn validate_findings(output: &ReviewOutput, files: &[(String, String)]) -> V
         .iter()
         .map(|finding| {
             let mut validated = finding.clone();
+            validated.since = None;
             if validated.blocking && !quote_is_valid(&validated.quote, &normalized_files) {
                 validated.blocking = false;
             }
             validated
         })
         .collect()
+}
+
+/// Combina los hallazgos nuevos de una revisión de seguimiento con los anteriores.
+pub fn apply_follow_up(
+    new_findings: &[Finding],
+    previous_findings: &[Finding],
+    previous_round: u8,
+    previous: &[PreviousAnswer],
+) -> (Vec<Finding>, Vec<ResolvedFinding>) {
+    let mut answers: HashMap<usize, Vec<&PreviousAnswer>> = HashMap::new();
+    for answer in previous {
+        if answer.number >= 1 && answer.number <= previous_findings.len() {
+            answers.entry(answer.number).or_default().push(answer);
+        }
+    }
+
+    let mut resolved = Vec::new();
+    let mut open: Vec<&Finding> = Vec::new();
+    for (index, finding) in previous_findings.iter().enumerate() {
+        let Some(items) = answers.get(&(index + 1)) else {
+            open.push(finding);
+            continue;
+        };
+        let resolves = items.iter().any(|answer| answer.resolved);
+        let keeps_open = items.iter().any(|answer| !answer.resolved);
+        if resolves && !keeps_open {
+            let note = items
+                .iter()
+                .find(|answer| !answer.note.trim().is_empty())
+                .map(|answer| answer.note.clone())
+                .unwrap_or_default();
+            resolved.push(ResolvedFinding {
+                problem: finding.problem.clone(),
+                blocking: finding.blocking,
+                since: finding.since.unwrap_or(previous_round),
+                note,
+            });
+        } else {
+            open.push(finding);
+        }
+    }
+
+    let mut findings = Vec::with_capacity(new_findings.len() + open.len());
+    let mut consumed = vec![false; open.len()];
+    for new_finding in new_findings {
+        let mut merged = new_finding.clone();
+        merged.since = None;
+        let mut matched_since: Option<u8> = None;
+        let mut matched_blocking = merged.blocking;
+        for (position, finding) in open.iter().enumerate() {
+            if consumed[position] || !same_finding(finding, new_finding) {
+                continue;
+            }
+            consumed[position] = true;
+            matched_blocking = matched_blocking || finding.blocking;
+            let since = finding.since.unwrap_or(previous_round);
+            matched_since = Some(matched_since.map_or(since, |current| current.min(since)));
+        }
+        if let Some(since) = matched_since {
+            merged.since = Some(since);
+        }
+        merged.blocking = matched_blocking;
+        findings.push(merged);
+    }
+    for (position, finding) in open.into_iter().enumerate() {
+        if consumed[position] {
+            continue;
+        }
+        let mut kept = finding.clone();
+        kept.since = Some(finding.since.unwrap_or(previous_round));
+        findings.push(kept);
+    }
+
+    (findings, resolved)
 }
 
 pub(crate) fn quote_is_valid(quote: &str, normalized_files: &[String]) -> bool {
@@ -423,6 +538,7 @@ mod tests {
             quote: quote.to_owned(),
             problem: "Problema".to_owned(),
             suggestion: "Arreglo".to_owned(),
+            since: None,
         }
     }
 
@@ -470,6 +586,282 @@ mod tests {
             "summary": "x", "findings": [], "extra": 1
         }))
         .is_err());
+        let with_previous: ReviewOutput = serde_json::from_value(json!({
+            "summary": "x",
+            "findings": [],
+            "previous": [{"number": 1, "resolved": true, "note": "Ya está"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            with_previous.previous,
+            Some(vec![PreviousAnswer {
+                number: 1,
+                resolved: true,
+                note: "Ya está".to_owned(),
+            }])
+        );
+    }
+
+    #[test]
+    fn follow_up_schema_es_el_de_siempre_mas_previous() {
+        let base = review_schema();
+        let schema = follow_up_schema();
+        assert_eq!(
+            schema["properties"]["findings"],
+            base["properties"]["findings"]
+        );
+        assert_eq!(schema["additionalProperties"], false);
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert_eq!(required, vec!["summary", "findings", "previous"]);
+        let previous = &schema["properties"]["previous"];
+        assert_eq!(previous["type"], "array");
+        let item = &previous["items"];
+        assert_eq!(item["type"], "object");
+        assert_eq!(item["additionalProperties"], false);
+        let item_required: Vec<&str> = item["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert_eq!(item_required, vec!["number", "resolved", "note"]);
+        assert_eq!(item["properties"]["number"]["type"], "integer");
+        assert_eq!(item["properties"]["resolved"]["type"], "boolean");
+        assert_eq!(item["properties"]["note"]["type"], "string");
+    }
+
+    #[test]
+    fn validate_findings_descarta_since_que_envia_el_modelo() {
+        let files = vec![(
+            "a.md".to_owned(),
+            "aquí hay un texto suficientemente largo".to_owned(),
+        )];
+        let mut item = finding(true, "un texto suficientemente");
+        item.since = Some(3);
+        let output = ReviewOutput {
+            summary: "s".to_owned(),
+            findings: vec![item],
+            previous: None,
+        };
+        let validated = validate_findings(&output, &files);
+        assert_eq!(validated[0].since, None);
+        assert!(validated[0].blocking);
+    }
+
+    #[test]
+    fn apply_follow_up_conserva_sin_respuesta_o_contradictoria_y_resuelve() {
+        let mut blocking = full_finding(
+            true,
+            "El total queda en negativo",
+            "Falta limitar el total",
+            "Limita a cero",
+        );
+        blocking.since = Some(1);
+        let minor = full_finding(
+            false,
+            "La variable precio no se valida",
+            "Validar la entrada del precio",
+            "Valida",
+        );
+        let third = full_finding(
+            true,
+            "El envío se cobra dos veces",
+            "Cobro doble",
+            "Cobra una vez",
+        );
+        let previous = vec![blocking.clone(), minor.clone(), third.clone()];
+
+        let (findings, resolved) = apply_follow_up(&[], &previous, 3, &[]);
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0].since, Some(1));
+        assert_eq!(findings[1].since, Some(3));
+        assert_eq!(findings[2].since, Some(3));
+        assert!(resolved.is_empty());
+        assert_eq!(
+            findings[1],
+            Finding {
+                since: Some(3),
+                ..minor.clone()
+            }
+        );
+
+        let (findings, resolved) = apply_follow_up(
+            &[],
+            &previous,
+            3,
+            &[
+                PreviousAnswer {
+                    number: 2,
+                    resolved: true,
+                    note: "Ya se valida".to_owned(),
+                },
+                PreviousAnswer {
+                    number: 2,
+                    resolved: false,
+                    note: "Sigue igual".to_owned(),
+                },
+            ],
+        );
+        assert_eq!(
+            findings.len(),
+            3,
+            "las respuestas contradictorias dejan abierto"
+        );
+        assert!(resolved.is_empty());
+
+        let (findings, resolved) = apply_follow_up(
+            &[],
+            &previous,
+            3,
+            &[PreviousAnswer {
+                number: 1,
+                resolved: false,
+                note: "Todavía no".to_owned(),
+            }],
+        );
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0].since, Some(1));
+        assert!(resolved.is_empty());
+
+        let (findings, resolved) = apply_follow_up(
+            &[],
+            &previous,
+            3,
+            &[
+                PreviousAnswer {
+                    number: 1,
+                    resolved: true,
+                    note: "Ahora limita".to_owned(),
+                },
+                PreviousAnswer {
+                    number: 2,
+                    resolved: true,
+                    note: "Valida la entrada".to_owned(),
+                },
+                PreviousAnswer {
+                    number: 99,
+                    resolved: true,
+                    note: "No existe".to_owned(),
+                },
+                PreviousAnswer {
+                    number: 0,
+                    resolved: true,
+                    note: "Tampoco".to_owned(),
+                },
+            ],
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].problem, "Cobro doble");
+        assert_eq!(findings[0].since, Some(3));
+        assert_eq!(
+            resolved,
+            vec![
+                ResolvedFinding {
+                    problem: "Falta limitar el total".to_owned(),
+                    blocking: true,
+                    since: 1,
+                    note: "Ahora limita".to_owned(),
+                },
+                ResolvedFinding {
+                    problem: "Validar la entrada del precio".to_owned(),
+                    blocking: false,
+                    since: 3,
+                    note: "Valida la entrada".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn apply_follow_up_quita_duplicados_con_el_nuevo_y_conserva_lo_anterior_abierto() {
+        let previous_blocking = full_finding(
+            true,
+            "El total queda en negativo",
+            "Falta limitar el total",
+            "Limita a cero",
+        );
+        let mut prev_blocking = previous_blocking.clone();
+        prev_blocking.since = Some(2);
+        let previous = vec![prev_blocking.clone()];
+
+        let new_duplicate = full_finding(
+            false,
+            "when el total queda en negativo.",
+            "Falta limitar el total",
+            "Aplica un máximo",
+        );
+        let unrelated = full_finding(
+            false,
+            "Otro texto distinto que no estaba",
+            "Otro problema distinto",
+            "Otra sugerencia",
+        );
+        let (findings, resolved) = apply_follow_up(
+            &[new_duplicate.clone(), unrelated.clone()],
+            &previous,
+            4,
+            &[],
+        );
+        assert!(resolved.is_empty());
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0].quote, new_duplicate.quote);
+        assert_eq!(findings[0].problem, new_duplicate.problem);
+        assert_eq!(findings[0].since, Some(2));
+        assert!(findings[0].blocking, "lo era el anterior");
+        assert_eq!(findings[1], unrelated);
+
+        let (findings, _) = apply_follow_up(
+            std::slice::from_ref(&new_duplicate),
+            std::slice::from_ref(&prev_blocking),
+            4,
+            &[],
+        );
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].blocking);
+        assert_eq!(findings[0].quote, new_duplicate.quote);
+        assert_eq!(findings[0].since, Some(2));
+
+        let old = full_finding(
+            false,
+            "La variable precio no se valida",
+            "Validar la entrada del precio",
+            "Valida",
+        );
+        let newer = full_finding(
+            true,
+            "La variable precio no se valida",
+            "Validar la entrada del precio",
+            "Valida",
+        );
+        let (findings, _) = apply_follow_up(&[newer], &[old], 4, &[]);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].blocking);
+        assert_eq!(findings[0].since, Some(4));
+
+        let reopened = full_finding(
+            false,
+            "El total queda en negativo",
+            "Falta limitar el total",
+            "Aplica un máximo",
+        );
+        let (findings, resolved) = apply_follow_up(
+            std::slice::from_ref(&reopened),
+            &[prev_blocking],
+            4,
+            &[PreviousAnswer {
+                number: 1,
+                resolved: true,
+                note: "Hecho".to_owned(),
+            }],
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0], reopened);
+        assert_eq!(resolved.len(), 1);
     }
 
     fn full_finding(blocking: bool, quote: &str, problem: &str, suggestion: &str) -> Finding {
@@ -478,6 +870,7 @@ mod tests {
             quote: quote.to_owned(),
             problem: problem.to_owned(),
             suggestion: suggestion.to_owned(),
+            since: None,
         }
     }
 
@@ -633,6 +1026,7 @@ mod tests {
                 finding(true, "  El   total\nqueda\ten  negativo "),
                 finding(true, "cuando el descuento es del 100 %"),
             ],
+            previous: None,
         };
         let validated = validate_findings(&output, &files);
         assert_eq!(validated.len(), 3);
@@ -651,6 +1045,7 @@ mod tests {
         let output = ReviewOutput {
             summary: "s".to_owned(),
             findings: vec![finding(true, "línea uno\r\nlínea dos")],
+            previous: None,
         };
         let validated = validate_findings(&output, &files);
         assert!(validated[0].blocking);
@@ -672,6 +1067,7 @@ mod tests {
                 finding(false, "corta"),
                 finding(false, "no existe tampoco"),
             ],
+            previous: None,
         };
         let validated = validate_findings(&output, &files);
         assert_eq!(validated.len(), 6);
@@ -698,6 +1094,7 @@ mod tests {
                 finding(true, "la ñ"),
                 finding(true, "ñandú 🦤 sí"),
             ],
+            previous: None,
         };
         let validated = validate_findings(&output, &files);
         assert!(validated[0].blocking);
