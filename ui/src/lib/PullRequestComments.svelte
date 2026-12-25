@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PullComment, PullComments } from './api';
+  import type { FailedCheck, PullComment, PullComments } from './api';
 
   type Props = {
     id: string;
@@ -44,20 +44,36 @@
     return comment.author ?? 'Sin autor';
   }
 
+  function checkLogText(check: FailedCheck): string | null {
+    if (check.log !== null && check.log !== '') return check.log;
+    if (check.summary !== null && check.summary !== '') return check.summary;
+    return null;
+  }
+
+  const failedChecks = $derived(result?.failedChecks ?? []);
+  const checksPending = $derived(result?.checksPending ?? false);
+  const hasItems = $derived(
+    result !== null &&
+      (result.comments.length > 0 || failedChecks.length > 0),
+  );
+
   const allSelected = $derived(
     result !== null &&
-      result.comments.length > 0 &&
-      result.comments.every((comment) => selected.includes(comment.id)),
+      hasItems &&
+      result.comments.every((comment) => selected.includes(comment.id)) &&
+      failedChecks.every((check) => selected.includes(check.id)),
   );
 
   const showComments = $derived(
-    result !== null && !loading && result.open && result.comments.length > 0,
+    result !== null && !loading && result.open && hasItems,
   );
 </script>
 
 <div class="comments-form" id={`${id}-panel`} tabindex="-1">
   {#if loading || result === null}
-    <p class="comments-status" role="status">Buscando comentarios…</p>
+    <p class="comments-status" role="status">
+      Buscando comentarios y comprobaciones…
+    </p>
   {:else if !result.open}
     <p class="comments-status" role="status">
       La pull request ya no está abierta.
@@ -68,9 +84,14 @@
         Hay comentarios que no caben aquí o están cortados. Míralos en GitHub.
       </p>
     {/if}
-    {#if result.comments.length === 0}
+    {#if checksPending}
+      <p class="comments-warning" role="status">
+        Hay comprobaciones en marcha: pueden aparecer más fallos.
+      </p>
+    {/if}
+    {#if !hasItems}
       <p class="comments-status">
-        No hay comentarios pendientes en la pull request.
+        No hay comentarios pendientes ni comprobaciones que fallen.
       </p>
     {:else}
       <div class="comments-toolbar">
@@ -84,6 +105,42 @@
       </div>
       <div class="comments-list">
         <ul class="comment-items">
+          {#each failedChecks as check (check.id)}
+            {@const detail = checkLogText(check)}
+            <li class="comment-item check-item">
+              <label class="comment-option">
+                <input
+                  type="checkbox"
+                  checked={selected.includes(check.id)}
+                  {disabled}
+                  aria-label={`Comprobación ${check.name}, falla en GitHub`}
+                  onchange={(event) =>
+                    onToggle(check.id, event.currentTarget.checked)}
+                />
+                <span class="comment-content">
+                  <span class="comment-meta">
+                    <span class="comment-site check-name">{check.name}</span>
+                    {#if check.workflow !== null && check.workflow !== ''}
+                      <span class="check-workflow">{check.workflow}</span>
+                    {/if}
+                    <span class="check-state">falla en GitHub</span>
+                  </span>
+                </span>
+              </label>
+              {#if detail !== null}
+                <details class="request-preview check-log">
+                  <summary>
+                    {check.log !== null && check.log !== ''
+                      ? 'Ver el final del registro'
+                      : 'Ver el resumen'}
+                  </summary>
+                  <pre>{detail}</pre>
+                </details>
+              {:else if check.logError}
+                <p class="check-missing">No se pudo leer su registro.</p>
+              {/if}
+            </li>
+          {/each}
           {#each result.comments as comment (comment.id)}
             {@const site = commentSite(comment)}
             {@const author = authorName(comment)}
@@ -251,8 +308,22 @@
   }
 
   .comment-author,
-  .comment-outdated {
+  .comment-outdated,
+  .check-workflow,
+  .check-state {
     color: var(--tenue);
+  }
+
+  .check-log {
+    margin: 4px 0 0 22px;
+    min-width: 0;
+  }
+
+  .check-missing {
+    margin: 4px 0 0 22px;
+    color: var(--tenue);
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
   }
 
   .comment-body,
@@ -314,7 +385,7 @@
     font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    overflow-y: auto;
+    overflow: auto;
     position: relative;
     user-select: text;
   }

@@ -17,7 +17,10 @@ const MAX_GH_OUTPUT: usize = 4 * 1024 * 1024;
 const LIST_FIELDS: &str =
     "number,url,state,isDraft,reviewDecision,statusCheckRollup,isCrossRepository";
 const MAX_COMMENT_CHARS: usize = 4000;
-const PULL_COMMENTS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number url state isDraft headRefName headRefOid isCrossRepository reviewThreads(last:100){totalCount nodes{id isResolved isOutdated path line originalLine comments(first:30){totalCount nodes{author{login} body url createdAt isMinimized}}}} reviews(last:50){totalCount nodes{id state author{login} body url submittedAt isMinimized}} comments(last:50){totalCount nodes{id author{login} body url createdAt isMinimized}}}}}";
+const MAX_SUMMARY_CHARS: usize = 2000;
+const MAX_JOB_LOG_CHARS: usize = 6000;
+const MAX_LOG_JOBS: usize = 5;
+const PULL_COMMENTS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number url state isDraft headRefName headRefOid isCrossRepository reviewThreads(last:100){totalCount nodes{id isResolved isOutdated path line originalLine comments(first:30){totalCount nodes{author{login} body url createdAt isMinimized}}}} reviews(last:50){totalCount nodes{id state author{login} body url submittedAt isMinimized}} comments(last:50){totalCount nodes{id author{login} body url createdAt isMinimized}}commits(last:1){nodes{commit{oid statusCheckRollup{contexts(last:100){totalCount nodes{__typename ... on CheckRun{databaseId name status conclusion detailsUrl title summary checkSuite{app{slug} workflowRun{workflow{name}}}} ... on StatusContext{context state description targetUrl}}}}}}}}}}";
 
 /// Repositorio de GitHub deducido de una dirección de remoto.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +143,21 @@ pub struct PullComment {
     pub replies: Vec<PullReply>,
 }
 
+/// Comprobación que falla en el último commit de una pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedCheck {
+    pub id: String,
+    pub name: String,
+    pub workflow: Option<String>,
+    #[serde(skip)]
+    pub job: Option<u64>,
+    pub summary: Option<String>,
+    pub log: Option<String>,
+    pub log_error: bool,
+    pub url: String,
+}
+
 /// Comentarios pendientes y metadatos de una pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +168,8 @@ pub struct PullComments {
     pub head_commit: String,
     pub truncated: bool,
     pub comments: Vec<PullComment>,
+    pub failed_checks: Vec<FailedCheck>,
+    pub checks_pending: bool,
 }
 
 /// Motivo por el que falla una llamada a `gh`.
@@ -374,6 +394,143 @@ async fn pull_comments_with_timeout(
             let text = output_text(&output);
             Err(error_from_output(&output, &text))
         }
+    }
+}
+
+/// Lee el final del registro de las comprobaciones que fallan.
+pub async fn failed_check_logs(
+    cli: &GhCli,
+    repo: &GitHubRepo,
+    checks: &mut [FailedCheck],
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
+) {
+    failed_check_logs_with_timeout(cli, repo, checks, cancel, proc_dir, GH_TIMEOUT).await
+}
+
+async fn failed_check_logs_with_timeout(
+    cli: &GhCli,
+    repo: &GitHubRepo,
+    checks: &mut [FailedCheck],
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
+    timeout: Duration,
+) {
+    let targets: Vec<(usize, u64)> = checks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, check)| check.job.map(|job| (index, job)))
+        .take(MAX_LOG_JOBS)
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let mut handles = Vec::new();
+    for (index, job) in targets {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let cli = cli.clone();
+        let repo = repo.clone();
+        let cancel = cancel.clone();
+        let proc_dir = proc_dir.map(Path::to_path_buf);
+        let handle = tokio::spawn(async move {
+            let outcome =
+                read_job_log(&cli, &repo, job, &cancel, proc_dir.as_deref(), timeout).await;
+            (index, outcome)
+        });
+        handles.push(handle);
+    }
+    for handle in handles {
+        let Ok((index, outcome)) = handle.await else {
+            continue;
+        };
+        match outcome {
+            JobLogOutcome::Excerpt(excerpt) => {
+                checks[index].log = excerpt;
+                checks[index].log_error = false;
+            }
+            JobLogOutcome::Failed => {
+                checks[index].log = None;
+                checks[index].log_error = true;
+            }
+            JobLogOutcome::Cancelled => {}
+        }
+    }
+}
+
+enum JobLogOutcome {
+    Excerpt(Option<String>),
+    Failed,
+    Cancelled,
+}
+
+async fn read_job_log(
+    cli: &GhCli,
+    repo: &GitHubRepo,
+    job: u64,
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
+    timeout: Duration,
+) -> JobLogOutcome {
+    let path = OsString::from(format!("repos/{}/actions/jobs/{job}/logs", repo.slug()));
+    let args = vec![
+        OsString::from("api"),
+        OsString::from("--hostname"),
+        OsString::from("github.com"),
+        path.clone(),
+    ];
+    let output = match run_gh(cli, args, None, cancel, proc_dir, timeout).await {
+        Ok(output) => output,
+        Err(_) => {
+            return if cancel.is_cancelled() {
+                JobLogOutcome::Cancelled
+            } else {
+                JobLogOutcome::Failed
+            };
+        }
+    };
+    match output.ending {
+        Ending::Cancelled => JobLogOutcome::Cancelled,
+        Ending::Exited(Some(0)) => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            JobLogOutcome::Excerpt(job_log_excerpt(&text))
+        }
+        Ending::Exited(code) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if code != Some(0)
+                && stderr.contains("--allow-escape-sequences")
+                && !cancel.is_cancelled()
+            {
+                let retry = vec![
+                    OsString::from("api"),
+                    OsString::from("--hostname"),
+                    OsString::from("github.com"),
+                    OsString::from("--allow-escape-sequences"),
+                    path,
+                ];
+                let output = match run_gh(cli, retry, None, cancel, proc_dir, timeout).await {
+                    Ok(output) => output,
+                    Err(_) => {
+                        return if cancel.is_cancelled() {
+                            JobLogOutcome::Cancelled
+                        } else {
+                            JobLogOutcome::Failed
+                        };
+                    }
+                };
+                return match output.ending {
+                    Ending::Exited(Some(0)) => {
+                        let text = String::from_utf8_lossy(&output.stdout);
+                        JobLogOutcome::Excerpt(job_log_excerpt(&text))
+                    }
+                    Ending::Cancelled => JobLogOutcome::Cancelled,
+                    _ => JobLogOutcome::Failed,
+                };
+            }
+            JobLogOutcome::Failed
+        }
+        Ending::TimedOut | Ending::Stopped => JobLogOutcome::Failed,
     }
 }
 
@@ -613,6 +770,8 @@ fn parse_pull_comments(
         });
     }
 
+    let (failed_checks, checks_pending) = parse_failed_checks(pull, repo, &mut truncated);
+
     threads.sort_by(|left, right| {
         left.path
             .cmp(&right.path)
@@ -631,7 +790,242 @@ fn parse_pull_comments(
         head_commit,
         truncated,
         comments: ordered,
+        failed_checks,
+        checks_pending,
     })
+}
+
+struct CheckRunCandidate {
+    name: String,
+    workflow: Option<String>,
+    database_id: Option<u64>,
+    completed: bool,
+    conclusion: Option<String>,
+    job: Option<u64>,
+    title: Option<String>,
+    summary: Option<String>,
+    url: String,
+}
+
+fn parse_failed_checks(
+    pull: &serde_json::Map<String, serde_json::Value>,
+    repo: &GitHubRepo,
+    truncated: &mut bool,
+) -> (Vec<FailedCheck>, bool) {
+    let commit = pull
+        .get("commits")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|commits| commits.get("nodes"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .rev()
+                .find_map(|node| node.get("commit").and_then(serde_json::Value::as_object))
+        });
+    let Some(commit) = commit else {
+        return (Vec::new(), false);
+    };
+    let Some(rollup) = commit
+        .get("statusCheckRollup")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return (Vec::new(), false);
+    };
+    let (nodes, total) = section(rollup, "contexts");
+    *truncated |= total_exceeds(total, nodes.len());
+
+    let mut check_runs: Vec<CheckRunCandidate> = Vec::new();
+    let mut statuses: Vec<FailedCheck> = Vec::new();
+    let mut pending = false;
+
+    for node in nodes {
+        let Some(object) = node.as_object() else {
+            continue;
+        };
+        let typename = object
+            .get("__typename")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        match typename {
+            "CheckRun" => {
+                let Some(name) = required_field(object, "name") else {
+                    continue;
+                };
+                let workflow = object
+                    .get("checkSuite")
+                    .and_then(|suite| suite.get("workflowRun"))
+                    .and_then(|run| run.get("workflow"))
+                    .and_then(|workflow| workflow.get("name"))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|name| optional_text(Some(name)));
+                let database_id = object.get("databaseId").and_then(serde_json::Value::as_u64);
+                let app = object
+                    .get("checkSuite")
+                    .and_then(|suite| suite.get("app"))
+                    .and_then(|app| app.get("slug"))
+                    .and_then(serde_json::Value::as_str);
+                let job = if app == Some("github-actions") {
+                    database_id
+                } else {
+                    None
+                };
+                let status = object
+                    .get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|value| value.trim().to_ascii_uppercase());
+                let conclusion = object
+                    .get("conclusion")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|value| value.trim().to_ascii_uppercase())
+                    .filter(|value| !value.is_empty());
+                let completed = match status.as_deref() {
+                    Some(status) => status == "COMPLETED",
+                    None => conclusion.is_some(),
+                };
+                let title = object
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .map(clean_body)
+                    .filter(|text| !text.is_empty());
+                let summary = object
+                    .get("summary")
+                    .and_then(serde_json::Value::as_str)
+                    .map(clean_body)
+                    .filter(|text| !text.is_empty());
+                let url = check_url(
+                    object.get("detailsUrl").and_then(serde_json::Value::as_str),
+                    repo,
+                );
+                let candidate = CheckRunCandidate {
+                    name,
+                    workflow,
+                    database_id,
+                    completed,
+                    conclusion,
+                    job,
+                    title,
+                    summary,
+                    url,
+                };
+                match check_runs.iter_mut().find(|existing| {
+                    existing.workflow == candidate.workflow && existing.name == candidate.name
+                }) {
+                    Some(existing) => {
+                        if candidate.database_id > existing.database_id {
+                            *existing = candidate;
+                        }
+                    }
+                    None => check_runs.push(candidate),
+                }
+            }
+            "StatusContext" => {
+                let Some(context) = required_field(object, "context") else {
+                    continue;
+                };
+                let state = object
+                    .get("state")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|value| value.trim().to_ascii_uppercase())
+                    .unwrap_or_default();
+                if matches!(state.as_str(), "PENDING" | "EXPECTED") {
+                    pending = true;
+                    continue;
+                }
+                if !matches!(state.as_str(), "FAILURE" | "ERROR") {
+                    continue;
+                }
+                let summary = object
+                    .get("description")
+                    .and_then(serde_json::Value::as_str)
+                    .map(clean_body)
+                    .filter(|text| !text.is_empty());
+                let summary =
+                    summary.map(|text| truncate_chars(&text, MAX_SUMMARY_CHARS, truncated));
+                statuses.push(FailedCheck {
+                    id: format!("status:{context}"),
+                    name: context,
+                    workflow: None,
+                    job: None,
+                    summary,
+                    log: None,
+                    log_error: false,
+                    url: check_url(
+                        object.get("targetUrl").and_then(serde_json::Value::as_str),
+                        repo,
+                    ),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let mut checks = Vec::new();
+    for candidate in check_runs {
+        if !candidate.completed {
+            pending = true;
+            continue;
+        }
+        if !matches!(
+            candidate.conclusion.as_deref(),
+            Some("FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE")
+        ) {
+            continue;
+        }
+        let summary = join_summary(
+            [candidate.title.as_deref(), candidate.summary.as_deref()],
+            truncated,
+        );
+        checks.push(FailedCheck {
+            id: format!(
+                "check:{}/{}",
+                candidate.workflow.as_deref().unwrap_or(""),
+                candidate.name
+            ),
+            name: candidate.name,
+            workflow: candidate.workflow,
+            job: candidate.job,
+            summary,
+            log: None,
+            log_error: false,
+            url: candidate.url,
+        });
+    }
+    checks.extend(statuses);
+    checks.sort_by(|left, right| {
+        left.workflow
+            .cmp(&right.workflow)
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    (checks, pending)
+}
+
+fn join_summary(parts: [Option<&str>; 2], truncated: &mut bool) -> Option<String> {
+    let joined = parts
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    (!joined.is_empty()).then(|| truncate_chars(&joined, MAX_SUMMARY_CHARS, truncated))
+}
+
+fn check_url(raw: Option<&str>, repo: &GitHubRepo) -> String {
+    let Some(raw) = raw else {
+        return String::new();
+    };
+    let clean = sanitize_text(raw);
+    let clean = clean.trim();
+    let prefix = format!("https://github.com/{}/", repo.slug());
+    let Some(head) = clean.get(..prefix.len()) else {
+        return String::new();
+    };
+    if !head.eq_ignore_ascii_case(&prefix) || clean.len() <= prefix.len() {
+        return String::new();
+    }
+    clean.to_owned()
 }
 
 fn section<'a>(
@@ -720,11 +1114,15 @@ fn clean_body(raw: &str) -> String {
 }
 
 fn truncate_text(text: &str, truncated: &mut bool) -> String {
-    if text.chars().count() <= MAX_COMMENT_CHARS {
+    truncate_chars(text, MAX_COMMENT_CHARS, truncated)
+}
+
+fn truncate_chars(text: &str, max_chars: usize, truncated: &mut bool) -> String {
+    if text.chars().count() <= max_chars {
         return text.to_owned();
     }
     *truncated = true;
-    let mut cut: String = text.chars().take(MAX_COMMENT_CHARS - 1).collect();
+    let mut cut: String = text.chars().take(max_chars - 1).collect();
     cut.push('…');
     cut
 }
@@ -917,6 +1315,210 @@ fn classify(code: Option<i32>, raw: &str) -> GhReason {
         return GhReason::Network;
     }
     GhReason::Other
+}
+
+fn job_log_excerpt(raw: &str) -> Option<String> {
+    let normalized = raw
+        .replace('\u{feff}', "")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let stripped = strip_terminal_sequences(&normalized);
+    let lines: Vec<String> = stripped
+        .split('\n')
+        .map(|line| strip_log_timestamp(line).to_owned())
+        .collect();
+    let last_error = lines.iter().rposition(|line| line.contains("##[error]"));
+    let mut selected: Vec<String> = Vec::new();
+    if let Some(error_index) = last_error {
+        let run_index = lines[..=error_index]
+            .iter()
+            .rposition(|line| line.contains("##[group]Run "));
+        let mut start_index = 0;
+        if let Some(run_index) = run_index {
+            selected.push(replace_log_markers(&lines[run_index]));
+            let endgroup = lines[run_index + 1..=error_index]
+                .iter()
+                .position(|line| line.contains("##[endgroup]"))
+                .map(|offset| run_index + 1 + offset);
+            start_index = endgroup.map_or(run_index + 1, |endgroup| endgroup + 1);
+        }
+        if start_index <= error_index {
+            for line in &lines[start_index..=error_index] {
+                append_log_line(&mut selected, line);
+            }
+        }
+    } else {
+        for line in &lines {
+            append_log_line(&mut selected, line);
+        }
+    }
+    while selected.first().is_some_and(|line| line.trim().is_empty()) {
+        selected.remove(0);
+    }
+    while selected.last().is_some_and(|line| line.trim().is_empty()) {
+        selected.pop();
+    }
+    if selected.is_empty() {
+        return None;
+    }
+    Some(limit_log_excerpt(&selected))
+}
+
+fn append_log_line(out: &mut Vec<String>, line: &str) {
+    let had_marker = line.contains("##[");
+    let processed = replace_log_markers(line);
+    if had_marker && processed.trim().is_empty() {
+        return;
+    }
+    out.push(processed);
+}
+
+fn replace_log_markers(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("##[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 3..];
+        let Some(end) = after.find(']') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        rest = &after[end + 1..];
+        if name == "error" {
+            out.push_str("Error: ");
+            rest = rest.trim_start();
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn limit_log_excerpt(lines: &[String]) -> String {
+    let full = lines.join("\n");
+    if full.chars().count() <= MAX_JOB_LOG_CHARS {
+        return full;
+    }
+    let first = lines.first().map(String::as_str).unwrap_or("");
+    let separator = "\n…\n";
+    let prefix_chars = first.chars().count() + separator.chars().count();
+    if prefix_chars >= MAX_JOB_LOG_CHARS {
+        let mut cut: String = full.chars().take(MAX_JOB_LOG_CHARS - 1).collect();
+        cut.push('…');
+        return cut;
+    }
+    let budget = MAX_JOB_LOG_CHARS - prefix_chars;
+    let mut tail_lines: Vec<&str> = Vec::new();
+    let mut used = 0usize;
+    for line in lines.iter().skip(1).rev() {
+        let line_chars = line.chars().count();
+        let need = line_chars + usize::from(!tail_lines.is_empty());
+        if used + need <= budget {
+            tail_lines.push(line);
+            used += need;
+        } else {
+            break;
+        }
+    }
+    tail_lines.reverse();
+    let mut tail = tail_lines.join("\n");
+    if tail.is_empty() {
+        let last = lines.last().map(String::as_str).unwrap_or("");
+        tail = last
+            .chars()
+            .rev()
+            .take(budget)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+    }
+    format!("{first}{separator}{tail}")
+}
+
+fn strip_log_timestamp(line: &str) -> &str {
+    let trimmed = line.trim_start_matches(['\u{feff}', '\u{fffd}']);
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 20 {
+        return line;
+    }
+    let digit = |index: usize| bytes[index].is_ascii_digit();
+    if !(digit(0)
+        && digit(1)
+        && digit(2)
+        && digit(3)
+        && bytes[4] == b'-'
+        && digit(5)
+        && digit(6)
+        && bytes[7] == b'-'
+        && digit(8)
+        && digit(9)
+        && bytes[10] == b'T'
+        && digit(11)
+        && digit(12)
+        && bytes[13] == b':'
+        && digit(14)
+        && digit(15)
+        && bytes[16] == b':'
+        && digit(17)
+        && digit(18))
+    {
+        return line;
+    }
+    let mut index = 19;
+    if index < bytes.len() && bytes[index] == b'.' {
+        index += 1;
+        let start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == start {
+            return line;
+        }
+    }
+    if index >= bytes.len() || bytes[index] != b'Z' {
+        return line;
+    }
+    index += 1;
+    if index < bytes.len() && bytes[index] == b' ' {
+        index += 1;
+    }
+    &trimmed[index..]
+}
+
+fn strip_terminal_sequences(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    let mut previous_esc = false;
+                    for next in chars.by_ref() {
+                        if next == '\u{07}' || (previous_esc && next == '\\') {
+                            break;
+                        }
+                        previous_esc = next == '\u{1b}';
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\n' || ch == '\t' || !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn parse_pr_url(line: &str, repo: &GitHubRepo) -> Option<(u64, String)> {
@@ -1222,5 +1824,179 @@ mod tests {
             alive = process_alive(&pid);
         }
         assert!(!alive, "el proceso {pid} sigue vivo");
+    }
+
+    #[tokio::test]
+    async fn failed_check_logs_agota_el_tiempo_marca_error_y_no_deja_procesos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("gh");
+        let pidfile = tmp.path().join("pid");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$$\" > {}\n/bin/sleep 30\n",
+                shell_quote(&pidfile.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let procs = tmp.path().join("procs");
+        fs::create_dir_all(&procs).unwrap();
+        let cli = GhCli {
+            program: script,
+            search_path: OsString::from("/usr/bin:/bin"),
+        };
+        let repo = GitHubRepo {
+            owner: "O".to_owned(),
+            name: "R".to_owned(),
+        };
+        let cancel = CancellationToken::new();
+        let mut checks = vec![FailedCheck {
+            id: "check:CI/tests".to_owned(),
+            name: "tests".to_owned(),
+            workflow: Some("CI".to_owned()),
+            job: Some(1),
+            summary: None,
+            log: None,
+            log_error: false,
+            url: String::new(),
+        }];
+        let started = Instant::now();
+        failed_check_logs_with_timeout(
+            &cli,
+            &repo,
+            &mut checks,
+            &cancel,
+            Some(&procs),
+            Duration::from_millis(500),
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(checks[0].log, None);
+        assert!(checks[0].log_error);
+        let remaining: Vec<_> = fs::read_dir(&procs)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(remaining.is_empty(), "proc_dir quedó con {remaining:?}");
+        let pid = fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+        assert!(!pid.is_empty());
+        let mut alive = process_alive(&pid);
+        for _ in 0..50 {
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            alive = process_alive(&pid);
+        }
+        assert!(!alive, "el proceso {pid} sigue vivo");
+    }
+
+    #[test]
+    fn extracto_del_registro_lee_el_formato_real() {
+        let raw = "\u{feff}2026-12-25T18:32:42.9610130Z ##[group]Run cargo clippy --locked\n2026-12-25T18:32:42.9611450Z shell: /bin/bash -e {0}\n2026-12-25T18:32:42.9611600Z env:\n2026-12-25T18:32:42.9611750Z   CARGO: x\n2026-12-25T18:32:42.9611900Z ##[endgroup]\n2026-12-25T18:32:43.0000000Z error[E0425]: no se encontró\n2026-12-25T18:32:44.0000000Z ##[error]Process completed with exit code 1.\n2026-12-25T18:32:44.1000000Z Post job cleanup.\n2026-12-25T18:32:44.2000000Z [command]/usr/bin/git status\n";
+        assert_eq!(
+            job_log_excerpt(raw).as_deref(),
+            Some(
+                "Run cargo clippy --locked\nerror[E0425]: no se encontró\nError: Process completed with exit code 1."
+            )
+        );
+    }
+
+    #[test]
+    fn extracto_del_registro_convierte_varios_errores_y_conserva_grupos_sin_marca() {
+        let raw = "2026-12-25T18:32:42.9610130Z ##[group]Run cargo test\n2026-12-25T18:32:42.9611450Z shell: /bin/bash -e {0}\n2026-12-25T18:32:42.9611900Z ##[endgroup]\n2026-12-25T18:32:43.0000000Z salida previa\n2026-12-25T18:32:43.1000000Z ##[group]Detalles\n2026-12-25T18:32:43.2000000Z ##[error]src/a.rs:1: error de compilación\n2026-12-25T18:32:43.3000000Z más detalle\n2026-12-25T18:32:43.4000000Z ##[endgroup]\n2026-12-25T18:32:44.0000000Z ##[error]Process completed with exit code 1.\n2026-12-25T18:32:44.1000000Z Post job cleanup.\n";
+        assert_eq!(
+            job_log_excerpt(raw).as_deref(),
+            Some(
+                "Run cargo test\nsalida previa\nDetalles\nError: src/a.rs:1: error de compilación\nmás detalle\nError: Process completed with exit code 1."
+            )
+        );
+    }
+
+    #[test]
+    fn extracto_del_registro_sin_error_toma_el_texto_limpio() {
+        let raw = "mitad de una línea sin fecha\n2026-12-25T18:32:42.9610130Z ##[group]grupo\n2026-12-25T18:32:43.0000000Z luego\n";
+        assert_eq!(
+            job_log_excerpt(raw).as_deref(),
+            Some("mitad de una línea sin fecha\ngrupo\nluego")
+        );
+    }
+
+    #[test]
+    fn extracto_del_registro_largo_conserva_primera_linea_elipsis_y_final() {
+        let mut raw = String::from("##[group]Run paso\n##[endgroup]\n");
+        let mut body = Vec::new();
+        for index in 0..1000 {
+            let line = format!("línea {index} con texto");
+            raw.push_str(&line);
+            raw.push('\n');
+            body.push(line);
+        }
+        raw.push_str("##[error]fin\n");
+        let excerpt = job_log_excerpt(&raw).unwrap();
+        assert!(
+            excerpt.chars().count() <= 6000,
+            "{}",
+            excerpt.chars().count()
+        );
+        let mut parts = excerpt.split('\n');
+        assert_eq!(parts.next(), Some("Run paso"));
+        assert_eq!(parts.next(), Some("…"));
+        let tail: Vec<&str> = parts.collect();
+        assert_eq!(tail.last().copied(), Some("Error: fin"));
+        assert!(tail.len() > 10);
+        for line in &tail[..tail.len() - 1] {
+            assert!(
+                body.iter().any(|body_line| body_line == line),
+                "línea partida: {line}"
+            );
+        }
+        assert!(excerpt.contains("\nlínea "));
+    }
+
+    #[test]
+    fn extracto_del_registro_largo_no_parte_caracteres() {
+        let raw = format!(
+            "##[group]Run paso\n##[endgroup]\n##[error]{}\n",
+            "😀".repeat(7000)
+        );
+        let excerpt = job_log_excerpt(&raw).unwrap();
+        assert_eq!(excerpt.chars().count(), 6000);
+        assert!(excerpt.starts_with("Run paso\n…\n"));
+        assert!(excerpt.ends_with('😀'));
+    }
+
+    #[test]
+    fn extracto_del_registro_quita_secuencias_de_terminal_y_controles() {
+        let raw = "\u{feff}2026-12-25T18:32:42.9610130Z \x1b[32m##[group]Run cargo test\x1b[0m\r\n2026-12-25T18:32:42.9611450Z shell: /bin/bash -e {0}\r\n2026-12-25T18:32:42.9611900Z ##[endgroup]\r\n2026-12-25T18:32:43.0000000Z \x1b]8;;https://example.test\x1b\\enlace\x1b]8;;\x1b\\ ok\u{0007}\u{0008}\n2026-12-25T18:32:44.0000000Z ##[error]\x1b[1mFalla\x1b[0m\n";
+        assert_eq!(
+            job_log_excerpt(raw).as_deref(),
+            Some("Run cargo test\nenlace ok\nError: Falla")
+        );
+    }
+
+    #[test]
+    fn extracto_del_registro_vacio_devuelve_none() {
+        for raw in [
+            "",
+            "\u{feff}",
+            "\n\n",
+            "2026-12-25T18:32:42.9610130Z   \n",
+            "\x1b[31m\x1b[0m\n",
+        ] {
+            assert_eq!(job_log_excerpt(raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn extracto_del_registro_empieza_a_mitad_de_linea() {
+        let raw = "resto de una línea cortada\n2026-12-25T18:32:42.9610130Z ##[group]Run cargo test\n2026-12-25T18:32:42.9611450Z shell: /bin/bash -e {0}\n2026-12-25T18:32:42.9611900Z ##[endgroup]\n2026-12-25T18:32:43.0000000Z salida\n2026-12-25T18:32:44.0000000Z ##[error]Falla\n";
+        assert_eq!(
+            job_log_excerpt(raw).as_deref(),
+            Some("Run cargo test\nsalida\nError: Falla")
+        );
     }
 }
