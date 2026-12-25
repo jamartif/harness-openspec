@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>es</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Harness OpenSpec necesita leer los proyectos y documentos que elijas en la carpeta Documentos.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Harness OpenSpec necesita leer los proyectos y documentos que elijas en el Escritorio.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Harness OpenSpec necesita leer los proyectos y documentos que elijas en la carpeta Descargas.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Harness OpenSpec necesita leer los proyectos y documentos que elijas en discos externos.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Harness OpenSpec necesita leer los proyectos y documentos que elijas en discos de red.</string>
+</dict>
+</plist>

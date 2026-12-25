@@ -100,6 +100,18 @@ npm run tauri build -- --debug
 
 El resultado de desarrollo queda en `target/debug/bundle/macos/Harness OpenSpec.app`.
 
+### Empaquetar o actualizar la app
+
+```sh
+scripts/package-macos.sh
+```
+
+Construye la versión final, comprueba su firma y la deja en `target/release/bundle/macos/Harness OpenSpec.app`. Si ya había una, la guarda como `Harness OpenSpec (anterior).app`; solo se conserva una. Si algo falla o la app está abierta, no cambia nada. Tus proyectos y ejecuciones no se tocan.
+
+Para tenerla en otra carpeta: `scripts/package-macos.sh --destino /Applications`.
+
+La firma es local (ad hoc): sirve para tu Mac, no para repartir la app. macOS puede volver a pedir permiso para tus carpetas después de cada actualización. Para distribuirla harían falta una cuenta de desarrollador de Apple, firma con Developer ID y notarización.
+
 ## Probar y comprobar
 
 Los mismos comandos que ejecuta la integración continua, en el mismo orden, más el build de Tauri. Desde la raíz:
