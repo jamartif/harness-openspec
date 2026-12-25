@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   activateSkill,
   addProject,
+  agentTemplates,
   approvalView,
   checkDocuments,
   deactivateSkill,
   decideRun,
+  deleteAgent,
   deleteOwnSkill,
   discardRun,
   getRun,
@@ -26,6 +28,7 @@ import {
   retryRun,
   reviseRun,
   runEvents,
+  saveAgent,
   saveOwnSkill,
   startRun,
   decideScope,
@@ -184,6 +187,7 @@ describe('comandos de la API', () => {
       depth: 'quick',
       baseBranch: null,
       skills: null,
+      agents: null,
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'start_run', {
       projectId: 'p1',
@@ -192,15 +196,18 @@ describe('comandos de la API', () => {
       depth: 'quick',
       baseBranch: null,
       skills: null,
+      agents: null,
     });
   });
 
-  it('envía las skills elegidas para la petición, incluso vacías', async () => {
+  it('envía las skills y los agentes elegidos para la petición, incluso vacíos', async () => {
     invokeMock.mockResolvedValueOnce('r1');
     invokeMock.mockResolvedValueOnce('r2');
+    invokeMock.mockResolvedValueOnce('r3');
 
-    await startRun('p1', 'Cambio', 'change', 'quick', null, ['a', 'b']);
-    await startRun('p1', 'Cambio', 'change', 'quick', null, []);
+    await startRun('p1', 'Cambio', 'change', 'quick', null, ['a', 'b'], ['g1']);
+    await startRun('p1', 'Cambio', 'change', 'quick', null, [], []);
+    await startRun('p1', 'Cambio', 'change', 'quick', null, ['a'], null);
 
     expect(invokeMock).toHaveBeenNthCalledWith(1, 'start_run', {
       projectId: 'p1',
@@ -209,6 +216,7 @@ describe('comandos de la API', () => {
       depth: 'quick',
       baseBranch: null,
       skills: ['a', 'b'],
+      agents: ['g1'],
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'start_run', {
       projectId: 'p1',
@@ -217,6 +225,16 @@ describe('comandos de la API', () => {
       depth: 'quick',
       baseBranch: null,
       skills: [],
+      agents: [],
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'start_run', {
+      projectId: 'p1',
+      request: 'Cambio',
+      kind: 'change',
+      depth: 'quick',
+      baseBranch: null,
+      skills: ['a'],
+      agents: null,
     });
   });
 
@@ -304,6 +322,7 @@ describe('comandos de la API', () => {
       depth: 'full',
       baseBranch: 'dev',
       skills: null,
+      agents: null,
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'decide_scope', {
       id: 'r1',
@@ -401,20 +420,62 @@ describe('comandos de la API', () => {
     });
   });
 
-  it('reintenta con modelos o con null', async () => {
+  it('reintenta con modelos y agentes, o con null para cada uno', async () => {
     invokeMock.mockResolvedValue(undefined);
     const models = defaultModels();
+    const agents = [
+      { id: 'g1', choice: { cli: 'claude' as const, model: 'claude-sonnet-5-6' } },
+      { id: 'g2', choice: null },
+    ];
 
-    await retryRun('r1', models);
-    await retryRun('r2', null);
+    await retryRun('r1', models, agents);
+    await retryRun('r2', null, null);
+    await retryRun('r3', models);
 
     expect(invokeMock).toHaveBeenNthCalledWith(1, 'retry_run', {
       id: 'r1',
       models,
+      agents,
     });
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'retry_run', {
       id: 'r2',
       models: null,
+      agents: null,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'retry_run', {
+      id: 'r3',
+      models,
+      agents: null,
+    });
+  });
+
+  it('pide plantillas, guarda y borra agentes del proyecto', async () => {
+    invokeMock.mockResolvedValue([]);
+    const agent = {
+      id: null,
+      name: 'Seguridad',
+      instructions: 'Revisa inyecciones.',
+      kind: 'reviewer' as const,
+      paths: [],
+      stages: ['diff' as const],
+      choice: null,
+      skills: ['own:guia'],
+    };
+
+    await agentTemplates('p1');
+    await saveAgent('p1', agent);
+    await deleteAgent('p1', 'g1');
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'agent_templates', {
+      projectId: 'p1',
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'save_agent', {
+      projectId: 'p1',
+      agent,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'delete_agent', {
+      projectId: 'p1',
+      id: 'g1',
     });
   });
 

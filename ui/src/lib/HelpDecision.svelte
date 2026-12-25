@@ -5,7 +5,14 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import type { Snippet } from 'svelte';
-  import type { ModelChoice, Models, Run } from './api';
+  import type {
+    AgentKind,
+    AgentOverride,
+    ModelChoice,
+    Models,
+    Run,
+  } from './api';
+  import { copyModelChoice } from './agents';
   import DecisionBar from './DecisionBar.svelte';
   import ModelFields from './ModelFields.svelte';
   import EscalationFields from './EscalationFields.svelte';
@@ -13,13 +20,26 @@
   import { normalizeEffort, sameChoice } from './effort';
   import { clearRunDraft, getRunDraft, setRunDraft } from './drafts';
 
+  type AgentChoiceState = {
+    id: string;
+    name: string;
+    kind: AgentKind;
+    originalChoice: ModelChoice | null;
+    choice: ModelChoice | null;
+    mode: 'function' | 'other';
+    excluded: boolean;
+  };
+
   type Props = {
     run: Run;
     busy?: boolean;
     fieldErrors?: Record<string, string>;
     notices?: Snippet;
     noticeCount?: number;
-    onRetry: (models: Models | null) => Promise<boolean> | boolean | void;
+    onRetry: (
+      models: Models | null,
+      agents: AgentOverride[] | null,
+    ) => Promise<boolean> | boolean | void;
     onRevise?: (comment: string) => Promise<boolean> | boolean | void;
   };
 
@@ -53,15 +73,41 @@
     );
   }
 
+  function buildAgentStates(
+    agents: Run['agents'],
+  ): AgentChoiceState[] {
+    return (agents ?? []).map((agent) => {
+      const original = copyModelChoice(agent.choice);
+      return {
+        id: agent.id,
+        name: agent.name,
+        kind: agent.kind,
+        originalChoice: original,
+        choice: original ? copyModelChoice(original) : null,
+        mode: original ? 'other' : 'function',
+        excluded: false,
+      };
+    });
+  }
+
+  function defaultAgentChoice(kind: AgentKind, models: Models): ModelChoice {
+    const base = kind === 'implementer' ? models.implementer : models.reviewer;
+    return copyModelChoice(base) ?? { cli: base.cli, model: base.model };
+  }
+
   let currentRunId = $state(untrack(() => run.id));
   let baseModels = $state<Models>(cloneModels(untrack(() => run.models)));
   let selected = $state<Models>(cloneModels(untrack(() => run.models)));
+  let agentStates = $state<AgentChoiceState[]>(
+    untrack(() => buildAgentStates(run.agents)),
+  );
   let comment = $state(
     getRunDraft(untrack(() => run.id), REVISE_FIELD),
   );
   let formOpen = $state<'models' | 'revise' | null>(null);
   let sending = $state(false);
   let destroyed = false;
+  let lastFieldErrorKey = '';
 
   onDestroy(() => {
     destroyed = true;
@@ -69,23 +115,29 @@
 
   $effect(() => {
     const id = run.id;
+    const incoming = run;
     untrack(() => {
       if (id !== currentRunId) {
         currentRunId = id;
-        baseModels = cloneModels(run.models);
-        selected = cloneModels(run.models);
+        baseModels = cloneModels(incoming.models);
+        selected = cloneModels(incoming.models);
+        agentStates = buildAgentStates(incoming.agents);
         comment = getRunDraft(id, REVISE_FIELD);
         formOpen = null;
         sending = false;
+        lastFieldErrorKey = '';
       }
     });
   });
 
-  let lastFieldErrorKey = '';
   $effect(() => {
     const key = Object.keys(fieldErrors ?? {}).sort().join(',');
     untrack(() => {
-      if (key !== '' && key !== lastFieldErrorKey) {
+      if (key === '') {
+        lastFieldErrorKey = '';
+        return;
+      }
+      if (key !== lastFieldErrorKey) {
         formOpen = 'models';
       }
       lastFieldErrorKey = key;
@@ -100,6 +152,45 @@
   const retryLabel = $derived(tokenLimit ? 'Seguir' : 'Reintentar');
   const disabled = $derived(busy || sending);
   const modelsDirty = $derived(!sameModels(selected, baseModels));
+  const agentsDirty = $derived(
+    agentStates.some(
+      (state) =>
+        state.excluded ||
+        !sameChoice(
+          state.mode === 'other' ? state.choice : null,
+          state.originalChoice,
+        ),
+    ),
+  );
+  const dirty = $derived(modelsDirty || agentsDirty);
+
+  function updateAgentMode(
+    state: AgentChoiceState,
+    mode: 'function' | 'other',
+  ) {
+    if (mode === state.mode) return;
+    state.mode = mode;
+    if (mode === 'other' && !state.choice) {
+      state.choice = defaultAgentChoice(state.kind, selected);
+    }
+  }
+
+  function updateAgentChoice(state: AgentChoiceState, choice: ModelChoice) {
+    state.choice =
+      copyModelChoice(choice) ?? { cli: choice.cli, model: choice.model };
+  }
+
+  function toggleAgentExcluded(state: AgentChoiceState, excluded: boolean) {
+    state.excluded = excluded;
+  }
+
+  function agentError(id: string): string | undefined {
+    return fieldErrors[`agents.${id}`];
+  }
+
+  function agentErrorId(index: number): string {
+    return `${uid}-agent-error-${index}`;
+  }
 
   function updateModel(role: RoleKey, choice: ModelChoice) {
     const effort = normalizeEffort(choice.effort);
@@ -152,12 +243,21 @@
 
   async function retry() {
     if (disabled) return;
-    const payload = sameModels(selected, baseModels)
+    const modelsPayload = sameModels(selected, baseModels)
       ? null
       : cloneModels(selected);
+    const agentsPayload = agentsDirty
+      ? agentStates
+          .filter((state) => !state.excluded)
+          .map((state) => ({
+            id: state.id,
+            choice:
+              state.mode === 'other' ? copyModelChoice(state.choice) : null,
+          }))
+      : null;
     sending = true;
     try {
-      await onRetry(payload);
+      await onRetry(modelsPayload, agentsPayload);
     } catch {
       // El padre muestra el error de la acción.
     } finally {
@@ -226,6 +326,82 @@
             selected.escalation = choice;
           }}
         />
+        {#if agentStates.length > 0}
+          <div class="agent-models">
+            <h3>Agentes</h3>
+            {#each agentStates as state, index (state.id)}
+              {@const fieldError = agentError(state.id)}
+              <fieldset
+                class="agent-model"
+                aria-describedby={fieldError ? agentErrorId(index) : undefined}
+              >
+                <legend>{state.name}</legend>
+                <div class="agent-model-options">
+                  <label class="radio-option">
+                    <input
+                      type="radio"
+                      name={`${uid}-agent-${index}-mode`}
+                      value="function"
+                      checked={state.mode === 'function'}
+                      disabled={disabled || state.excluded}
+                      aria-describedby={fieldError
+                        ? agentErrorId(index)
+                        : undefined}
+                      onchange={() => updateAgentMode(state, 'function')}
+                    />
+                    <span>El de la función</span>
+                  </label>
+                  <label class="radio-option">
+                    <input
+                      type="radio"
+                      name={`${uid}-agent-${index}-mode`}
+                      value="other"
+                      checked={state.mode === 'other'}
+                      disabled={disabled || state.excluded}
+                      aria-describedby={fieldError
+                        ? agentErrorId(index)
+                        : undefined}
+                      onchange={() => updateAgentMode(state, 'other')}
+                    />
+                    <span>Otro</span>
+                  </label>
+                  <label class="check-label agent-exclude">
+                    <input
+                      type="checkbox"
+                      checked={state.excluded}
+                      disabled={disabled}
+                      onchange={(event) =>
+                        toggleAgentExcluded(
+                          state,
+                          event.currentTarget.checked,
+                        )}
+                    />
+                    <span>Seguir sin este agente</span>
+                  </label>
+                </div>
+                {#if !state.excluded && state.mode === 'other' && state.choice}
+                  <ModelFields
+                    role={state.kind === 'implementer'
+                      ? 'implementar'
+                      : 'revisar'}
+                    choice={state.choice}
+                    error={fieldError}
+                    errorId={agentErrorId(index)}
+                    cliId={`${uid}-agent-${index}-cli`}
+                    modelId={`${uid}-agent-${index}-model`}
+                    effortId={`${uid}-agent-${index}-effort`}
+                    {disabled}
+                    onChange={(choice) => updateAgentChoice(state, choice)}
+                  />
+                {:else if fieldError}
+                  <p id={agentErrorId(index)} class="field-error">
+                    {fieldError}
+                  </p>
+                {/if}
+              </fieldset>
+            {/each}
+          </div>
+        {/if}
       </fieldset>
     {/key}
   {:else if formOpen === 'revise'}
@@ -309,7 +485,7 @@
 
 <DecisionBar
   title={formOpen === 'revise' ? 'Corregir la propuesta' : 'Necesita tu ayuda'}
-  note={modelsDirty ? 'Se usarán los modelos que has cambiado.' : undefined}
+  note={dirty ? 'Se usarán los modelos que has cambiado.' : undefined}
   tone="turn"
   {noticeCount}
   {notices}
@@ -341,5 +517,66 @@
 
   .decision-form textarea {
     min-height: 4.5rem;
+  }
+
+  .agent-models {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--linea);
+  }
+
+  .agent-models h3 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .agent-model {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .agent-model > legend {
+    padding: 0;
+    margin-bottom: 2px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .agent-model-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+    min-width: 0;
+  }
+
+  .radio-option,
+  .check-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 13px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+
+  .radio-option input,
+  .check-label input {
+    flex: none;
+    width: auto;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
   }
 </style>

@@ -845,7 +845,7 @@ async fn modelo_no_disponible_pide_ayuda_y_retry_usa_el_nuevo() {
     let before_retry_requests = fixture.runner.requests().len();
     let retried = fixture
         .engine
-        .retry(&id, Some(new_models.clone()), None)
+        .retry(&id, Some(new_models.clone()), None, None)
         .await
         .unwrap();
     assert_eq!(retried.phase, Phase::Drafting);
@@ -877,7 +877,7 @@ async fn retry_solo_desde_needs_help_y_respeta_modelos_si_no_se_dan() {
     let run = fixture.start("Petición", fixture.project());
     let id = run.id.clone();
     assert!(matches!(
-        fixture.engine.retry(&id, None, None).await,
+        fixture.engine.retry(&id, None, None, None).await,
         Err(CoreError::WrongPhase)
     ));
     fixture
@@ -886,7 +886,7 @@ async fn retry_solo_desde_needs_help_y_respeta_modelos_si_no_se_dan() {
     let failed = advance_ok(&fixture.engine, &id).await;
     assert_eq!(failed.phase, Phase::NeedsHelp);
     let models = failed.models.clone();
-    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None, None).await.unwrap();
     assert_eq!(retried.phase, Phase::Drafting);
     assert!(retried.help.is_none());
     assert_eq!(retried.models, models);
@@ -1099,7 +1099,7 @@ async fn revisores_que_fallan_esperan_al_otro_y_conservan_registros() {
     fixture
         .runner
         .reply_json("design", review_json("Se puede implementar.", vec![]));
-    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None, None).await.unwrap();
     assert_eq!(retried.phase, Phase::ReviewingSpec);
     let done = advance_ok(&fixture.engine, &id).await;
     assert_eq!(done.phase, Phase::AwaitingSpec);
@@ -1378,7 +1378,7 @@ async fn revision_lee_de_git_y_no_del_disco() {
     fixture
         .runner
         .reply_json("design", review_json("Se puede implementar.", vec![]));
-    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None, None).await.unwrap();
     assert_eq!(retried.phase, Phase::ReviewingSpec);
     let done = advance_ok(&fixture.engine, &id).await;
     assert_eq!(done.phase, Phase::AwaitingSpec);
@@ -1599,7 +1599,7 @@ async fn bloqueo_ocupado_para_advance_decide_retry_y_discard() {
         Err(CoreError::Busy)
     ));
     assert!(matches!(
-        fixture.engine.retry(&id, None, None).await,
+        fixture.engine.retry(&id, None, None, None).await,
         Err(CoreError::Busy)
     ));
     assert!(matches!(
@@ -2036,6 +2036,7 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
             kind: harness_core::RunKind::Change,
             depth: harness_core::Depth::Quick,
             skills: Vec::new(),
+            agents: Vec::new(),
         })
         .unwrap();
     let id = run.id.clone();

@@ -134,6 +134,7 @@ describe('skills: ayudantes', () => {
     );
     expect(problemText('empty')).toBe('No tiene instrucciones.');
     expect(rolesText(['reviewer', 'drafter'])).toBe('redactar y revisar');
+    expect(rolesText([])).toBe('solo para agentes');
     expect(activeDocumentsLabel({ documentsChars: 10 }, skill)).toBe(
       'Incluir sus 2 documentos',
     );

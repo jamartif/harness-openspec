@@ -14,13 +14,14 @@ use crate::checks::{failure_text, regressions, run_checks, tail_chars, OUTPUT_TA
 use crate::findings::{extended_tests, is_test_path, modified_tests};
 use crate::model::{
     AttemptRecord, CheckResult, CoreError, EventKind, Finding, Phase, Reproduction, ResultSummary,
-    Role, Run, Task,
+    Role, Run, RunAgent, Task,
 };
 use crate::openspec::OpenSpec;
 use crate::prompts::{
     implement, reproduce, reproduction_note, review_reproduction as review_reproduction_prompt,
 };
 
+use super::agents;
 use super::calls::{agent_help, choice_text, CallReply};
 use super::review_common::{
     collect_change_files, collect_reproduction_code_files, prepare_folder, run_reviewer,
@@ -195,6 +196,7 @@ async fn review_reproduction(
         engine,
         &run.id,
         "Revisor de reproducción",
+        None,
         &folder,
         &prompt,
         run.models.reviewer.clone(),
@@ -225,6 +227,7 @@ async fn attempt_task(
     ws: &Workspace,
     task_index: usize,
     attempt: u8,
+    agent: Option<&RunAgent>,
     label: &str,
     choice: ModelChoice,
     cancel: &CancellationToken,
@@ -265,10 +268,14 @@ async fn attempt_task(
             err.to_string(),
         )
     })?;
-    let selected = skills::for_role(run, snapshots, Role::Implementer)?;
-    let prompt = skills::apply(prompt, &selected)?;
-    let skill_names = skills::event_names(&selected);
-    drop(selected);
+    let (prompt, skill_names) = if let Some(agent) = agent {
+        skills::apply_agent(prompt, run, snapshots, agent)?
+    } else {
+        let selected = skills::for_role(run, snapshots, Role::Implementer)?;
+        let prompt = skills::apply(prompt, &selected)?;
+        let names = skills::event_names(&selected);
+        (prompt, names)
+    };
 
     if cancel.is_cancelled() {
         return Err(PhaseError::Cancelled);
@@ -281,6 +288,7 @@ async fn attempt_task(
             &run.id,
             label,
             crate::model::Role::Implementer,
+            agent.map(|agent| agent.name.as_str()),
             choice,
             Access::EditFiles,
             ws.work(),
@@ -568,30 +576,37 @@ pub(super) async fn implementing(
         reset_worktree(engine, &run.id, &ws, &head).await?;
     }
 
-    let Some(title) = run
+    let Some(task) = run
         .change
         .as_ref()
         .and_then(|change| change.tasks.get(task_index))
-        .map(|task| task.title.clone())
+        .cloned()
     else {
         return Err(PhaseError::help(
             "Falta la tarea a implementar",
             format!("la ejecución no tiene la tarea {}", task_index + 1),
         ));
     };
+    let title = task.title.clone();
 
-    let implementer = run.models.implementer.clone();
+    let agent = agents::select_implementer(&task, &run.agents)
+        .and_then(|id| run.agents.iter().find(|agent| agent.id == id).cloned());
+    let implementer = agent
+        .as_ref()
+        .and_then(|agent| agent.choice.clone())
+        .unwrap_or_else(|| run.models.implementer.clone());
     let escalation = run
         .models
-        .effective_escalation()
+        .effective_escalation(&implementer)
         .filter(|_| attempt == 3)
         .cloned();
     let escalated = escalation.is_some();
     let choice = escalation.unwrap_or_else(|| implementer.clone());
-    let label = if escalated {
-        "Implementador de refuerzo"
-    } else {
-        "Implementador"
+    let label = match (&agent, escalated) {
+        (Some(agent), false) => format!("Agente «{}»", agent.name),
+        (Some(agent), true) => format!("Agente «{}», refuerzo", agent.name),
+        (None, false) => "Implementador".to_owned(),
+        (None, true) => "Implementador de refuerzo".to_owned(),
     };
 
     let outcome = attempt_task(
@@ -600,7 +615,8 @@ pub(super) async fn implementing(
         &ws,
         task_index,
         attempt,
-        label,
+        agent.as_ref(),
+        &label,
         choice.clone(),
         cancel,
         procs,
@@ -609,7 +625,7 @@ pub(super) async fn implementing(
     .await?;
     run.attempts.push(AttemptRecord {
         choice,
-        implementer,
+        implementer: implementer.clone(),
         attempt,
         escalated,
         passed: matches!(outcome, AttemptOutcome::Success { .. }),
@@ -688,7 +704,7 @@ pub(super) async fn implementing(
             }
             let escalation = run
                 .models
-                .effective_escalation()
+                .effective_escalation(&implementer)
                 .filter(|_| attempt == 2)
                 .cloned();
             let (next, message) = if attempt == 1 {

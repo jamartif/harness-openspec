@@ -24,15 +24,16 @@ pub use findings::{
 };
 pub use harness_knowledge::{Fragment, Unreadable, UnreadableReason};
 pub use harness_skills::{
-    discover, read, Origin, OriginKind, SkillDocument, SkillError, SkillInfo, SkillProblem,
-    SkillRoots, SkillWarning, Snapshot,
+    discover, discover_agents, read, AgentTemplate, Origin, OriginKind, SkillDocument, SkillError,
+    SkillInfo, SkillProblem, SkillRoots, SkillWarning, Snapshot,
 };
 pub use model::{
-    is_valid_id, new_id, now_rfc3339, Alternative, ApprovalView, AttemptRecord, CallRecord, Change,
-    Check, CheckResult, CoreError, Depth, Diagnosis, Document, Event, EventKind, Feedback, Finding,
-    Help, Knowledge, KnowledgeFragment, Models, Overview, Phase, ProjectConfig, Pushed,
-    Reproduction, ResultSummary, Review, ReviewKind, Role, Run, RunKind, RunSkill, ScopeDecision,
-    ScopeProposal, ScopeQuestion, Scoping, SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
+    is_valid_id, new_id, now_rfc3339, AgentKind, AgentOverride, Alternative, ApprovalView,
+    AttemptRecord, CallRecord, Change, Check, CheckResult, CoreError, Depth, Diagnosis, Document,
+    Event, EventKind, Feedback, Finding, Help, Knowledge, KnowledgeFragment, Models, Overview,
+    Phase, ProjectConfig, Pushed, Reproduction, ResultSummary, Review, ReviewKind, ReviewStage,
+    Role, Run, RunAgent, RunKind, RunSkill, ScopeDecision, ScopeProposal, ScopeQuestion, Scoping,
+    SourceUse, Task, DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
     available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
@@ -44,8 +45,8 @@ pub use prompts::{
     draft_feedback_from_findings, draft_feedback_from_validation, draft_with_documents,
     draft_with_scope, drift, format_approved_scope, format_base, format_checks, format_documents,
     format_files, format_scope_documents, implement, implement_failure, render, reproduce,
-    reproduction_note, review, review_design_full, review_reproduction, scope,
-    scope_feedback_from_comment, search_documents,
+    reproduction_note, review, review_agent_diff, review_agent_spec, review_design_full,
+    review_reproduction, scope, scope_feedback_from_comment, search_documents,
 };
 pub use spec_changes::{spec_changes, SpecChange, SpecChangeKind};
 pub use store::{RunLock, Store};

@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use harness_agents::{AgentRunner, SearchDirs};
 use harness_core::{
-    now_rfc3339, usage_report, ApprovalView, CoreError, Decision, Depth, DriftProgress,
-    DriftReport, Engine, Event, EventKind, Models, NewRun, Phase, Pushed, Run, RunKind, Scope,
-    ScopeChoice, ScopeDecision, Store, UsageReport,
+    now_rfc3339, usage_report, AgentOverride, ApprovalView, CoreError, Decision, Depth,
+    DriftProgress, DriftReport, Engine, Event, EventKind, Models, NewRun, Phase, Pushed, Run,
+    RunKind, Scope, ScopeChoice, ScopeDecision, Store, UsageReport,
 };
 use harness_workspace::{
     branch_commit, list_remotes, push_branch, strip_credentials, web_links, PushReason, Remote,
@@ -530,13 +530,24 @@ fn is_stopped(phase: &Phase, working: bool, has_last_error: bool) -> bool {
     !working && has_last_error && is_working_phase(phase)
 }
 
-fn validate_models(mut models: Models) -> Result<Models, AppError> {
+type RetryChoices = (Option<Models>, Option<Vec<AgentOverride>>);
+
+/// Valida juntos los modelos de cada función y los de los agentes propios.
+fn validate_retry(
+    mut models: Option<Models>,
+    mut agents: Option<Vec<AgentOverride>>,
+) -> Result<RetryChoices, AppError> {
     let mut fields = std::collections::BTreeMap::new();
-    normalize_models(&mut models, &mut fields);
+    if let Some(models) = models.as_mut() {
+        normalize_models(models, &mut fields);
+    }
+    if let Some(agents) = agents.as_mut() {
+        crate::agents::normalize_overrides(agents, &mut fields);
+    }
     if !fields.is_empty() {
         return Err(AppError::invalid("Revisa los modelos marcados.", fields));
     }
-    Ok(models)
+    Ok((models, agents))
 }
 
 impl RunManager {
@@ -731,6 +742,39 @@ impl RunManager {
         drop(drift);
         guard.finish_clean(None);
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Agentes propios
+    // -----------------------------------------------------------------------
+
+    pub async fn agent_templates(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<harness_core::AgentTemplate>, AppError> {
+        crate::agents::agent_templates(
+            &self.inner.projects,
+            self.inner.projects.root().to_path_buf(),
+            &self.inner.home,
+            project_id,
+        )
+        .await
+    }
+
+    pub fn save_agent(
+        &self,
+        project_id: &str,
+        agent: crate::agents::AgentInput,
+    ) -> Result<Vec<crate::agents::ProjectAgent>, AppError> {
+        crate::agents::save_agent(&self.inner.projects, project_id, agent)
+    }
+
+    pub fn delete_agent(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<Vec<crate::agents::ProjectAgent>, AppError> {
+        crate::agents::delete_agent(&self.inner.projects, project_id, id)
     }
 
     // -----------------------------------------------------------------------
@@ -1243,6 +1287,7 @@ impl RunManager {
     // Acciones sobre ejecuciones
     // -----------------------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_run(
         &self,
         project_id: &str,
@@ -1251,6 +1296,7 @@ impl RunManager {
         depth: Option<Depth>,
         base_branch: Option<String>,
         skills: Option<Vec<String>>,
+        agents: Option<Vec<String>>,
     ) -> Result<String, AppError> {
         if request.trim().is_empty() {
             return Err(AppError::invalid_simple(
@@ -1270,6 +1316,7 @@ impl RunManager {
             }
             None => project.config.base_branch.clone(),
         };
+        let run_agents = crate::agents::prepare_run_agents(&project, agents.as_deref())?;
         let run_skills = crate::skills::prepare_run_skills(
             self.inner.projects.root().to_path_buf(),
             project.clone(),
@@ -1286,6 +1333,7 @@ impl RunManager {
             kind,
             depth: depth.unwrap_or_default(),
             skills: run_skills,
+            agents: run_agents,
         })?;
         let id = run.id;
         let mut guard = guard;
@@ -1379,11 +1427,13 @@ impl RunManager {
         Ok(())
     }
 
-    pub async fn retry_run(&self, id: &str, models: Option<Models>) -> Result<(), AppError> {
-        let models = match models {
-            Some(models) => Some(validate_models(models)?),
-            None => None,
-        };
+    pub async fn retry_run(
+        &self,
+        id: &str,
+        models: Option<Models>,
+        agents: Option<Vec<AgentOverride>>,
+    ) -> Result<(), AppError> {
+        let (models, agents) = validate_retry(models, agents)?;
         let snapshot = self.inner.store.load(id)?;
         let resume_preparing = snapshot.phase == Phase::NeedsHelp
             && snapshot
@@ -1410,7 +1460,7 @@ impl RunManager {
             None
         };
         self.run_and_continue(&snapshot, id, RETRY_BUSY, || async {
-            self.inner.engine.retry(id, models, project).await?;
+            self.inner.engine.retry(id, models, project, agents).await?;
             Ok(())
         })
         .await
@@ -1437,6 +1487,10 @@ impl RunManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn validate_models(models: Models) -> Result<Models, AppError> {
+        validate_retry(Some(models), None).map(|(models, _)| models.unwrap())
+    }
     use std::collections::BTreeSet;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -1530,6 +1584,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1565,6 +1620,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1577,6 +1633,7 @@ mod tests {
             "20261224-101112-ffff",
             "Haz algo",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -1619,6 +1676,7 @@ mod tests {
             None,
             Some("otra".to_owned()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1654,6 +1712,7 @@ mod tests {
             None,
             Some("no-existe".to_owned()),
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1686,6 +1745,7 @@ mod tests {
             None,
             Some("otra".to_owned()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1706,7 +1766,9 @@ mod tests {
                 started: started.clone(),
             },
         );
-        commands::retry_run(&env.manager, &id, None).await.unwrap();
+        commands::retry_run(&env.manager, &id, None, None)
+            .await
+            .unwrap();
         started.notified().await;
         let run = env.store.load(&id).unwrap();
         assert_eq!(run.project.base_branch, "otra");
@@ -1738,6 +1800,7 @@ mod tests {
             None,
             Some("otra".to_owned()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1758,7 +1821,9 @@ mod tests {
                 started: started.clone(),
             },
         );
-        commands::retry_run(&env.manager, &id, None).await.unwrap();
+        commands::retry_run(&env.manager, &id, None, None)
+            .await
+            .unwrap();
         started.notified().await;
         let run = env.store.load(&id).unwrap();
         assert_eq!(run.project.base_branch, "main");
@@ -1785,6 +1850,7 @@ mod tests {
             &project.id,
             "Añade algo",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -1870,6 +1936,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
         });
@@ -1882,6 +1949,7 @@ mod tests {
                 &project_b,
                 "Segunda",
                 RunKind::Change,
+                None,
                 None,
                 None,
                 None,
@@ -1927,6 +1995,7 @@ mod tests {
             &project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -2002,6 +2071,7 @@ mod tests {
             &project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -2138,6 +2208,7 @@ mod tests {
             &project.id,
             response,
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -2341,6 +2412,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2359,7 +2431,7 @@ mod tests {
         bad_models.drafter.model = "  ".to_owned();
         bad_models.reviewer.model = String::new();
         bad_models.implementer.model = " ".to_owned();
-        let err = commands::retry_run(&env.manager, &id, Some(bad_models))
+        let err = commands::retry_run(&env.manager, &id, Some(bad_models), None)
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Invalid);
@@ -2386,7 +2458,7 @@ mod tests {
         models.reviewer.model = "nuevo-r".to_owned();
         models.implementer.cli = ExecCli::Claude;
         models.implementer.model = "nuevo-i".to_owned();
-        commands::retry_run(&env.manager, &id, Some(models.clone()))
+        commands::retry_run(&env.manager, &id, Some(models.clone()), None)
             .await
             .unwrap();
         started.notified().await;
@@ -2419,6 +2491,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2442,7 +2515,7 @@ mod tests {
         );
         let mut models = Models::default();
         models.drafter.model = "otro-d".to_owned();
-        commands::retry_run(&env.manager, &id, Some(models))
+        commands::retry_run(&env.manager, &id, Some(models), None)
             .await
             .unwrap();
         started.notified().await;
@@ -2451,7 +2524,7 @@ mod tests {
         assert_eq!(run.models.drafter.model, "otro-d");
 
         commands::pause_run(&env.manager, &id).await.unwrap();
-        let err = commands::retry_run(&env.manager, &id, None)
+        let err = commands::retry_run(&env.manager, &id, None, None)
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::WrongPhase);
@@ -2475,6 +2548,7 @@ mod tests {
             &project.id,
             "Roce",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -2523,6 +2597,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2555,6 +2630,7 @@ mod tests {
             &project.id,
             "En marcha",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -2628,6 +2704,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2695,6 +2772,7 @@ mod tests {
         let project = env.project_config();
         let run1 = engine
             .start(harness_core::NewRun {
+                agents: Vec::new(),
                 request: "Uno".to_owned(),
                 project: project.clone(),
                 models: Models::default(),
@@ -2709,6 +2787,7 @@ mod tests {
 
         let run2 = engine
             .start(harness_core::NewRun {
+                agents: Vec::new(),
                 request: "Dos".to_owned(),
                 project,
                 models: Models::default(),
@@ -2767,6 +2846,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2775,6 +2855,7 @@ mod tests {
             &project2.id,
             "Dos",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -2813,6 +2894,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -2824,7 +2906,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Busy);
-        let err = commands::retry_run(&env.manager, &id1, None)
+        let err = commands::retry_run(&env.manager, &id1, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err.code, ErrorCode::Busy | ErrorCode::WrongPhase));
@@ -2854,6 +2936,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2872,6 +2955,7 @@ mod tests {
             &project2.id,
             "Otra",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -2937,6 +3021,7 @@ mod tests {
             &project.id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -3018,6 +3103,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3052,6 +3138,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3082,6 +3169,7 @@ mod tests {
             &project.id,
             "Antigua",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -3219,6 +3307,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3252,6 +3341,7 @@ mod tests {
             &project2.id,
             "Pausa",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -3290,13 +3380,14 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
         started.notified().await;
         let run_path = env.store.run_dir(&id).unwrap().join("run.json");
         let before = fs::read(&run_path).unwrap();
-        let retry_err = commands::retry_run(&env.manager, &id, None)
+        let retry_err = commands::retry_run(&env.manager, &id, None, None)
             .await
             .unwrap_err();
         let revise_err = commands::revise_run(&env.manager, &id, "")
@@ -3423,6 +3514,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3473,6 +3565,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3490,7 +3583,7 @@ mod tests {
         let manager = env.manager.clone();
         let retry_id = id.clone();
         let task =
-            tokio::spawn(async move { commands::retry_run(&manager, &retry_id, None).await });
+            tokio::spawn(async move { commands::retry_run(&manager, &retry_id, None, None).await });
         changes.changed().await.unwrap();
         let run = env.store.load(&id).unwrap();
         assert_eq!(run.phase, Phase::Drafting);
@@ -3549,6 +3642,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3591,6 +3685,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3621,7 +3716,15 @@ mod tests {
             );
             let id = env
                 .manager
-                .start_run(&project.id, "Petición", RunKind::Change, None, None, None)
+                .start_run(
+                    &project.id,
+                    "Petición",
+                    RunKind::Change,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
                 .await
                 .unwrap();
             env.manager.wait_idle_for_test(&id).await;
@@ -3896,6 +3999,7 @@ mod tests {
             harness_core::Engine::new(env.store.clone(), env.runner.clone(), env.dirs.clone());
         let run = engine
             .start(harness_core::NewRun {
+                agents: Vec::new(),
                 request: "Petición".to_owned(),
                 project: env.project_config(),
                 models: Models::default(),
@@ -4035,6 +4139,7 @@ mod tests {
             harness_core::Engine::new(env.store.clone(), env.runner.clone(), env.dirs.clone());
         let pending = engine
             .start(harness_core::NewRun {
+                agents: Vec::new(),
                 request: "Sin entregar".to_owned(),
                 project: env.project_config(),
                 models: Models::default(),
@@ -4261,6 +4366,7 @@ mod tests {
             &project.id,
             "Otra",
             RunKind::Change,
+            None,
             None,
             None,
             None,

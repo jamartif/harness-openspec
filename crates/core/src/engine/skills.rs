@@ -4,16 +4,18 @@ use std::collections::BTreeMap;
 
 use harness_skills::Snapshot;
 
-use crate::model::{Role, Run, RunSkill};
+use crate::model::{Role, Run, RunAgent, RunSkill};
 use crate::store::Store;
 
 use super::{PhaseError, PhaseResult};
 
-pub(super) const HELP_REASON: &str = "No se han podido leer las skills de esta ejecución";
+pub(super) const HELP_REASON: &str =
+    "No se han podido leer las skills y los agentes de esta ejecución";
 
-/// Lee `skills.json` y comprueba que contiene las copias que la ejecución usa.
+/// Lee `skills.json` y comprueba que contiene las copias que usan la ejecución
+/// y sus agentes.
 pub(super) fn load(store: &Store, run: &Run) -> PhaseResult<BTreeMap<String, Snapshot>> {
-    if run.skills.is_empty() {
+    if run.skills.is_empty() && run.agents.is_empty() {
         return Ok(BTreeMap::new());
     }
     let snapshots = store
@@ -32,6 +34,14 @@ pub(super) fn load(store: &Store, run: &Run) -> PhaseResult<BTreeMap<String, Sna
             return Err(PhaseError::help(
                 HELP_REASON,
                 format!("falta la copia guardada de «{}»", skill.name),
+            ));
+        }
+    }
+    for agent in &run.agents {
+        if !snapshots.contains_key(&agent.hash) {
+            return Err(PhaseError::help(
+                HELP_REASON,
+                format!("falta la copia guardada de «{}»", agent.name),
             ));
         }
     }
@@ -58,6 +68,62 @@ pub(super) fn for_role<'a>(
         selected.push((skill, snapshot));
     }
     Ok(selected)
+}
+
+/// Skills de la ejecución elegidas por un agente propio, en el orden de la ejecución.
+pub(super) fn for_agent<'a>(
+    run: &'a Run,
+    snapshots: &'a BTreeMap<String, Snapshot>,
+    agent: &RunAgent,
+) -> PhaseResult<Vec<(&'a RunSkill, &'a Snapshot)>> {
+    let mut selected = Vec::new();
+    for skill in &run.skills {
+        if !agent.skills.contains(&skill.id) {
+            continue;
+        }
+        let Some(snapshot) = snapshots.get(&skill.hash) else {
+            return Err(PhaseError::help(
+                HELP_REASON,
+                format!("falta la copia guardada de «{}»", skill.name),
+            ));
+        };
+        selected.push((skill, snapshot));
+    }
+    Ok(selected)
+}
+
+/// Instantánea de las instrucciones de un agente.
+pub(super) fn agent_snapshot<'a>(
+    snapshots: &'a BTreeMap<String, Snapshot>,
+    agent: &RunAgent,
+) -> PhaseResult<&'a Snapshot> {
+    snapshots.get(&agent.hash).ok_or_else(|| {
+        PhaseError::help(
+            HELP_REASON,
+            format!("falta la copia guardada de «{}»", agent.name),
+        )
+    })
+}
+
+/// Añade el bloque del agente y, al final, el de sus skills elegidas.
+pub(super) fn apply_agent(
+    prompt: String,
+    run: &Run,
+    snapshots: &BTreeMap<String, Snapshot>,
+    agent: &RunAgent,
+) -> PhaseResult<(String, Vec<String>)> {
+    let snapshot = agent_snapshot(snapshots, agent)?;
+    let prompt = crate::prompts::append_agent_block(prompt, &agent.name, &snapshot.instructions)
+        .map_err(|err| {
+            PhaseError::help(
+                "No se pudo preparar el encargo con el agente",
+                err.to_string(),
+            )
+        })?;
+    let selected = for_agent(run, snapshots, agent)?;
+    let names = event_names(&selected);
+    let prompt = apply(prompt, &selected)?;
+    Ok((prompt, names))
 }
 
 /// Añade el bloque de skills al encargo ya montado.

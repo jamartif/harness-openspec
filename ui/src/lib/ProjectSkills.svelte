@@ -320,11 +320,6 @@
       return;
     }
     actionError = null;
-    if (!input.checked && skill.roles.length === 1 && skill.roles.includes(role)) {
-      input.checked = true;
-      actionError = 'Elige al menos una función.';
-      return;
-    }
     void toggleRole(skill, role, input.checked);
   }
 
@@ -336,11 +331,6 @@
         ? checked
         : skill.roles.includes(option.role),
     ).map((option) => option.role);
-    if (nextRoles.length === 0) {
-      updateActiveField(skill.id, { roles: [...skill.roles] });
-      actionError = 'Elige al menos una función.';
-      return;
-    }
     const previous = [...skill.roles];
     updateActiveField(skill.id, { roles: nextRoles });
     const generation = projectGeneration;
@@ -653,6 +643,12 @@
                   </label>
                 {/each}
               </fieldset>
+
+              {#if item.roles.length === 0}
+                <p class="hint">
+                  Sin función: solo la usan los agentes que la elijan.
+                </p>
+              {/if}
 
               {#if hasDocuments(item, info)}
                 <label class="check-label document-option">

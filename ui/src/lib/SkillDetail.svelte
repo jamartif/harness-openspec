@@ -172,10 +172,6 @@
     if (submitting || !info) return;
     submitError = null;
     stale = false;
-    if (roles.length === 0) {
-      submitError = 'Elige al menos una función.';
-      return;
-    }
     if (problem !== null) {
       submitError = problemText(problem);
       return;
@@ -272,6 +268,12 @@
     </div>
   </dl>
 
+  {#if initialTarget.kind === 'active' && initialTarget.skill.roles.length === 0}
+    <p class="hint">
+      Sin función: solo la usan los agentes que la elijan.
+    </p>
+  {/if}
+
   {#if warnings.length > 0}
     <div class="skill-warnings">
       {#each warnings as warning, index (index)}
@@ -349,6 +351,12 @@
             </label>
           {/each}
         </fieldset>
+
+        {#if roles.length === 0}
+          <p class="hint">
+            Sin función: solo la usan los agentes que la elijan.
+          </p>
+        {/if}
 
         {#if hasDocs}
           <label class="check-label document-option">

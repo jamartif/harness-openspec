@@ -1914,7 +1914,7 @@ describe('RunView: ayuda', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
     await flushMicrotasks();
-    expect(retryRunMock).toHaveBeenCalledWith('r1', null);
+    expect(retryRunMock).toHaveBeenCalledWith('r1', null, null);
     expect(getRunMock).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1000);
     await flushMicrotasks();
@@ -1947,12 +1947,16 @@ describe('RunView: ayuda', () => {
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
 
     await waitFor(() =>
-      expect(retryRunMock).toHaveBeenCalledWith('r1', {
-        drafter: { cli: 'claude', model: 'claude-opus-5-6' },
-        reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
-        implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
-        escalation: null,
-      }),
+      expect(retryRunMock).toHaveBeenCalledWith(
+        'r1',
+        {
+          drafter: { cli: 'claude', model: 'claude-opus-5-6' },
+          reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
+          implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
+          escalation: null,
+        },
+        null,
+      ),
     );
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Revisa los modelos.',
@@ -2137,12 +2141,16 @@ describe('RunView: ayuda', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Cerrar' }));
     await user.click(screen.getByRole('button', { name: 'Reintentar' }));
-    expect(retryRunMock).toHaveBeenCalledWith('r1', {
-      drafter: { cli: 'claude', model: 'claude-opus-5-6' },
-      reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
-      implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
-      escalation: null,
-    });
+    expect(retryRunMock).toHaveBeenCalledWith(
+      'r1',
+      {
+        drafter: { cli: 'claude', model: 'claude-opus-5-6' },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-6' },
+        implementer: { cli: 'opencode', model: 'opencode-go/glm-5' },
+        escalation: null,
+      },
+      null,
+    );
     view.unmount();
   });
 });

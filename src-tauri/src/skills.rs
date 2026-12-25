@@ -14,14 +14,13 @@ use serde::{Deserialize, Serialize};
 use crate::error::AppError;
 use crate::projects::{Project, ProjectStore};
 
-const MAX_ROLE_CHARS: usize = 300_000;
+pub(crate) const MAX_ROLE_CHARS: usize = 300_000;
 const MAX_NAME_CHARS: usize = 100;
 const MAX_DESCRIPTION_CHARS: usize = 2000;
 const MAX_INSTRUCTIONS_BYTES: usize = 64 * 1024;
 const MAX_DOC_DEPTH: usize = 4;
 const MAX_ENTRIES: usize = 2000;
 const OWN_FOLDER_ERROR: &str = "La carpeta no contiene un archivo SKILL.md.";
-const NO_ROLE_ERROR: &str = "Elige al menos una función.";
 const SKILL_PROBLEM_ERROR: &str = "Esta skill no se puede usar.";
 const DOCS_TOO_LARGE_ERROR: &str = "Los documentos de esta skill ocupan demasiado para incluirlos.";
 const ROLE_LIMIT_ERROR: &str =
@@ -47,7 +46,7 @@ pub struct ActiveSkill {
 }
 
 impl ActiveSkill {
-    fn chars(&self) -> usize {
+    pub(crate) fn chars(&self) -> usize {
         self.instructions_chars
             .saturating_add(if self.include_documents {
                 self.documents_chars
@@ -470,9 +469,6 @@ pub async fn activate_skill(
     include_documents: bool,
 ) -> Result<Vec<ProjectSkill>, AppError> {
     let roles = unique_roles(roles);
-    if roles.is_empty() {
-        return Err(AppError::invalid_simple(NO_ROLE_ERROR));
-    }
     if !valid_hash(hash) {
         return Err(AppError::invalid_simple(INVALID_HASH_ERROR));
     }
@@ -548,7 +544,7 @@ pub async fn activate_skill(
 
     check_role_limit(&project.skills, &candidate)?;
     let candidate_for_save = candidate.clone();
-    let saved = projects.update_skills(project_id, move |project| {
+    let saved = projects.modify(project_id, move |project| {
         check_role_limit(&project.skills, &candidate_for_save)?;
         match project
             .skills
@@ -571,7 +567,7 @@ pub async fn deactivate_skill(
     project_id: &str,
     id: &str,
 ) -> Result<Vec<ProjectSkill>, AppError> {
-    let saved = projects.update_skills(project_id, |project| {
+    let saved = projects.modify(project_id, |project| {
         project.skills.retain(|skill| skill.id != id);
         Ok(())
     })?;
@@ -1238,17 +1234,6 @@ mod tests {
             &project_id,
             "claude:vacia",
             &info.hash,
-            vec![],
-            false,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err.message, "Elige al menos una función.");
-        let err = commands::activate_skill(
-            &env.manager,
-            &project_id,
-            "claude:vacia",
-            &info.hash,
             vec![Role::Drafter],
             false,
         )
@@ -1813,6 +1798,7 @@ mod tests {
                 "claude:skill-a".to_owned(),
                 "claude:skill-c".to_owned(),
             ]),
+            None,
         )
         .await
         .unwrap();
@@ -1834,6 +1820,7 @@ mod tests {
             &project_id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -1861,6 +1848,7 @@ mod tests {
             None,
             None,
             Some(Vec::new()),
+            None,
         )
         .await
         .unwrap();
@@ -1879,6 +1867,7 @@ mod tests {
             None,
             None,
             Some(vec!["claude:no-existe".to_owned()]),
+            None,
         )
         .await
         .unwrap_err();
@@ -1914,6 +1903,7 @@ mod tests {
             &project_id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -1973,6 +1963,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1991,6 +1982,7 @@ mod tests {
             &project_id,
             "Petición",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -2024,6 +2016,7 @@ mod tests {
             "Petición",
             RunKind::Change,
             Some(Depth::Quick),
+            None,
             None,
             None,
         )

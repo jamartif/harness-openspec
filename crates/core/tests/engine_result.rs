@@ -292,7 +292,7 @@ async fn dos_fallos_piden_ayuda_sin_commit_y_retry_parte_de_limpio() {
     );
     fixture.push_happy_diff();
 
-    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None, None).await.unwrap();
     assert_eq!(
         retried.phase,
         Phase::Implementing {
@@ -1598,7 +1598,7 @@ async fn rama_ocupada_se_libera_y_se_reintenta_sin_archivar_dos_veces() {
     assert_eq!(saved.head, failed.head);
 
     git_ok(&fixture.repo, &["branch", "-D", &branch]);
-    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None, None).await.unwrap();
     assert_eq!(retried.phase, Phase::Delivering);
     assert!(retried.help.is_none());
     let delivered = advance_ok(&fixture.engine, &id).await;
@@ -1647,7 +1647,7 @@ async fn cierre_tras_archivar_y_antes_de_entregar_no_rearchiva() {
     assert!(saved.archived);
     assert_eq!(saved.head, failed.head);
 
-    let retried = fixture.engine.retry(&id, None, None).await.unwrap();
+    let retried = fixture.engine.retry(&id, None, None, None).await.unwrap();
     assert_eq!(retried.phase, Phase::Delivering);
     let delivered = advance_ok(&fixture.engine, &id).await;
     assert_eq!(

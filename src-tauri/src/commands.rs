@@ -1,9 +1,12 @@
 //! Comandos de Tauri: capa fina sobre `RunManager` y el selector de carpetas nativo.
 
-use harness_core::{ApprovalView, Depth, Models, Role, RunKind, Snapshot};
+use harness_core::{
+    AgentOverride, AgentTemplate, ApprovalView, Depth, Models, Role, RunKind, Snapshot,
+};
 use harness_workspace::Remote;
 use tauri::State;
 
+use crate::agents::{AgentInput, ProjectAgent};
 use crate::error::AppError;
 use crate::projects::{
     AddProjectResult, CommandSuggestion, DocumentsReport, Project, ProjectBranches,
@@ -89,6 +92,7 @@ pub async fn approval_view(manager: &RunManager, id: &str) -> Result<ApprovalVie
     manager.approval_view(id).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn start_run(
     manager: &RunManager,
     project_id: &str,
@@ -97,9 +101,18 @@ pub async fn start_run(
     depth: Option<Depth>,
     base_branch: Option<String>,
     skills: Option<Vec<String>>,
+    agents: Option<Vec<String>>,
 ) -> Result<String, AppError> {
     manager
-        .start_run(project_id, request, kind, depth, base_branch, skills)
+        .start_run(
+            project_id,
+            request,
+            kind,
+            depth,
+            base_branch,
+            skills,
+            agents,
+        )
         .await
 }
 
@@ -131,8 +144,9 @@ pub async fn retry_run(
     manager: &RunManager,
     id: &str,
     models: Option<Models>,
+    agents: Option<Vec<AgentOverride>>,
 ) -> Result<(), AppError> {
-    manager.retry_run(id, models).await
+    manager.retry_run(id, models, agents).await
 }
 
 pub async fn revise_run(manager: &RunManager, id: &str, comment: &str) -> Result<(), AppError> {
@@ -157,6 +171,29 @@ pub async fn open_pushed(
     target: OpenTarget,
 ) -> Result<(), AppError> {
     manager.open_pushed(id, target).await
+}
+
+pub async fn agent_templates(
+    manager: &RunManager,
+    project_id: &str,
+) -> Result<Vec<AgentTemplate>, AppError> {
+    manager.agent_templates(project_id).await
+}
+
+pub async fn save_agent(
+    manager: &RunManager,
+    project_id: &str,
+    agent: AgentInput,
+) -> Result<Vec<ProjectAgent>, AppError> {
+    manager.save_agent(project_id, agent)
+}
+
+pub async fn delete_agent(
+    manager: &RunManager,
+    project_id: &str,
+    id: &str,
+) -> Result<Vec<ProjectAgent>, AppError> {
+    manager.delete_agent(project_id, id)
 }
 
 pub async fn project_skills(
@@ -353,6 +390,7 @@ pub async fn tauri_approval_view(
 }
 
 #[tauri::command(rename = "start_run")]
+#[allow(clippy::too_many_arguments)]
 pub async fn tauri_start_run(
     manager: State<'_, RunManager>,
     project_id: String,
@@ -361,6 +399,7 @@ pub async fn tauri_start_run(
     depth: Option<Depth>,
     base_branch: Option<String>,
     skills: Option<Vec<String>>,
+    agents: Option<Vec<String>>,
 ) -> Result<String, AppError> {
     start_run(
         manager.inner(),
@@ -370,6 +409,7 @@ pub async fn tauri_start_run(
         depth,
         base_branch,
         skills,
+        agents,
     )
     .await
 }
@@ -407,8 +447,9 @@ pub async fn tauri_retry_run(
     manager: State<'_, RunManager>,
     id: String,
     models: Option<Models>,
+    agents: Option<Vec<AgentOverride>>,
 ) -> Result<(), AppError> {
-    retry_run(manager.inner(), &id, models).await
+    retry_run(manager.inner(), &id, models, agents).await
 }
 
 #[tauri::command(rename = "revise_run")]
@@ -449,6 +490,32 @@ pub async fn tauri_open_pushed(
     target: OpenTarget,
 ) -> Result<(), AppError> {
     open_pushed(manager.inner(), &id, target).await
+}
+
+#[tauri::command(rename = "agent_templates")]
+pub async fn tauri_agent_templates(
+    manager: State<'_, RunManager>,
+    project_id: String,
+) -> Result<Vec<AgentTemplate>, AppError> {
+    agent_templates(manager.inner(), &project_id).await
+}
+
+#[tauri::command(rename = "save_agent")]
+pub async fn tauri_save_agent(
+    manager: State<'_, RunManager>,
+    project_id: String,
+    agent: AgentInput,
+) -> Result<Vec<ProjectAgent>, AppError> {
+    save_agent(manager.inner(), &project_id, agent).await
+}
+
+#[tauri::command(rename = "delete_agent")]
+pub async fn tauri_delete_agent(
+    manager: State<'_, RunManager>,
+    project_id: String,
+    id: String,
+) -> Result<Vec<ProjectAgent>, AppError> {
+    delete_agent(manager.inner(), &project_id, &id).await
 }
 
 #[tauri::command(rename = "project_skills")]
@@ -679,6 +746,7 @@ mod tests {
             Some(Depth::Full),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -769,7 +837,7 @@ mod tests {
         assert_keys(&added_json, &["existing", "project"]);
         assert_keys(
             &added_json["project"],
-            &["config", "id", "models", "name", "skills"],
+            &["agents", "config", "id", "models", "name", "skills"],
         );
         assert_keys(
             &added_json["project"]["config"],
@@ -861,6 +929,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -879,6 +948,7 @@ mod tests {
         assert_keys(
             &details_json["run"],
             &[
+                "agents",
                 "archived",
                 "attempts",
                 "attemptsComplete",
@@ -987,6 +1057,7 @@ mod tests {
             &project_id,
             "Otra",
             RunKind::Change,
+            None,
             None,
             None,
             None,
@@ -1147,6 +1218,7 @@ mod tests {
         assert_keys(
             &bug_json,
             &[
+                "agents",
                 "archived",
                 "attempts",
                 "attemptsComplete",
@@ -1302,6 +1374,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1320,6 +1393,7 @@ mod tests {
                 },
                 ..Models::default()
             }),
+            None,
         )
         .await
         .unwrap_err();

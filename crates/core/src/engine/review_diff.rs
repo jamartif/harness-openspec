@@ -1,15 +1,19 @@
 //! Fase de revisión del diff implementado.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use futures::future::join_all;
+use harness_agents::ModelChoice;
 use harness_skills::Snapshot;
 use harness_workspace::{ChangeStatus, Workspace};
 use tokio_util::sync::CancellationToken;
 
 use crate::findings::{is_env_file, validate_findings};
-use crate::model::{EventKind, Finding, Phase, Review, ReviewKind, Role, Run, Task};
-use crate::prompts::review as review_prompt;
+use crate::model::{
+    AgentKind, EventKind, Finding, Phase, Review, ReviewKind, ReviewStage, Role, Run, Task,
+};
+use crate::prompts::{review as review_prompt, review_agent_diff};
 
 use super::implement::build_result;
 use super::review_common::{
@@ -202,6 +206,16 @@ fn correction_instructions(blockers: &[Finding]) -> String {
     text
 }
 
+struct DiffJob {
+    label: String,
+    agent_id: Option<String>,
+    agent_name: Option<String>,
+    folder: PathBuf,
+    prompt: String,
+    choice: ModelChoice,
+    skill_names: Vec<String>,
+}
+
 pub(super) async fn reviewing_diff(
     engine: &Engine,
     run: &mut Run,
@@ -271,25 +285,27 @@ pub(super) async fn reviewing_diff(
         .store
         .reviews_dir(&run.id)
         .map_err(PhaseError::Store)?;
-    let folder = reviews_root.join(format!("{round}-diff"));
-    prepare_folder(&folder)?;
-    for (rel, bytes) in &change_entries {
-        write_review_file(&folder, rel, bytes)?;
-    }
-    for (rel, bytes) in &code_entries {
-        write_review_file(&folder, &Path::new("codigo").join(rel), bytes)?;
-    }
-    write_review_file(&folder, Path::new("cambios.diff"), patch.as_bytes())?;
-    if let Some(reproduction_patch) = &reproduction_patch {
-        write_review_file(
-            &folder,
-            Path::new("reproduccion.diff"),
-            reproduction_patch.as_bytes(),
-        )?;
-    }
+    let write_folder = |folder: &Path| -> PhaseResult<()> {
+        prepare_folder(folder)?;
+        for (rel, bytes) in &change_entries {
+            write_review_file(folder, rel, bytes)?;
+        }
+        for (rel, bytes) in &code_entries {
+            write_review_file(folder, &Path::new("codigo").join(rel), bytes)?;
+        }
+        write_review_file(folder, Path::new("cambios.diff"), patch.as_bytes())?;
+        if let Some(reproduction_patch) = &reproduction_patch {
+            write_review_file(
+                folder,
+                Path::new("reproduccion.diff"),
+                reproduction_patch.as_bytes(),
+            )?;
+        }
+        Ok(())
+    };
 
     let mut validation = validation_files(&change_entries, None);
-    validation.push(("cambios.diff".to_owned(), patch));
+    validation.push(("cambios.diff".to_owned(), patch.clone()));
     if let Some(reproduction_patch) = &reproduction_patch {
         validation.push(("reproduccion.diff".to_owned(), reproduction_patch.clone()));
     }
@@ -305,33 +321,120 @@ pub(super) async fn reviewing_diff(
             skills::event_names(&selected),
         )
     };
-    let reviewer = run_reviewer(
-        engine,
-        &run.id,
-        "Revisor de diff",
-        &folder,
-        &prompt,
-        run.models.reviewer.clone(),
-        &skill_names,
-        cancel,
-    )
-    .await;
-    run.calls.extend(reviewer.records);
-    let output = reviewer.outcome?;
-
-    let findings = validate_findings(&output, &validation);
-    let blockers: Vec<Finding> = findings
+    let folder = reviews_root.join(format!("{round}-diff"));
+    write_folder(&folder)?;
+    let mut jobs = vec![DiffJob {
+        label: "Revisor de diff".to_owned(),
+        agent_id: None,
+        agent_name: None,
+        folder,
+        prompt,
+        choice: run.models.reviewer.clone(),
+        skill_names,
+    }];
+    for (index, agent) in run
+        .agents
         .iter()
-        .filter(|finding| finding.blocking)
-        .cloned()
+        .filter(|agent| {
+            agent.kind == AgentKind::Reviewer && agent.stages.contains(&ReviewStage::Diff)
+        })
+        .enumerate()
+    {
+        let base = review_agent_diff().map_err(|err| {
+            PhaseError::help("No se pudo preparar el prompt del revisor", err.to_string())
+        })?;
+        let (prompt, skill_names) = skills::apply_agent(base, run, snapshots, agent)?;
+        let folder = reviews_root.join(format!("{round}-diff-agente-{}", index + 1));
+        write_folder(&folder)?;
+        let choice = agent
+            .choice
+            .clone()
+            .unwrap_or_else(|| run.models.reviewer.clone());
+        jobs.push(DiffJob {
+            label: format!("Agente «{}»", agent.name),
+            agent_id: Some(agent.id.clone()),
+            agent_name: Some(agent.name.clone()),
+            folder,
+            prompt,
+            choice,
+            skill_names,
+        });
+    }
+
+    let runs = join_all(jobs.iter().map(|job| {
+        run_reviewer(
+            engine,
+            &run.id,
+            &job.label,
+            job.agent_name.as_deref(),
+            &job.folder,
+            &job.prompt,
+            job.choice.clone(),
+            &job.skill_names,
+            cancel,
+        )
+    }))
+    .await;
+
+    let mut store_error = None;
+    let mut cancelled = false;
+    let mut help_error: Option<PhaseError> = None;
+    let mut reviews = Vec::with_capacity(jobs.len());
+    for (job, finished) in jobs.iter().zip(runs) {
+        // Se guardan antes las llamadas de todos para que cuenten sus tokens.
+        run.calls.extend(finished.records);
+        match finished.outcome {
+            Ok(output) => {
+                let findings = validate_findings(&output, &validation);
+                reviews.push(Review {
+                    kind: if job.agent_id.is_some() {
+                        ReviewKind::Custom
+                    } else {
+                        ReviewKind::Diff
+                    },
+                    agent: job.agent_id.clone(),
+                    round,
+                    summary: output.summary,
+                    findings,
+                });
+            }
+            Err(PhaseError::Cancelled) => cancelled = true,
+            Err(PhaseError::Store(err)) => {
+                if store_error.is_none() {
+                    store_error = Some(err);
+                }
+            }
+            Err(err) => {
+                if help_error.is_none() {
+                    help_error = Some(err);
+                }
+            }
+        }
+    }
+    if let Some(err) = store_error {
+        return Err(PhaseError::Store(err));
+    }
+    if cancelled {
+        return Err(PhaseError::Cancelled);
+    }
+    if let Some(err) = help_error {
+        return Err(err);
+    }
+
+    let blocking = reviews
+        .iter()
+        .any(|review| review.findings.iter().any(|finding| finding.blocking));
+    let blockers: Vec<Finding> = reviews
+        .iter()
+        .flat_map(|review| {
+            review
+                .findings
+                .iter()
+                .filter(|finding| finding.blocking)
+                .cloned()
+        })
         .collect();
-    let blocking = !blockers.is_empty();
-    run.diff_reviews.push(Review {
-        kind: ReviewKind::Diff,
-        round,
-        summary: output.summary,
-        findings,
-    });
+    run.diff_reviews.extend(reviews);
 
     if blocking && !run.diff_fixed {
         let files = files_outside_openspec(&diff.files);
@@ -346,6 +449,7 @@ pub(super) async fn reviewing_diff(
             title: "Corregir la revisión".to_owned(),
             instructions: correction_instructions(&blockers),
             files,
+            agent: None,
             commit: None,
             last_failure: None,
             reproduces: Vec::new(),

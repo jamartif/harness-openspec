@@ -249,6 +249,7 @@ mod tests {
     fn call(choice: &ModelChoice, ok: bool) -> CallRecord {
         CallRecord {
             role: Role::Implementer,
+            agent: None,
             choice: choice.clone(),
             usage: Usage {
                 cost_usd: Some(0.01),

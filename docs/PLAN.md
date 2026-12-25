@@ -331,7 +331,7 @@ Se añaden según las vas diciendo. El orden se decide al empezar cada una.
 
 #### 6.1 Skills y agentes, existentes y propios
 
-Terminado: `add-skills` · Previsto: `add-custom-agents`
+Terminados: `add-skills`, `add-custom-agents`
 
 Hoy los agentes trabajan sin tus skills ni tus agentes: se desactivan a propósito para que nada ajeno cambie sus permisos ni contamine a los revisores. Se podrán usar, pero solo los que elijas.
 
@@ -353,6 +353,8 @@ Hoy los agentes trabajan sin tus skills ni tus agentes: se desactivan a propósi
 - Antes de activar una se ve su contenido y su origen. Las del repositorio no se activan solas.
 - Cada ejecución guarda la versión exacta que usó. Si la skill cambia después, se avisa y no altera una ejecución en marcha.
 - Se muestra cuánto ocupa, porque cada skill gasta tokens en cada llamada.
+
+**Comprobado en la ventana** (25-12-2026, con Codex, Claude y OpenCode): 48 skills y 30 agentes encontrados en el equipo. Una petición real usó la misma skill en tres CLI; otra repartió las tareas entre un agente propio para `src/` y el implementador habitual para `README.md`, sumó un revisor propio y entregó la rama. También se probó una skill sin función reservada a un solo agente y la recuperación tras el fallo de modelo de un agente (retirar uno y cambiar el modelo del otro a otra CLI). Corregido al verlo: al retirar un agente a mitad ya no quedan vigentes sus avisos de rondas anteriores, y el fallo indica qué agente propio falló.
 
 **Salida:** un cambio de interfaz en Ariadna hecho con una skill de diseño existente y revisado por un agente propio, con la misma skill funcionando en dos CLI distintas.
 

@@ -1,5 +1,6 @@
 //! Descubrimiento y lectura de las skills instaladas y propias.
 
+mod agents;
 mod header;
 
 use std::collections::HashSet;
@@ -9,6 +10,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+pub use agents::{discover_agents, AgentTemplate};
 
 const MAX_SKILL_BYTES: u64 = 64 * 1024;
 const MAX_DOCS_BYTES: u64 = 200 * 1024;

@@ -5,7 +5,8 @@ import Reviews, {
   latestFindings,
   latestReviews,
 } from './Reviews.svelte';
-import type { Review } from './api';
+import { findingKey } from './findings';
+import type { Review, RunAgent } from './api';
 
 const reviews: Review[] = [
   {
@@ -159,5 +160,144 @@ describe('Reviews: revisión completa', () => {
         (element) => element.textContent,
       ),
     ).toEqual(['Comprensión', 'Simplicidad', 'Diseño', 'Preparación']);
+  });
+});
+
+function runAgent(id: string, name: string): RunAgent {
+  return {
+    id,
+    name,
+    kind: 'reviewer',
+    paths: [],
+    stages: ['diff'],
+    choice: null,
+    skills: [],
+    hash: `h-${id}`,
+  };
+}
+
+describe('Reviews: agentes propios', () => {
+  const agents = [runAgent('g1', 'Seguridad'), runAgent('g2', 'Rendimiento')];
+  const customReviews: Review[] = [
+    {
+      kind: 'diff',
+      round: 1,
+      summary: 'Diff ronda 1',
+      findings: [],
+    },
+    {
+      kind: 'custom',
+      agent: 'g2',
+      round: 1,
+      summary: 'Rendimiento ronda 1',
+      findings: [],
+    },
+    {
+      kind: 'custom',
+      agent: 'g1',
+      round: 1,
+      summary: 'Seguridad ronda 1',
+      findings: [],
+    },
+    {
+      kind: 'custom',
+      agent: 'g2',
+      round: 2,
+      summary: 'Rendimiento ronda 2',
+      findings: [
+        {
+          blocking: false,
+          quote: 'misma cita',
+          problem: 'mismo problema',
+          suggestion: '',
+        },
+      ],
+    },
+    {
+      kind: 'custom',
+      agent: 'g1',
+      round: 2,
+      summary: 'Seguridad ronda 2',
+      findings: [
+        {
+          blocking: false,
+          quote: 'misma cita',
+          problem: 'mismo problema',
+          suggestion: '',
+        },
+      ],
+    },
+  ];
+
+  it('guarda la última ronda de cada agente y los coloca tras los de serie en el orden de run.agents', () => {
+    expect(
+      latestReviews(customReviews, agents).map((review) => review.summary),
+    ).toEqual([
+      'Diff ronda 1',
+      'Seguridad ronda 2',
+      'Rendimiento ronda 2',
+    ]);
+    expect(
+      latestReviews(customReviews).map((review) => review.summary),
+    ).toEqual([
+      'Diff ronda 1',
+      'Rendimiento ronda 2',
+      'Seguridad ronda 2',
+    ]);
+  });
+
+  it('muestra el nombre de cada agente, su ronda y sus hallazgos sin confundirlos', () => {
+    render(Reviews, {
+      title: 'Revisión del resultado',
+      reviews: customReviews,
+      agents,
+    });
+    expect(
+      [...document.querySelectorAll('.review-heading strong')].map(
+        (element) => element.textContent,
+      ),
+    ).toEqual(['Diff', 'Seguridad', 'Rendimiento']);
+    expect(screen.getByText('Seguridad ronda 2')).toBeInTheDocument();
+    expect(screen.getByText('Rendimiento ronda 2')).toBeInTheDocument();
+    expect(screen.queryByText('Seguridad ronda 1')).not.toBeInTheDocument();
+    expect(screen.queryByText('Rendimiento ronda 1')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('.finding')).toHaveLength(2);
+
+    const findings = latestFindings(customReviews, agents);
+    expect(findings).toHaveLength(2);
+    expect(new Set(findings.map((finding) => findingKey(finding))).size).toBe(2);
+  });
+
+  it('llama Agente retirado a un agente que ya no está en la ejecución', () => {
+    render(Reviews, {
+      title: 'Revisión del resultado',
+      reviews: [
+        {
+          kind: 'custom',
+          agent: 'g9',
+          round: 1,
+          summary: 'Hallazgo de un agente quitado',
+          findings: [],
+        },
+      ],
+      agents,
+    });
+    expect(screen.getByText('Agente retirado')).toBeInTheDocument();
+  });
+
+  it('no enseña lo que dijo en una ronda anterior un agente que ya no revisa', () => {
+    const finding = {
+      blocking: true,
+      quote: 'total = 0',
+      problem: 'Ya corregido',
+      suggestion: '',
+    };
+    const reviews: Review[] = [
+      { kind: 'diff', round: 1, summary: 'uno', findings: [] },
+      { kind: 'custom', agent: 'g9', round: 1, summary: 'vieja', findings: [finding] },
+      { kind: 'diff', round: 2, summary: 'dos', findings: [] },
+    ];
+    expect(latestReviews(reviews).map((review) => review.summary)).toEqual(['dos']);
+    expect(latestFindings(reviews)).toEqual([]);
   });
 });
