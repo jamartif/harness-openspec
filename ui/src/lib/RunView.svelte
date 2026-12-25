@@ -498,6 +498,22 @@
               role: 'status',
             });
           }
+
+          const unverified = (run.change?.unverified ?? []).filter(
+            (item) => typeof item === 'string' && item.trim() !== '',
+          );
+          if (unverified.length > 0) {
+            list.push({
+              key: 'unverified',
+              tone: 'warning',
+              text: unverified.length === 1
+                ? 'La propuesta da por bueno 1 dato sin comprobar.'
+                : `La propuesta da por buenos ${unverified.length} datos sin comprobar.`,
+              items: unverified,
+              action: { tab: 'resumen' },
+              role: 'status',
+            });
+          }
         }
 
         const reason = run.change?.noReproductionReason ?? '';

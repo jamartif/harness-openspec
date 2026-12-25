@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { Finding } from './api';
-  import { findingKey } from './findings';
+  import type { GroupedFinding } from './findings';
+  import { findingKey, joinReviewers } from './findings';
   import InlineText from './InlineText.svelte';
 
   type Props = {
-    findings: Finding[];
+    findings: GroupedFinding[];
     marked: string[];
     disabled?: boolean;
     onChange: (marked: string[]) => void;
@@ -33,6 +33,9 @@
         <span>
           {#if finding.blocking}<strong>Bloqueante</strong>{/if}
           <InlineText text={finding.problem} />
+          {#if (finding.reviewers?.length ?? 0) > 1}
+            <span class="finding-reviewers">({joinReviewers(finding.reviewers!)})</span>
+          {/if}
         </span>
       </label>
     {/each}
@@ -76,5 +79,10 @@
   strong {
     margin-right: 6px;
     color: var(--ojo);
+  }
+
+  .finding-reviewers {
+    margin-left: 4px;
+    color: var(--tenue);
   }
 </style>

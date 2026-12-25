@@ -1,5 +1,6 @@
 //! Validación de hallazgos de revisión, tests modificados y archivos de entorno.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use harness_workspace::{ChangeStatus, ChangedFile};
@@ -90,6 +91,246 @@ pub(crate) fn collapse_whitespace(text: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+const STOPWORDS: &[&str] = &[
+    "para",
+    "como",
+    "esta",
+    "este",
+    "esto",
+    "estos",
+    "estas",
+    "pero",
+    "porque",
+    "cuando",
+    "donde",
+    "sobre",
+    "entre",
+    "desde",
+    "hasta",
+    "tiene",
+    "tienen",
+    "puede",
+    "pueden",
+    "debe",
+    "deben",
+    "dice",
+    "dicen",
+    "queda",
+    "quedan",
+    "falta",
+    "faltan",
+    "define",
+    "definen",
+    "definir",
+    "fija",
+    "fijan",
+    "fijar",
+    "indica",
+    "indican",
+    "especifica",
+    "especificacion",
+    "propuesta",
+    "cambio",
+    "tarea",
+    "tareas",
+    "archivo",
+    "archivos",
+    "codigo",
+    "funcion",
+    "funciones",
+    "caso",
+    "casos",
+    "valor",
+    "valores",
+    "ningun",
+    "ninguna",
+    "ninguno",
+    "algun",
+    "alguna",
+    "alguno",
+    "solo",
+    "tambien",
+    "mismo",
+    "misma",
+    "otro",
+    "otra",
+    "otros",
+    "otras",
+    "cada",
+    "todo",
+    "toda",
+    "todos",
+    "todas",
+    "hace",
+    "hacer",
+    "sera",
+    "sean",
+    "sino",
+    "aqui",
+    "alli",
+    "tres",
+    "dos",
+    "uno",
+    "una",
+    "unos",
+    "unas",
+    "los",
+    "las",
+    "del",
+    "por",
+    "con",
+    "sin",
+    "que",
+    "hay",
+    "mas",
+    "muy",
+    "bien",
+    "mal",
+    "asi",
+    "shall",
+    "must",
+    "when",
+    "then",
+    "and",
+];
+
+fn normalize_text(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|ch| match ch {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            other => other,
+        })
+        .collect()
+}
+
+fn alphanumeric_words(text: &str) -> Vec<String> {
+    normalize_text(text)
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn norm_quote(text: &str) -> String {
+    let mut joined = alphanumeric_words(text).join(" ");
+    const PREFIXES: &[&str] = &["when ", "then ", "and ", "given ", "requirement "];
+    while let Some(prefix) = PREFIXES
+        .iter()
+        .copied()
+        .find(|prefix| joined.starts_with(prefix))
+    {
+        joined = joined[prefix.len()..].to_owned();
+    }
+    joined
+}
+
+fn keywords(text: &str) -> HashSet<String> {
+    alphanumeric_words(text)
+        .into_iter()
+        .filter(|word| {
+            (word.chars().any(|ch| ch.is_numeric()) || word.chars().count() >= 3)
+                && !STOPWORDS.contains(&word.as_str())
+        })
+        .collect()
+}
+
+fn same_finding(a: &Finding, b: &Finding) -> bool {
+    let qa = norm_quote(&a.quote);
+    let qb = norm_quote(&b.quote);
+    let pa = keywords(&a.problem);
+    let pb = keywords(&b.problem);
+    let shared_p = pa.intersection(&pb).count();
+    let quote_matches = (!qa.is_empty() && qa == qb)
+        || (qa.chars().count().min(qb.chars().count()) >= 16
+            && (qa.contains(&qb) || qb.contains(&qa)));
+    if quote_matches && (shared_p >= 1 || pa.is_empty() || pb.is_empty()) {
+        return true;
+    }
+    let shared_q = keywords(&a.quote).intersection(&keywords(&b.quote)).count();
+    let union_p = pa.union(&pb).count().max(1);
+    shared_q >= 1 && shared_p >= 2 && shared_p * 100 / union_p >= 40
+}
+
+struct FindingGroup<'a> {
+    source_ids: Vec<&'a str>,
+    members: Vec<&'a Finding>,
+}
+
+/// Agrupa hallazgos equivalentes de revisores distintos y devuelve un representante por grupo.
+pub fn merge_findings<'a>(
+    reviews: impl IntoIterator<Item = (&'a str, &'a [Finding])>,
+) -> Vec<Finding> {
+    let mut groups: Vec<FindingGroup<'a>> = Vec::new();
+    for (source_id, findings) in reviews {
+        for finding in findings {
+            if let Some(group) = groups.iter_mut().find(|group| {
+                !group.source_ids.contains(&source_id)
+                    && group
+                        .members
+                        .iter()
+                        .any(|member| same_finding(member, finding))
+            }) {
+                group.source_ids.push(source_id);
+                group.members.push(finding);
+            } else {
+                groups.push(FindingGroup {
+                    source_ids: vec![source_id],
+                    members: vec![finding],
+                });
+            }
+        }
+    }
+
+    let merged: Vec<(bool, Finding)> = groups
+        .iter()
+        .map(|group| {
+            let blocking = group.members.iter().any(|member| member.blocking);
+            let chosen = if blocking {
+                group
+                    .members
+                    .iter()
+                    .find(|member| member.blocking)
+                    .copied()
+                    .expect("un grupo bloqueante tiene un miembro bloqueante")
+            } else {
+                group.members[0]
+            };
+            let mut representative = chosen.clone();
+            if representative.suggestion.trim().is_empty() {
+                if let Some(suggestion) = group
+                    .members
+                    .iter()
+                    .map(|member| &member.suggestion)
+                    .find(|suggestion| !suggestion.trim().is_empty())
+                {
+                    representative.suggestion = suggestion.clone();
+                }
+            }
+            (blocking, representative)
+        })
+        .collect();
+
+    let mut ordered = Vec::with_capacity(merged.len());
+    ordered.extend(
+        merged
+            .iter()
+            .filter(|(blocking, _)| *blocking)
+            .map(|(_, finding)| finding.clone()),
+    );
+    ordered.extend(
+        merged
+            .iter()
+            .filter(|(blocking, _)| !*blocking)
+            .map(|(_, finding)| finding.clone()),
+    );
+    ordered
 }
 
 /// Archivos de test existentes modificados, borrados o renombrados.
@@ -229,6 +470,154 @@ mod tests {
             "summary": "x", "findings": [], "extra": 1
         }))
         .is_err());
+    }
+
+    fn full_finding(blocking: bool, quote: &str, problem: &str, suggestion: &str) -> Finding {
+        Finding {
+            blocking,
+            quote: quote.to_owned(),
+            problem: problem.to_owned(),
+            suggestion: suggestion.to_owned(),
+        }
+    }
+
+    #[test]
+    fn normalizacion_de_citas_y_palabras_clave() {
+        assert_eq!(
+            norm_quote("WHEN el código 2026: ¡Falla!"),
+            "el codigo 2026 falla"
+        );
+        assert_eq!(norm_quote("Requirement: El ñandú 2"), "el ñandu 2");
+        assert_eq!(norm_quote("año"), "año");
+        assert_eq!(norm_quote("then and given valor"), "valor");
+        assert_eq!(norm_quote("!!!"), "");
+
+        let words = keywords("El total SHALL quedar en negativo con 2 fallos de código");
+        for expected in ["total", "negativo", "2", "fallos"] {
+            assert!(words.contains(expected), "falta {expected}: {words:?}");
+        }
+        for excluded in ["el", "shall", "con", "de", "en", "codigo"] {
+            assert!(!words.contains(excluded), "sobra {excluded}: {words:?}");
+        }
+    }
+
+    #[test]
+    fn merge_findings_agrupa_entre_revisores_pero_nunca_del_mismo() {
+        let a = full_finding(
+            true,
+            "El total queda en negativo",
+            "Falta limitar el total",
+            "Limita a cero",
+        );
+        let b = full_finding(
+            false,
+            "when el total queda en negativo.",
+            "Falta limitar el total",
+            "Aplica un máximo",
+        );
+        let same_review_a = a.clone();
+        let same_review_b = a.clone();
+        assert_eq!(
+            merge_findings([("comp", &[same_review_a, same_review_b][..])]),
+            vec![a.clone(), a.clone()]
+        );
+        let merged = merge_findings([("comp", &[a.clone()][..]), ("design", &[b][..])]);
+        assert_eq!(merged, vec![a]);
+
+        let quote_larga = full_finding(
+            true,
+            "El total queda en negativo cuando el descuento",
+            "Falla el cálculo del total",
+            "Limita",
+        );
+        let quote_contenida = full_finding(
+            false,
+            "cuando el descuento",
+            "Falla el cálculo del total",
+            "Limita",
+        );
+        assert_eq!(
+            merge_findings([
+                ("comp", &[quote_larga][..]),
+                ("design", &[quote_contenida][..])
+            ])
+            .len(),
+            1
+        );
+        let quote_corta = full_finding(true, "total", "rompe interfaz", "");
+        let quote_otra = full_finding(false, "el total queda", "rompe contrato", "");
+        assert_eq!(
+            merge_findings([("comp", &[quote_corta][..]), ("design", &[quote_otra][..])]).len(),
+            2
+        );
+
+        let por_problema_a = full_finding(
+            true,
+            "el descuento negativo",
+            "El calculo devuelve un total negativo",
+            "",
+        );
+        let por_problema_b = full_finding(
+            false,
+            "el descuento supera",
+            "El calculo devuelve un total incorrecto",
+            "",
+        );
+        assert_eq!(
+            merge_findings([
+                ("comp", &[por_problema_a][..]),
+                ("design", &[por_problema_b][..])
+            ])
+            .len(),
+            1
+        );
+        let ratio_bajo_a = full_finding(true, "el descuento negativo", "calculo total roto", "");
+        let ratio_bajo_b = full_finding(
+            false,
+            "el descuento supera",
+            "calculo total correcto anade extra",
+            "",
+        );
+        assert_eq!(
+            merge_findings([
+                ("comp", &[ratio_bajo_a][..]),
+                ("design", &[ratio_bajo_b][..])
+            ])
+            .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn merge_findings_ordena_bloqueantes_y_completa_sugerencia() {
+        let menor_b = full_finding(
+            false,
+            "La variable precio no se valida",
+            "Validar la entrada del precio",
+            "",
+        );
+        let menor_a = full_finding(
+            false,
+            "El descuento deja el total negativo",
+            "Aplicar el limite al total",
+            "Aplica un limite",
+        );
+        let bloqueante_a = full_finding(
+            true,
+            "El descuento deja el total negativo",
+            "Aplicar el limite al total",
+            "   ",
+        );
+        let merged = merge_findings([
+            ("comp", &[menor_b.clone()][..]),
+            ("design", &[menor_a][..]),
+            ("readiness", &[bloqueante_a.clone()][..]),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert!(merged[0].blocking);
+        assert_eq!(merged[0].quote, bloqueante_a.quote);
+        assert_eq!(merged[0].suggestion, "Aplica un limite");
+        assert_eq!(merged[1], menor_b);
     }
 
     #[test]

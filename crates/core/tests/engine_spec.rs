@@ -602,6 +602,162 @@ async fn drafting_reintenta_por_check_draft() {
 }
 
 #[tokio::test]
+async fn drafting_rechaza_requisito_modificado_que_no_existe() {
+    let fixture = Fixture::new(&[
+        ("openspec/config.yaml", "schema: spec-driven\n"),
+        (
+            "openspec/specs/mejora/spec.md",
+            "## Requirements\n\n### Requirement: Mejora\n\nEl sistema SHALL aplicar una mejora.\n",
+        ),
+    ]);
+    let base = origin_head(&fixture.repo);
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    let mut malo = draft_json(
+        "cambio",
+        "Cambio",
+        vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+    );
+    malo["specs"] = json!([{
+        "capability": "mejora",
+        "content": "## MODIFIED Requirements\n\n### Requirement: Fantasma\n\nEl sistema SHALL hacer algo.\n"
+    }]);
+    fixture.runner.reply_json("drafter", malo);
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json(
+            "cambio",
+            "Cambio",
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        ),
+    );
+    fixture.push_happy_reviews();
+
+    let done = advance_ok(&fixture.engine, &id).await;
+
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let requests = fixture.runner.requests_for("drafter");
+    assert_eq!(requests.len(), 2);
+    let retry_prompt = &requests[1].prompt;
+    assert!(
+        retry_prompt.contains(
+            "en «mejora», el requisito «Fantasma» está en MODIFIED Requirements pero no existe en la especificación vigente (requisitos vigentes: «Mejora»; si es nuevo, usa ADDED Requirements)"
+        ),
+        "{retry_prompt}"
+    );
+    let work = fixture.store.workspace_dir(&id).unwrap().join("work");
+    assert_eq!(commit_subjects(&work, &base).len(), 1);
+
+    let fixture2 = Fixture::with_config();
+    let run2 = fixture2.start("Petición", fixture2.project());
+    let id2 = run2.id.clone();
+    let mut nuevo = draft_json(
+        "cambio",
+        "Cambio",
+        vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+    );
+    nuevo["specs"] = json!([{
+        "capability": "mejora",
+        "content": "## MODIFIED Requirements\n\n### Requirement: Mejora\n\nEl sistema SHALL hacer algo.\n"
+    }]);
+    fixture2.runner.reply_json("drafter", nuevo.clone());
+    fixture2.runner.reply_json("drafter", nuevo);
+    let failed = advance_ok(&fixture2.engine, &id2).await;
+    assert_eq!(failed.phase, Phase::NeedsHelp);
+    let help = failed.help.unwrap();
+    assert_eq!(
+        help.reason,
+        "El borrador modifica o retira un requisito que no existe"
+    );
+    assert!(
+        help.detail.contains(
+            "en «mejora» no existe especificación vigente: el requisito «Mejora» no puede ir en MODIFIED Requirements (usa ADDED Requirements)"
+        ),
+        "{help:?}"
+    );
+}
+
+#[tokio::test]
+async fn drafting_guarda_unverified_recortado_y_sin_vacios() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    let mut draft = draft_json(
+        "cambio",
+        "Cambio",
+        vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+    );
+    draft["unverified"] = json!(["  Modelo inventado  ", "   ", "", "Otra opción supuesta"]);
+    fixture.runner.reply_json("drafter", draft);
+    fixture.push_happy_reviews();
+
+    let done = advance_ok(&fixture.engine, &id).await;
+
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let change = done.change.unwrap();
+    assert_eq!(
+        change.unverified,
+        vec![
+            "Modelo inventado".to_owned(),
+            "Otra opción supuesta".to_owned()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn revision_repetida_entre_revisores_se_envia_una_vez_al_redactor() {
+    let fixture = Fixture::with_config();
+    let run = fixture.start("Petición", fixture.project());
+    let id = run.id.clone();
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json_with_proposal(
+            "mejorar-carrito",
+            "Primera",
+            "## Why\n\nPrimera propuesta.\n",
+            vec![task_json("Uno", "Haz la tarea.", &["src/app.js"])],
+        ),
+    );
+    let finding = finding_json(true, "El sistema SHALL aplicar una mejora.");
+    fixture.runner.reply_json(
+        "comprehension",
+        review_json("No queda claro.", vec![finding.clone()]),
+    );
+    fixture
+        .runner
+        .reply_json("design", review_json("Falta precisión.", vec![finding]));
+    let seen = Arc::new(Mutex::new(String::new()));
+    let seen_clone = seen.clone();
+    fixture.runner.push(
+        "drafter",
+        FakeStep::Act {
+            action: Arc::new(move |req| {
+                *seen_clone.lock().unwrap() = req.prompt.clone();
+            }),
+            reply: Ok(agent_reply_json(draft_json_with_proposal(
+                "otro-id-ignorado",
+                "Segunda",
+                "## Why\n\nSegunda propuesta.\n",
+                vec![task_json("Uno", "Haz la tarea.", &["src/app.js"])],
+            ))),
+        },
+    );
+    fixture.push_happy_reviews();
+
+    let done = advance_ok(&fixture.engine, &id).await;
+
+    assert_eq!(done.phase, Phase::AwaitingSpec, "help: {:?}", done.help);
+    let prompt = seen.lock().unwrap().clone();
+    assert_eq!(
+        prompt
+            .matches("El sistema SHALL aplicar una mejora.")
+            .count(),
+        1,
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
 async fn drafting_validate_falla_reinicia_copia_y_reintenta() {
     let fixture = Fixture::with_config();
     let base = origin_head(&fixture.repo);
@@ -2082,6 +2238,7 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
             files: vec!["src/app.js".to_owned()],
         }],
         open_questions: Vec::new(),
+        unverified: Vec::new(),
         diagnosis: None,
         reproduction: None,
         no_reproduction_reason: None,

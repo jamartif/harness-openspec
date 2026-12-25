@@ -682,6 +682,7 @@ mod tests {
             title: "Envío gratis".to_owned(),
             skip_specs: true,
             open_questions: Vec::new(),
+            unverified: Vec::new(),
             diagnosis: None,
             no_reproduction_reason: None,
             overview: None,
@@ -730,6 +731,18 @@ mod tests {
             "- overview: resumen para quien pidió el cambio, que decidirá con él sin leer el código. why: para qué sirve el cambio. what: qué se va a hacer y qué seguirá igual."
         ));
         assert!(!draft_text.contains("{{"));
+        for expected in [
+            "unverified: datos técnicos externos al repositorio y a los documentos entregados",
+            "las dudas de negocio para el usuario van en openQuestions, no aquí",
+        ] {
+            assert!(draft_text.contains(expected), "falta «{expected}»");
+            assert!(
+                draft_bug("Arregla el total", &[], DraftStage::Fresh, "")
+                    .unwrap()
+                    .contains(expected),
+                "falta «{expected}» en el prompt de bug"
+            );
+        }
 
         for kind in [
             ReviewKind::Comprehension,

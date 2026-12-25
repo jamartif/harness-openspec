@@ -61,6 +61,7 @@ pub(crate) fn build_env(search_path: &OsStr) -> Vec<(OsString, OsString)> {
 }
 
 /// Interpreta la salida de Claude, mirando el JSON antes que el código de salida.
+#[cfg(test)]
 pub(crate) fn parse(
     code: Option<i32>,
     stdout: &str,
@@ -68,10 +69,23 @@ pub(crate) fn parse(
     truncated: bool,
     schema_requested: bool,
 ) -> Result<ParsedReply, AgentError> {
+    parse_with_usage(code, stdout, stderr, truncated, schema_requested)
+        .map_err(|(error, _usage)| error)
+}
+
+/// Como `parse`, devolviendo también el uso informado cuando la llamada falla.
+pub(crate) fn parse_with_usage(
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    truncated: bool,
+    schema_requested: bool,
+) -> Result<ParsedReply, (AgentError, Usage)> {
     let Some(object) = result_object(stdout) else {
-        return Err(no_result_error(code, stderr, truncated));
+        return Err((no_result_error(code, stderr, truncated), Usage::unknown()));
     };
 
+    let usage = usage_from(&object);
     let result_text = object
         .get("result")
         .and_then(Value::as_str)
@@ -88,9 +102,9 @@ pub(crate) fn parse(
         };
         let status = object.get("api_error_status").and_then(Value::as_u64);
         if status == Some(404) {
-            return Err(AgentError::ModelUnavailable(message));
+            return Err((AgentError::ModelUnavailable(message), usage));
         }
-        return Err(AgentError::Failed(message));
+        return Err((AgentError::Failed(message), usage));
     }
 
     let text = result_text.to_owned();
@@ -99,17 +113,23 @@ pub(crate) fn parse(
         .filter(|value| !value.is_null())
         .cloned();
     if schema_requested && json.is_none() {
-        return Err(AgentError::InvalidReply(with_truncated(
-            "la respuesta de Claude no contiene structured_output".to_owned(),
-            truncated,
-        )));
+        return Err((
+            AgentError::InvalidReply(with_truncated(
+                "la respuesta de Claude no contiene structured_output".to_owned(),
+                truncated,
+            )),
+            usage,
+        ));
     }
 
-    Ok(ParsedReply {
-        text,
-        json,
-        usage: usage_from(&object),
-    })
+    Ok(ParsedReply { text, json, usage })
+}
+
+/// Uso parcial de la salida de Claude aunque la llamada se interrumpa.
+pub(crate) fn partial_usage(stdout: &str) -> Usage {
+    result_object(stdout)
+        .map(|object| usage_from(&object))
+        .unwrap_or_else(Usage::unknown)
 }
 
 fn result_object(stdout: &str) -> Option<Value> {
@@ -168,12 +188,24 @@ fn usage_from(object: &Value) -> Usage {
             }
         }
     }
-    Usage {
+    let mut usage = Usage {
         cost_usd,
         input_tokens,
         output_tokens,
         model: None,
+    };
+    let is_error = object
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if is_error
+        && usage.input_tokens.is_none()
+        && usage.output_tokens.is_none()
+        && usage.cost_usd == Some(0.0)
+    {
+        usage.cost_usd = None;
     }
+    usage
 }
 
 #[cfg(test)]
@@ -328,6 +360,15 @@ mod tests {
     }
 
     #[test]
+    fn modelo_inexistente_sin_tokens_no_inventa_coste_cero() {
+        let (err, usage) =
+            parse_with_usage(Some(1), CLAUDE_MODELO_INEXISTENTE, "", false, false).unwrap_err();
+        assert!(matches!(err, AgentError::ModelUnavailable(_)));
+        assert_eq!(usage, Usage::unknown());
+        assert_eq!(partial_usage(CLAUDE_MODELO_INEXISTENTE), Usage::unknown());
+    }
+
+    #[test]
     fn error_sin_404_es_failed_con_result() {
         let salida =
             r#"{"type":"result","is_error":true,"api_error_status":500,"result":"se rompió"}"#;
@@ -335,6 +376,45 @@ mod tests {
             parse(Some(0), salida, "", false, false).unwrap_err(),
             AgentError::Failed("se rompió".to_owned())
         );
+    }
+
+    #[test]
+    fn error_con_uso_informado_conserva_tokens_y_coste() {
+        let salida = r#"{"type":"result","is_error":true,"api_error_status":500,"result":"se rompió","total_cost_usd":0.02,"modelUsage":{"m":{"inputTokens":15,"outputTokens":7}}}"#;
+        let (err, usage) = parse_with_usage(Some(1), salida, "", false, false).unwrap_err();
+        assert_eq!(err, AgentError::Failed("se rompió".to_owned()));
+        assert_eq!(
+            usage,
+            Usage {
+                cost_usd: Some(0.02),
+                input_tokens: Some(15),
+                output_tokens: Some(7),
+                model: None,
+            }
+        );
+        assert_eq!(partial_usage(salida), usage);
+    }
+
+    #[test]
+    fn invalid_reply_conserva_el_uso_informado() {
+        let salida = r#"{"type":"result","is_error":false,"result":"hola","total_cost_usd":0.01,"modelUsage":{"m":{"inputTokens":10,"outputTokens":4}}}"#;
+        let (err, usage) = parse_with_usage(Some(0), salida, "", false, true).unwrap_err();
+        assert!(matches!(err, AgentError::InvalidReply(_)));
+        assert_eq!(usage.cost_usd, Some(0.01));
+        assert_eq!(usage.input_tokens, Some(10));
+        assert_eq!(usage.output_tokens, Some(4));
+    }
+
+    #[test]
+    fn fallo_sin_datos_deja_el_uso_desconocido() {
+        let salida =
+            r#"{"type":"result","is_error":true,"api_error_status":500,"result":"se rompió"}"#;
+        let (_, usage) = parse_with_usage(Some(1), salida, "", false, false).unwrap_err();
+        assert_eq!(usage, Usage::unknown());
+        let (_, usage) =
+            parse_with_usage(Some(1), "no es json", "fallo", false, false).unwrap_err();
+        assert_eq!(usage, Usage::unknown());
+        assert_eq!(partial_usage("no es json"), Usage::unknown());
     }
 
     #[test]

@@ -366,6 +366,47 @@ async fn reintentar_un_fallo_con_el_limite_superado_llama_al_agente() {
 }
 
 #[tokio::test]
+async fn tokens_de_llamadas_fallidas_cuentan_en_tokens_used_y_en_el_limite() {
+    let fixture = Fixture::with_config();
+    let mut project = fixture.project();
+    project.token_limit = Some(500);
+    let run = fixture.start("Petición", project);
+    let id = run.id.clone();
+    fixture.runner.reply_error_with_usage(
+        "drafter",
+        AgentError::InvalidReply("sin JSON".to_owned()),
+        Usage {
+            cost_usd: Some(0.02),
+            input_tokens: Some(300),
+            output_tokens: Some(100),
+            model: None,
+        },
+    );
+    fixture.runner.reply_json(
+        "drafter",
+        draft_json(
+            "cambio",
+            "Cambio",
+            vec![task_json("Uno", "Hazlo.", &["src/app.js"])],
+        ),
+    );
+
+    let run = advance_ok(&fixture.engine, &id).await;
+
+    assert_eq!(run.phase, Phase::NeedsHelp);
+    let help = run.help.as_ref().unwrap();
+    assert!(help.token_limit);
+    assert_eq!(run.tokens_used(), 300 + 100 + 100 + 20);
+    assert_eq!(run.calls.len(), 2);
+    assert!(!run.calls[0].ok);
+    assert_eq!(run.calls[0].usage.input_tokens, Some(300));
+    assert_eq!(run.calls[0].usage.output_tokens, Some(100));
+    assert_eq!(run.calls[0].usage.cost_usd, Some(0.02));
+    assert_eq!(run.calls[0].duration_ms, 25);
+    assert!(fixture.runner.requests_for("comprehension").is_empty());
+}
+
+#[tokio::test]
 async fn informe_compara_implementadores_y_aparta_las_mezclas_y_las_antiguas() {
     let fixture = Fixture::with_config();
     let id = approved(&fixture, project(&fixture), Models::default(), 1).await;

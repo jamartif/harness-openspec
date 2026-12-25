@@ -43,6 +43,8 @@ pub struct DraftOutput {
     pub tasks: Vec<DraftTask>,
     pub open_questions: Vec<String>,
     #[serde(default)]
+    pub unverified: Vec<String>,
+    #[serde(default)]
     pub diagnosis: Option<Diagnosis>,
     #[serde(default)]
     pub reproduction: Option<DraftReproduction>,
@@ -129,7 +131,8 @@ pub fn draft_schema(kind: RunKind, with_documents: bool) -> Value {
             "skipSpecs",
             "specs",
             "tasks",
-            "openQuestions"
+            "openQuestions",
+            "unverified"
         ],
         "properties": {
             "changeId": { "type": "string" },
@@ -175,6 +178,10 @@ pub fn draft_schema(kind: RunKind, with_documents: bool) -> Value {
                 }
             },
             "openQuestions": {
+                "type": "array",
+                "items": { "type": "string" }
+            },
+            "unverified": {
                 "type": "array",
                 "items": { "type": "string" }
             }
@@ -1218,6 +1225,7 @@ mod tests {
                 },
             ],
             open_questions: vec![],
+            unverified: vec![],
             diagnosis: None,
             reproduction: None,
             no_reproduction_reason: None,
@@ -1344,10 +1352,18 @@ mod tests {
             "specs",
             "tasks",
             "openQuestions",
+            "unverified",
         ] {
             assert!(required.contains(&key), "falta {key}");
             assert!(schema["properties"].get(key).is_some(), "falta {key}");
         }
+        assert_eq!(
+            schema["properties"]["unverified"],
+            json!({
+                "type": "array",
+                "items": { "type": "string" }
+            })
+        );
         let design_types = schema["properties"]["design"]["type"].as_array().unwrap();
         assert!(design_types.contains(&json!("string")));
         assert!(design_types.contains(&json!("null")));
@@ -1394,6 +1410,7 @@ mod tests {
                 files: vec!["a".to_owned()],
             }],
             open_questions: vec!["¿?".to_owned()],
+            unverified: vec!["Dato supuesto".to_owned()],
             diagnosis: None,
             reproduction: None,
             no_reproduction_reason: None,
@@ -1404,6 +1421,7 @@ mod tests {
         assert_eq!(value["changeId"], "cambio");
         assert_eq!(value["skipSpecs"], true);
         assert_eq!(value["openQuestions"][0], "¿?");
+        assert_eq!(value["unverified"][0], "Dato supuesto");
         assert!(value.get("design").is_some());
         assert_eq!(value["design"], Value::Null);
         let parsed: DraftOutput = serde_json::from_value(value).unwrap();
@@ -1426,6 +1444,7 @@ mod tests {
         let absent: DraftOutput = serde_json::from_value(base.clone()).unwrap();
         assert_eq!(absent.overview, None);
         assert_eq!(absent.change_id, "cambio");
+        assert!(absent.unverified.is_empty());
 
         let valid = json!({
             "why": "Motivo del cambio.",
@@ -2268,6 +2287,7 @@ mod tests {
             "specs",
             "tasks",
             "openQuestions",
+            "unverified",
             "diagnosis",
             "reproduction",
             "noReproductionReason",
@@ -2275,6 +2295,13 @@ mod tests {
             assert!(required.contains(&key), "falta {key}");
             assert!(bug["properties"].get(key).is_some(), "falta {key}");
         }
+        assert_eq!(
+            bug["properties"]["unverified"],
+            json!({
+                "type": "array",
+                "items": { "type": "string" }
+            })
+        );
         let diagnosis = &bug["properties"]["diagnosis"];
         assert_eq!(diagnosis["additionalProperties"], false);
         let diagnosis_required: Vec<&str> = diagnosis["required"]

@@ -411,6 +411,8 @@ pub struct Change {
     #[serde(default)]
     pub open_questions: Vec<String>,
     #[serde(default)]
+    pub unverified: Vec<String>,
+    #[serde(default)]
     pub diagnosis: Option<Diagnosis>,
     #[serde(default)]
     pub overview: Option<Overview>,
@@ -736,6 +738,7 @@ mod tests {
                 title: "Envío gratis".to_owned(),
                 skip_specs: false,
                 open_questions: vec!["¿Umbral?".to_owned()],
+                unverified: Vec::new(),
                 diagnosis: Some(Diagnosis {
                     expected: "Envío gratis".to_owned(),
                     observed: "Cobra envío".to_owned(),
@@ -908,7 +911,8 @@ mod tests {
             r#""baseline":[{"name":"tests","passed":true,"failedBefore":false,"#,
             r#""timedOut":false,"outputTail":"ok","durationMs":120}],"#,
             r#""change":{"id":"envio-gratis","title":"Envío gratis","skipSpecs":false,"#,
-            r#""openQuestions":["¿Umbral?"],"diagnosis":{"expected":"Envío gratis","#,
+            r#""openQuestions":["¿Umbral?"],"unverified":[],"#,
+            r#""diagnosis":{"expected":"Envío gratis","#,
             r#""observed":"Cobra envío","cause":"Falta la regla"},"#,
             r#""overview":{"why":"El envío debe ser gratis desde el umbral.","#,
             r#""what":"Se aplica envío gratis a los pedidos grandes y el resto sigue igual."},"#,
@@ -1135,6 +1139,7 @@ mod tests {
         .unwrap();
         assert!(!change.skip_specs);
         assert!(change.open_questions.is_empty());
+        assert!(change.unverified.is_empty());
         assert_eq!(change.diagnosis, None);
         assert_eq!(change.overview, None);
         assert_eq!(change.no_reproduction_reason, None);
@@ -1393,6 +1398,31 @@ mod tests {
         assert_eq!(change.overview, None);
         let value = serde_json::to_value(change).unwrap();
         assert_eq!(value["overview"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn cambio_con_unverified_se_serializa_y_el_antiguo_se_lee() {
+        let change: Change = serde_json::from_value(json!({
+            "id": "cambio",
+            "title": "Título",
+            "unverified": ["Modelo inventado: comprobar en la CLI"]
+        }))
+        .unwrap();
+        assert_eq!(
+            change.unverified,
+            vec!["Modelo inventado: comprobar en la CLI"]
+        );
+        assert_eq!(
+            serde_json::to_value(&change).unwrap()["unverified"],
+            json!(["Modelo inventado: comprobar en la CLI"])
+        );
+
+        let old: Change = serde_json::from_value(json!({
+            "id": "cambio",
+            "title": "Título"
+        }))
+        .unwrap();
+        assert!(old.unverified.is_empty());
     }
 
     #[test]

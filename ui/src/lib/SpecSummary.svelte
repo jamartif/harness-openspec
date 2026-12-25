@@ -46,6 +46,11 @@
   });
   const tasks = $derived(change?.tasks ?? []);
   const questions = $derived(change?.openQuestions ?? []);
+  const unverified = $derived(
+    (change?.unverified ?? []).filter(
+      (item) => typeof item === 'string' && item.trim() !== '',
+    ),
+  );
   const knowledge = $derived(run.knowledge ?? null);
   const conflicts = $derived(
     Array.isArray(change?.conflicts) ? change.conflicts : [],
@@ -181,6 +186,23 @@
         </section>
       {:else}
         <p class="muted">La propuesta no tiene datos guardados.</p>
+      {/if}
+      {#if unverified.length > 0}
+        <section class="assumptions unverified" aria-label="Sin comprobar">
+          <h2>
+            {unverified.length === 1
+              ? '1 dato sin comprobar'
+              : `${unverified.length} datos sin comprobar`}
+          </h2>
+          <p class="muted unverified-note">
+            El agente no ha podido verificar esto en el repositorio ni en los documentos.
+          </p>
+          {#each unverified as item, index (index)}
+            <div class="assumption">
+              <Markdown source={item} />
+            </div>
+          {/each}
+        </section>
       {/if}
       {#if questions.length > 0}
         <section class="assumptions" aria-label="He supuesto">
@@ -363,6 +385,11 @@
     padding: 2px 0 2px 14px;
     border-left: 3px solid var(--ojo);
     min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .unverified-note {
+    margin: 0;
   }
 
   .assumption :global(.markdown p) {

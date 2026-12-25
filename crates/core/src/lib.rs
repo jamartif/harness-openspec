@@ -19,8 +19,8 @@ pub use drift::{
 };
 pub use engine::{Decision, Engine, NewRun, Scope, ScopeChoice};
 pub use findings::{
-    extended_tests, is_env_file, is_test_path, modified_tests, review_schema, validate_findings,
-    ReviewOutput,
+    extended_tests, is_env_file, is_test_path, merge_findings, modified_tests, review_schema,
+    validate_findings, ReviewOutput,
 };
 pub use harness_knowledge::{Fragment, Unreadable, UnreadableReason};
 pub use harness_skills::{
@@ -48,7 +48,7 @@ pub use prompts::{
     reproduction_note, review, review_agent_diff, review_agent_spec, review_design_full,
     review_reproduction, scope, scope_feedback_from_comment, search_documents,
 };
-pub use spec_changes::{spec_changes, SpecChange, SpecChangeKind};
+pub use spec_changes::{check_delta_targets, spec_changes, SpecChange, SpecChangeKind};
 pub use store::{RunLock, Store};
 pub use suggest::{suggest, suggest_wants, Suggestion};
 pub use usage::{usage_report, ImplementerUsage, ModelUsage, UsageReport};

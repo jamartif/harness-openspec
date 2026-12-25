@@ -49,7 +49,93 @@ pub(crate) fn build_env(
     env
 }
 
+fn add_step_finish(
+    part: &Value,
+    cost: &mut Option<f64>,
+    input_tokens: &mut Option<u64>,
+    output_tokens: &mut Option<u64>,
+) {
+    if let Some(step_cost) = part.get("cost").and_then(Value::as_f64) {
+        *cost = Some(cost.unwrap_or(0.0) + step_cost);
+    }
+    let Some(tokens) = part.get("tokens").and_then(Value::as_object) else {
+        return;
+    };
+    let mut has_input = false;
+    let mut add_input = 0u64;
+    if let Some(count) = tokens.get("input").and_then(Value::as_u64) {
+        has_input = true;
+        add_input = add_input.saturating_add(count);
+    }
+    if let Some(cache) = tokens.get("cache").and_then(Value::as_object) {
+        if let Some(count) = cache.get("read").and_then(Value::as_u64) {
+            has_input = true;
+            add_input = add_input.saturating_add(count);
+        }
+        if let Some(count) = cache.get("write").and_then(Value::as_u64) {
+            has_input = true;
+            add_input = add_input.saturating_add(count);
+        }
+    }
+    if has_input {
+        *input_tokens = Some(input_tokens.unwrap_or(0).saturating_add(add_input));
+    }
+
+    let mut has_output = false;
+    let mut add_output = 0u64;
+    if let Some(count) = tokens.get("output").and_then(Value::as_u64) {
+        has_output = true;
+        add_output = add_output.saturating_add(count);
+    }
+    if let Some(count) = tokens.get("reasoning").and_then(Value::as_u64) {
+        has_output = true;
+        add_output = add_output.saturating_add(count);
+    }
+    if has_output {
+        *output_tokens = Some(output_tokens.unwrap_or(0).saturating_add(add_output));
+    }
+}
+
+fn usage_from(cost: Option<f64>, input_tokens: Option<u64>, output_tokens: Option<u64>) -> Usage {
+    let cost_usd = match cost {
+        Some(value) if value != 0.0 => Some(value),
+        _ => None,
+    };
+    Usage {
+        cost_usd,
+        input_tokens,
+        output_tokens,
+        model: None,
+    }
+}
+
+/// Uso parcial de la salida de OpenCode aunque la llamada se interrumpa.
+pub(crate) fn partial_usage(stdout: &str) -> Usage {
+    let mut cost: Option<f64> = None;
+    let mut input_tokens: Option<u64> = None;
+    let mut output_tokens: Option<u64> = None;
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(object) = value.as_object() else {
+            continue;
+        };
+        if object.get("type").and_then(Value::as_str) == Some("step_finish") {
+            if let Some(part) = object.get("part") {
+                add_step_finish(part, &mut cost, &mut input_tokens, &mut output_tokens);
+            }
+        }
+    }
+    usage_from(cost, input_tokens, output_tokens)
+}
+
 /// Interpreta la salida de OpenCode, un evento JSON por línea.
+#[cfg(test)]
 pub(crate) fn parse(
     code: Option<i32>,
     stdout: &str,
@@ -57,6 +143,18 @@ pub(crate) fn parse(
     truncated: bool,
     schema_requested: bool,
 ) -> Result<ParsedReply, AgentError> {
+    parse_with_usage(code, stdout, stderr, truncated, schema_requested)
+        .map_err(|(error, _usage)| error)
+}
+
+/// Como `parse`, devolviendo también el uso informado cuando la llamada falla.
+pub(crate) fn parse_with_usage(
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    truncated: bool,
+    schema_requested: bool,
+) -> Result<ParsedReply, (AgentError, Usage)> {
     let mut last_text: Option<String> = None;
     let mut error: Option<AgentError> = None;
     let mut cost: Option<f64> = None;
@@ -85,46 +183,8 @@ pub(crate) fn parse(
                 }
             }
             Some("step_finish") => {
-                let Some(part) = object.get("part") else {
-                    continue;
-                };
-                if let Some(step_cost) = part.get("cost").and_then(Value::as_f64) {
-                    cost = Some(cost.unwrap_or(0.0) + step_cost);
-                }
-                if let Some(tokens) = part.get("tokens").and_then(Value::as_object) {
-                    let mut has_input = false;
-                    let mut add_input = 0u64;
-                    if let Some(count) = tokens.get("input").and_then(Value::as_u64) {
-                        has_input = true;
-                        add_input = add_input.saturating_add(count);
-                    }
-                    if let Some(cache) = tokens.get("cache").and_then(Value::as_object) {
-                        if let Some(count) = cache.get("read").and_then(Value::as_u64) {
-                            has_input = true;
-                            add_input = add_input.saturating_add(count);
-                        }
-                        if let Some(count) = cache.get("write").and_then(Value::as_u64) {
-                            has_input = true;
-                            add_input = add_input.saturating_add(count);
-                        }
-                    }
-                    if has_input {
-                        input_tokens = Some(input_tokens.unwrap_or(0).saturating_add(add_input));
-                    }
-
-                    let mut has_output = false;
-                    let mut add_output = 0u64;
-                    if let Some(count) = tokens.get("output").and_then(Value::as_u64) {
-                        has_output = true;
-                        add_output = add_output.saturating_add(count);
-                    }
-                    if let Some(count) = tokens.get("reasoning").and_then(Value::as_u64) {
-                        has_output = true;
-                        add_output = add_output.saturating_add(count);
-                    }
-                    if has_output {
-                        output_tokens = Some(output_tokens.unwrap_or(0).saturating_add(add_output));
-                    }
+                if let Some(part) = object.get("part") {
+                    add_step_finish(part, &mut cost, &mut input_tokens, &mut output_tokens);
                 }
             }
             Some("error") if error.is_none() => {
@@ -134,8 +194,9 @@ pub(crate) fn parse(
         }
     }
 
+    let usage = usage_from(cost, input_tokens, output_tokens);
     if let Some(error) = error {
-        return Err(error);
+        return Err((error, usage));
     }
     if code != Some(0) {
         let tail = tail_chars(stderr, 2000);
@@ -147,44 +208,40 @@ pub(crate) fn parse(
         } else {
             tail
         };
-        return Err(AgentError::Failed(with_truncated(message, truncated)));
+        return Err((
+            AgentError::Failed(with_truncated(message, truncated)),
+            usage,
+        ));
     }
 
     let Some(text) = last_text.filter(|text| !text.is_empty()) else {
-        return Err(AgentError::Failed(with_truncated(
-            "OpenCode no devolvió texto".to_owned(),
-            truncated,
-        )));
+        return Err((
+            AgentError::Failed(with_truncated(
+                "OpenCode no devolvió texto".to_owned(),
+                truncated,
+            )),
+            usage,
+        ));
     };
 
     let json = if schema_requested {
         match extract_json(&text) {
             Some(value) => Some(value),
             None => {
-                return Err(AgentError::InvalidReply(with_truncated(
-                    "la respuesta de OpenCode no contiene un objeto JSON legible".to_owned(),
-                    truncated,
-                )))
+                return Err((
+                    AgentError::InvalidReply(with_truncated(
+                        "la respuesta de OpenCode no contiene un objeto JSON legible".to_owned(),
+                        truncated,
+                    )),
+                    usage,
+                ))
             }
         }
     } else {
         None
     };
 
-    let cost_usd = match cost {
-        Some(value) if value != 0.0 => Some(value),
-        _ => None,
-    };
-    Ok(ParsedReply {
-        text,
-        json,
-        usage: Usage {
-            cost_usd,
-            input_tokens,
-            output_tokens,
-            model: None,
-        },
-    })
+    Ok(ParsedReply { text, json, usage })
 }
 
 fn parse_error(error: Option<&Value>) -> AgentError {
@@ -334,6 +391,61 @@ mod tests {
             parse(Some(1), &salida, "", false, false).unwrap_err(),
             AgentError::ModelUnavailable("Model unavailable: opencode-go/no-existe".to_owned())
         );
+    }
+
+    #[test]
+    fn fallo_conserva_tokens_y_coste_de_step_finish() {
+        let salida = format!(
+            "{}\n{}\n{}",
+            r#"{"type":"step_finish","part":{"cost":0.002,"tokens":{"input":10,"output":5,"reasoning":2,"cache":{"read":3,"write":1}}}}"#,
+            r#"{"type":"text","part":{"text":"hola"}}"#,
+            OPENCODE_MODELO_INEXISTENTE
+        );
+        let (err, usage) = parse_with_usage(Some(1), &salida, "", false, false).unwrap_err();
+        assert!(matches!(err, AgentError::ModelUnavailable(_)));
+        assert_eq!(
+            usage,
+            Usage {
+                cost_usd: Some(0.002),
+                input_tokens: Some(14),
+                output_tokens: Some(7),
+                model: None,
+            }
+        );
+        assert_eq!(partial_usage(&salida), usage);
+
+        let sin_json = format!(
+            "{}\n{}\n{}",
+            r#"{"type":"step_finish","part":{"cost":0.002,"tokens":{"input":10,"output":5}}}"#,
+            r#"{"type":"text","part":{"text":"no json"}}"#,
+            ""
+        );
+        let (err, usage) = parse_with_usage(Some(0), &sin_json, "", false, true).unwrap_err();
+        assert!(matches!(err, AgentError::InvalidReply(_)));
+        assert_eq!(usage.cost_usd, Some(0.002));
+        assert_eq!(usage.input_tokens, Some(10));
+        assert_eq!(usage.output_tokens, Some(5));
+
+        let codigo = format!(
+            "{}\n{}",
+            r#"{"type":"step_finish","part":{"cost":0.003,"tokens":{"input":4,"output":2}}}"#,
+            r#"{"type":"text","part":{"text":"hola"}}"#
+        );
+        let (err, usage) = parse_with_usage(Some(2), &codigo, "fallo", false, false).unwrap_err();
+        assert!(matches!(err, AgentError::Failed(_)));
+        assert_eq!(usage.cost_usd, Some(0.003));
+        assert_eq!(usage.input_tokens, Some(4));
+        assert_eq!(usage.output_tokens, Some(2));
+    }
+
+    #[test]
+    fn fallo_sin_uso_informado_deja_uso_desconocido() {
+        let (_, usage) =
+            parse_with_usage(Some(1), OPENCODE_MODELO_INEXISTENTE, "", false, false).unwrap_err();
+        assert_eq!(usage, Usage::unknown());
+        let (_, usage) = parse_with_usage(Some(0), "", "", false, false).unwrap_err();
+        assert_eq!(usage, Usage::unknown());
+        assert_eq!(partial_usage("no es json"), Usage::unknown());
     }
 
     #[test]

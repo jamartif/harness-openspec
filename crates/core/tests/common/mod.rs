@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use harness_agents::{
-    Access, AgentError, AgentReply, AgentRequest, AgentRunner, ModelChoice, SearchDirs, Usage,
+    Access, AgentCallError, AgentError, AgentReply, AgentRequest, AgentRunner, ModelChoice,
+    SearchDirs, Usage,
 };
 use harness_core::{Depth, Engine, NewRun, ProjectConfig, Run, RunKind, Store};
 use serde_json::{json, Value};
@@ -189,6 +190,11 @@ pub type Action = Arc<dyn Fn(&AgentRequest) + Send + Sync>;
 
 pub enum FakeStep {
     Reply(Result<AgentReply, AgentError>),
+    Error {
+        error: AgentError,
+        usage: Usage,
+        duration_ms: Option<u64>,
+    },
     Act {
         action: Action,
         reply: Result<AgentReply, AgentError>,
@@ -306,6 +312,17 @@ impl FakeRunner {
         self.push(function, FakeStep::Reply(Err(error)));
     }
 
+    pub fn reply_error_with_usage(&self, function: &str, error: AgentError, usage: Usage) {
+        self.push(
+            function,
+            FakeStep::Error {
+                error,
+                usage,
+                duration_ms: Some(25),
+            },
+        );
+    }
+
     pub fn requests(&self) -> Vec<RecordedRequest> {
         self.requests.lock().unwrap().clone()
     }
@@ -332,12 +349,32 @@ pub fn agent_reply_json(value: Value) -> AgentReply {
     }
 }
 
+fn bare_call_error(error: AgentError) -> AgentCallError {
+    AgentCallError {
+        error,
+        usage: Usage::unknown(),
+        duration_ms: None,
+    }
+}
+
 impl AgentRunner for FakeRunner {
     fn run<'a>(
         &'a self,
         req: AgentRequest,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<AgentReply, AgentError>> {
+        Box::pin(async move {
+            self.run_with_usage(req, cancel)
+                .await
+                .map_err(|err| err.error)
+        })
+    }
+
+    fn run_with_usage<'a>(
+        &'a self,
+        req: AgentRequest,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<AgentReply, AgentCallError>> {
         Box::pin(async move {
             let mut function = function_name(&req);
             let step = {
@@ -368,31 +405,42 @@ impl AgentRunner for FakeRunner {
                 has_proc_dir: req.proc_dir.is_some(),
             });
             match step {
-                FakeStep::Reply(result) => result,
+                FakeStep::Reply(result) => result.map_err(bare_call_error),
+                FakeStep::Error {
+                    error,
+                    usage,
+                    duration_ms,
+                } => Err(AgentCallError {
+                    error,
+                    usage,
+                    duration_ms,
+                }),
                 FakeStep::Act { action, reply } => {
                     action(&req);
-                    reply
+                    reply.map_err(bare_call_error)
                 }
                 FakeStep::WaitCancel { started } => {
                     started.notify_one();
                     tokio::select! {
-                        _ = cancel.cancelled() => Err(AgentError::Cancelled),
+                        _ = cancel.cancelled() => Err(bare_call_error(AgentError::Cancelled)),
                         _ = std::future::pending::<()>() => unreachable!(),
                     }
                 }
                 FakeStep::Park { started } => {
                     started.notify_one();
-                    std::future::pending::<Result<AgentReply, AgentError>>().await
+                    std::future::pending::<Result<AgentReply, AgentCallError>>().await
                 }
                 FakeStep::Delay { duration, reply } => {
                     tokio::time::sleep(duration).await;
-                    reply
+                    reply.map_err(bare_call_error)
                 }
                 FakeStep::Barrier { barrier, reply } => {
                     tokio::time::timeout(Duration::from_secs(5), barrier.wait())
                         .await
-                        .map_err(|_| AgentError::Failed("barrera agotada".to_owned()))?;
-                    reply
+                        .map_err(|_| {
+                            bare_call_error(AgentError::Failed("barrera agotada".to_owned()))
+                        })?;
+                    reply.map_err(bare_call_error)
                 }
             }
         })

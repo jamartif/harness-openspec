@@ -1264,8 +1264,10 @@ mod tests {
                 "sources",
                 "tasks",
                 "title",
+                "unverified",
             ],
         );
+        assert_eq!(bug_json["change"]["unverified"], json!([]));
         assert_keys(
             &bug_json["change"]["diagnosis"],
             &["cause", "expected", "observed"],

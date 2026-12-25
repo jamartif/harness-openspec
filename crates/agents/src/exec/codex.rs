@@ -178,7 +178,33 @@ fn nonzero_error(code: Option<i32>, stderr: &str, truncated: bool) -> AgentError
     AgentError::Failed(with_truncated(message, truncated))
 }
 
+fn add_turn_usage(
+    object: &serde_json::Map<String, Value>,
+    input_tokens: &mut Option<u64>,
+    output_tokens: &mut Option<u64>,
+) {
+    let Some(usage) = object.get("usage").and_then(Value::as_object) else {
+        return;
+    };
+    if let Some(count) = usage.get("input_tokens").and_then(Value::as_u64) {
+        *input_tokens = Some(input_tokens.unwrap_or(0).saturating_add(count));
+    }
+    if let Some(count) = usage.get("output_tokens").and_then(Value::as_u64) {
+        *output_tokens = Some(output_tokens.unwrap_or(0).saturating_add(count));
+    }
+}
+
+fn usage_from(input_tokens: Option<u64>, output_tokens: Option<u64>) -> Usage {
+    Usage {
+        cost_usd: None,
+        input_tokens,
+        output_tokens,
+        model: None,
+    }
+}
+
 /// Interpreta la salida JSONL de Codex.
+#[cfg(test)]
 pub(crate) fn parse(
     code: Option<i32>,
     stdout: &str,
@@ -186,6 +212,18 @@ pub(crate) fn parse(
     truncated: bool,
     schema_requested: bool,
 ) -> Result<ParsedReply, AgentError> {
+    parse_with_usage(code, stdout, stderr, truncated, schema_requested)
+        .map_err(|(error, _usage)| error)
+}
+
+/// Como `parse`, devolviendo también los tokens informados cuando la llamada falla.
+pub(crate) fn parse_with_usage(
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    truncated: bool,
+    schema_requested: bool,
+) -> Result<ParsedReply, (AgentError, Usage)> {
     let mut last_text: Option<String> = None;
     let mut turn_completed = false;
     let mut pending_error: Option<String> = None;
@@ -218,10 +256,7 @@ pub(crate) fn parse(
             Some("turn.completed") => {
                 turn_completed = true;
                 pending_error = None;
-                if let Some(usage) = object.get("usage").and_then(Value::as_object) {
-                    input_tokens = usage.get("input_tokens").and_then(Value::as_u64);
-                    output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
-                }
+                add_turn_usage(object, &mut input_tokens, &mut output_tokens);
             }
             Some("turn.failed") if fatal_error.is_none() => {
                 fatal_error = Some(error_message(object, "error de Codex"));
@@ -233,53 +268,76 @@ pub(crate) fn parse(
         }
     }
 
+    let usage = usage_from(input_tokens, output_tokens);
     if let Some(message) = fatal_error {
-        return Err(classify_failure(with_truncated(message, truncated)));
+        return Err((classify_failure(with_truncated(message, truncated)), usage));
     }
     if let Some(message) = pending_error {
-        return Err(classify_failure(with_truncated(message, truncated)));
+        return Err((classify_failure(with_truncated(message, truncated)), usage));
     }
     if code != Some(0) {
-        return Err(nonzero_error(code, stderr, truncated));
+        return Err((nonzero_error(code, stderr, truncated), usage));
     }
     if !turn_completed {
-        return Err(AgentError::InvalidReply(with_truncated(
-            "la salida de Codex no contiene turn.completed".to_owned(),
-            truncated,
-        )));
+        return Err((
+            AgentError::InvalidReply(with_truncated(
+                "la salida de Codex no contiene turn.completed".to_owned(),
+                truncated,
+            )),
+            usage,
+        ));
     }
 
     let Some(text) = last_text.filter(|text| !text.trim().is_empty()) else {
-        return Err(AgentError::Failed(with_truncated(
-            "Codex no devolvió texto".to_owned(),
-            truncated,
-        )));
+        return Err((
+            AgentError::Failed(with_truncated(
+                "Codex no devolvió texto".to_owned(),
+                truncated,
+            )),
+            usage,
+        ));
     };
 
     let json = if schema_requested {
         match extract_json(&text) {
             Some(value) => Some(value),
             None => {
-                return Err(AgentError::InvalidReply(with_truncated(
-                    "la respuesta de Codex no contiene un objeto JSON legible".to_owned(),
-                    truncated,
-                )))
+                return Err((
+                    AgentError::InvalidReply(with_truncated(
+                        "la respuesta de Codex no contiene un objeto JSON legible".to_owned(),
+                        truncated,
+                    )),
+                    usage,
+                ))
             }
         }
     } else {
         None
     };
 
-    Ok(ParsedReply {
-        text,
-        json,
-        usage: Usage {
-            cost_usd: None,
-            input_tokens,
-            output_tokens,
-            model: None,
-        },
-    })
+    Ok(ParsedReply { text, json, usage })
+}
+
+/// Tokens acumulados de los eventos `turn.completed` de una salida interrumpida.
+pub(crate) fn partial_usage(stdout: &str) -> Usage {
+    let mut input_tokens: Option<u64> = None;
+    let mut output_tokens: Option<u64> = None;
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(object) = value.as_object() else {
+            continue;
+        };
+        if object.get("type").and_then(Value::as_str) == Some("turn.completed") {
+            add_turn_usage(object, &mut input_tokens, &mut output_tokens);
+        }
+    }
+    usage_from(input_tokens, output_tokens)
 }
 
 #[cfg(test)]
@@ -552,6 +610,25 @@ mod tests {
     }
 
     #[test]
+    fn suma_tokens_de_varios_turnos() {
+        let salida = concat!(
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"hola\"}}\n",
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":6}}\n",
+        );
+        let reply = parse(Some(0), salida, "", false, false).unwrap();
+        assert_eq!(
+            reply.usage,
+            Usage {
+                cost_usd: None,
+                input_tokens: Some(15),
+                output_tokens: Some(10),
+                model: None,
+            }
+        );
+    }
+
+    #[test]
     fn error_tras_turn_completed_si_falla() {
         let salida = format!(
             "{}\n{}\n{}",
@@ -563,6 +640,48 @@ mod tests {
             parse(Some(0), &salida, "", false, false).unwrap_err(),
             AgentError::Failed("fallo posterior".to_owned())
         );
+    }
+
+    #[test]
+    fn fallo_conserva_los_tokens_de_los_turnos_completados() {
+        let salida = concat!(
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}\n",
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}\n",
+            "{\"type\":\"error\",\"message\":\"fallo posterior\"}\n",
+        );
+        let (err, usage) = parse_with_usage(Some(0), salida, "", false, false).unwrap_err();
+        assert_eq!(err, AgentError::Failed("fallo posterior".to_owned()));
+        assert_eq!(usage.input_tokens, Some(12));
+        assert_eq!(usage.output_tokens, Some(7));
+        assert_eq!(partial_usage(salida), usage);
+
+        let salida = concat!(
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"no json\"}}\n",
+        );
+        let (err, usage) = parse_with_usage(Some(0), salida, "", false, true).unwrap_err();
+        assert!(matches!(err, AgentError::InvalidReply(_)));
+        assert_eq!(usage.input_tokens, Some(10));
+        assert_eq!(usage.output_tokens, Some(4));
+
+        let (err, usage) = parse_with_usage(Some(2), CODEX_OK, "fallo", false, false).unwrap_err();
+        assert!(matches!(err, AgentError::Failed(_)));
+        assert_eq!(usage.input_tokens, Some(10));
+        assert_eq!(usage.output_tokens, Some(4));
+    }
+
+    #[test]
+    fn fallo_sin_uso_deja_los_tokens_desconocidos() {
+        let (_, usage) = parse_with_usage(
+            Some(0),
+            r#"{"type":"turn.failed","message":"se rompió"}"#,
+            "",
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(usage, Usage::unknown());
+        assert_eq!(partial_usage("no es json"), Usage::unknown());
     }
 
     #[test]

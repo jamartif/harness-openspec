@@ -125,6 +125,65 @@ pub(crate) fn requirement_blocks(spec: &str) -> Vec<RequirementBlock> {
         .collect()
 }
 
+/// Requisitos `MODIFIED` o `REMOVED` que no existen en la especificación vigente.
+pub fn check_delta_targets(capability: &str, current: Option<&str>, delta: &str) -> Vec<String> {
+    let current_names: Option<Vec<String>> = current.map(|text| {
+        let mut names = Vec::new();
+        for block in requirement_blocks(text) {
+            if !names.contains(&block.name) {
+                names.push(block.name);
+            }
+        }
+        names
+    });
+    let mut errors = Vec::new();
+    for parsed in parse_blocks(delta) {
+        let section = parsed.section.as_deref();
+        let is_modified = is_section(section, "MODIFIED Requirements");
+        let is_removed = is_section(section, "REMOVED Requirements");
+        if !is_modified && !is_removed {
+            continue;
+        }
+        let name = parsed.block.name;
+        let Some(names) = &current_names else {
+            let message = if is_modified {
+                format!(
+                    "en «{capability}» no existe especificación vigente: el requisito «{name}» no puede ir en MODIFIED Requirements (usa ADDED Requirements)"
+                )
+            } else {
+                format!(
+                    "en «{capability}» no existe especificación vigente: el requisito «{name}» no puede ir en REMOVED Requirements"
+                )
+            };
+            errors.push(message);
+            continue;
+        };
+        if names.iter().any(|existing| existing == &name) {
+            continue;
+        }
+        let vigentes = if names.is_empty() {
+            "ninguno".to_owned()
+        } else {
+            names
+                .iter()
+                .map(|existing| format!("«{existing}»"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let message = if is_modified {
+            format!(
+                "en «{capability}», el requisito «{name}» está en MODIFIED Requirements pero no existe en la especificación vigente (requisitos vigentes: {vigentes}; si es nuevo, usa ADDED Requirements)"
+            )
+        } else {
+            format!(
+                "en «{capability}», el requisito «{name}» está en REMOVED Requirements pero no existe en la especificación vigente (requisitos vigentes: {vigentes})"
+            )
+        };
+        errors.push(message);
+    }
+    errors
+}
+
 /// Diferencias de los requisitos modificados o retirados, en el orden del delta.
 pub fn spec_changes(capability: &str, current: &str, delta: &str) -> Vec<SpecChange> {
     let current_blocks = parse_blocks(current);
@@ -380,6 +439,136 @@ Dos.
         assert_eq!(changes[0].kind, SpecChangeKind::Removed);
         assert_eq!(changes[1].kind, SpecChangeKind::Modified);
         assert_eq!(changes[2].kind, SpecChangeKind::Removed);
+    }
+
+    #[test]
+    fn requisitos_modificados_o_retirados_que_no_existen() {
+        let delta = "\
+## MODIFIED Requirements
+
+### Requirement: Dos
+
+Cambiado.
+
+## REMOVED Requirements
+
+### Requirement: Fantasma
+";
+        assert_eq!(
+            check_delta_targets("capacidad", Some(CURRENT), delta),
+            vec![
+                "en «capacidad», el requisito «Fantasma» está en REMOVED Requirements pero no existe en la especificación vigente (requisitos vigentes: «Uno», «Dos»)"
+                    .to_owned()
+            ]
+        );
+
+        let delta = "\
+## MODIFIED Requirements
+
+### Requirement: Nuevo
+
+Cambiado.
+
+## REMOVED Requirements
+
+### Requirement: Otro
+";
+        assert_eq!(
+            check_delta_targets("capacidad", Some(CURRENT), delta),
+            vec![
+                "en «capacidad», el requisito «Nuevo» está en MODIFIED Requirements pero no existe en la especificación vigente (requisitos vigentes: «Uno», «Dos»; si es nuevo, usa ADDED Requirements)"
+                    .to_owned(),
+                "en «capacidad», el requisito «Otro» está en REMOVED Requirements pero no existe en la especificación vigente (requisitos vigentes: «Uno», «Dos»)"
+                    .to_owned(),
+            ]
+        );
+
+        let delta = "\
+## MODIFIED Requirements
+
+### Requirement: Nuevo
+
+Cambiado.
+
+## REMOVED Requirements
+
+### Requirement: Otro
+";
+        assert_eq!(
+            check_delta_targets("nueva", None, delta),
+            vec![
+                "en «nueva» no existe especificación vigente: el requisito «Nuevo» no puede ir en MODIFIED Requirements (usa ADDED Requirements)"
+                    .to_owned(),
+                "en «nueva» no existe especificación vigente: el requisito «Otro» no puede ir en REMOVED Requirements"
+                    .to_owned(),
+            ]
+        );
+        assert_eq!(
+            check_delta_targets("nueva", Some(""), delta),
+            vec![
+                "en «nueva», el requisito «Nuevo» está en MODIFIED Requirements pero no existe en la especificación vigente (requisitos vigentes: ninguno; si es nuevo, usa ADDED Requirements)"
+                    .to_owned(),
+                "en «nueva», el requisito «Otro» está en REMOVED Requirements pero no existe en la especificación vigente (requisitos vigentes: ninguno)"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn requisitos_existentes_y_secciones_que_no_cuentan() {
+        let current = "\
+## Requirements
+
+### Requirement: Uno
+
+Uno.
+
+### Requirement: Uno
+
+Repetido.
+
+### Requirement: Dos
+
+Dos.
+";
+        let delta = "\
+## ADDED Requirements
+
+### Requirement: Nuevo
+
+SHALL algo.
+
+## MODIFIED Requirements
+
+### Requirement: Uno
+
+Uno cambiado.
+
+## REMOVED Requirements
+
+### Requirement: Dos
+";
+        assert!(check_delta_targets("capacidad", Some(current), delta).is_empty());
+
+        let delta = "\
+## MODIFIED Requirements
+
+### Requirement: Fantasma
+
+```md
+## REMOVED Requirements
+### Requirement: Falso
+```
+
+Cambiado.
+";
+        assert_eq!(
+            check_delta_targets("capacidad", Some(current), delta),
+            vec![
+                "en «capacidad», el requisito «Fantasma» está en MODIFIED Requirements pero no existe en la especificación vigente (requisitos vigentes: «Uno», «Dos»; si es nuevo, usa ADDED Requirements)"
+                    .to_owned()
+            ]
+        );
     }
 
     #[test]

@@ -78,7 +78,9 @@
   const activeComment = $derived(
     scope === 'code' ? codeComment : specComment,
   );
-  const findings = $derived(latestFindings(view.run.diffReviews ?? []));
+  const findings = $derived(
+    latestFindings(view.run.diffReviews ?? [], view.run.agents ?? []),
+  );
   const selected = $derived(
     findings.filter((finding) => marked.includes(findingKey(finding))),
   );
