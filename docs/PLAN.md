@@ -384,7 +384,20 @@ En el segundo cambio de Ariadna se pidió en el texto partir de otra rama. La ap
 
 **Comprobado en la ventana** (25-12-2026, con Codex y Claude Sonnet): aviso de rama y cambio con un botón; ejecución desde la rama elegida; tres dudas con su cuadro; una respuesta que se conserva al salir y volver, y una propuesta rehecha con ella. Contradecía un documento y la propuesta lo señaló.
 
-#### 6.4 Pulido
+#### 6.4 Esfuerzo de cada modelo
+
+Cambio previsto: `add-model-effort`
+
+Junto a cada modelo se podrá elegir cuánto razona: menos para tareas sencillas, más para diseñar o revisar.
+
+- Un desplegable «Esfuerzo» junto al modelo de cada función (redactar, implementar, revisar y refuerzo). Por defecto, «El del modelo», que no envía nada: igual que ahora.
+- Solo ofrece los niveles que admite ese modelo, detectados cuando la CLI los publica. Las cuatro CLI instaladas tienen forma de indicarlo: `--effort` en Claude, `model_reasoning_effort` en Codex, `--reasoning-effort` en Copilot y la variante del modelo en OpenCode (`proveedor/modelo#variante`). Codex además publica los niveles de cada modelo.
+- Al cambiar de modelo, un nivel que no admita vuelve a «El del modelo» y se avisa.
+- Cada llamada guarda el esfuerzo pedido. «Uso» lo distingue, para comparar si pagar más razonamiento compensa.
+
+**Salida:** la misma petición con dos esfuerzos distintos en el mismo modelo, comparada en «Uso».
+
+#### 6.5 Pulido
 
 - Destacar al aprobar lo que la propuesta da por bueno sin haberlo comprobado.
 - Contar en el límite los tokens de las llamadas que fallan.
