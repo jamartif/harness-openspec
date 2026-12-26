@@ -323,7 +323,7 @@ Cambios: `add-drift-report`, `protect-current-specs`, `settle-spec-drift`, `pack
 
 **Empaquetado** (`package-macos-app`, 25-12-2026): `scripts/package-macos.sh` construye, comprueba la firma y sustituye la app conservando solo la versión anterior. La firma es ad hoc y cubre el paquete entero. Sin comprobar: los avisos de permisos de macOS en pantalla. Developer ID y notarización quedan para cuando se decida distribuirla.
 
-**Versiones** (`release-dmg`, 25-12-2026): al publicar una release en GitHub se construye el DMG, se comprueba y se adjunta con su SHA-256. La primera es la 1.0.0, solo para Apple Silicon y sin notarizar: macOS pide permitirla la primera vez.
+**Versiones** (`release-dmg`, 25-12-2026): al publicar una release en GitHub se construye el DMG, se comprueba y se adjunta con su SHA-256. La primera fue la 1.0.0; la 1.1.0 (26-12-2026) añade crear proyectos desde cero. Son solo para Apple Silicon y van sin notarizar: macOS pide permitirla la primera vez.
 
 ### Fase 6 — Mejoras pedidas al probar la app
 
@@ -535,7 +535,7 @@ Terminado: `create-new-project`
 
 #### Después
 
-- Publicar comentarios y estados, siempre con confirmación. Queda fuera de la 1.0.0: espera a que el usuario pruebe la lectura con una cuenta real.
+- Publicar comentarios y estados, siempre con confirmación. Espera a que el usuario pruebe la lectura con una cuenta real.
 
 ## 8. Riesgos
 
