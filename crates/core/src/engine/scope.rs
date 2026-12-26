@@ -6,14 +6,15 @@ use harness_workspace::Workspace;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{Phase, Run, ScopeProposal, Scoping};
+use crate::model::{Phase, Run, RunKind, ScopeProposal, Scoping};
 use crate::prompts::{
     draft_feedback_from_validation, format_base, format_scope_documents, scope as scope_prompt,
-    scope_feedback_from_comment,
+    scope_feedback_from_comment, scope_project,
 };
 
 use super::baseline::PendingBaseline;
 use super::draft::{call_drafter, parse_json_reply, prepare_knowledge, DrafterReply};
+use super::tools::installed_tools;
 use super::{restore_copy, Engine, PhaseError, PhaseResult};
 
 const PREVIOUS_REPLY_CHARS: usize = 20_000;
@@ -133,13 +134,22 @@ pub(super) async fn scoping(
             })
             .unwrap_or_default();
         let schema = scope_schema();
+        let tools = if run.kind == RunKind::Project {
+            let search_path = engine.search_path().unwrap_or_default();
+            installed_tools(&engine.dirs, &search_path, cancel).await
+        } else {
+            String::new()
+        };
 
         let mut feedback = previous_feedback.clone();
         let mut errors = String::new();
         let base = format_base(&run.project.base_branch, run.base_commit.as_deref());
         for _ in 0..=1 {
-            let prompt =
-                scope_prompt(&run.request, &feedback, &documents, &base).map_err(prompt_help)?;
+            let prompt = if run.kind == RunKind::Project {
+                scope_project(&run.request, &feedback, &documents, &tools).map_err(prompt_help)?
+            } else {
+                scope_prompt(&run.request, &feedback, &documents, &base).map_err(prompt_help)?
+            };
             let reply = call_drafter(
                 engine,
                 run,

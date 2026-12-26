@@ -6,7 +6,9 @@ import {
   approvalView,
   checkDocuments,
   connectWorkItems,
+  createProject,
   createPullRequest,
+  createRepository,
   deactivateSkill,
   decideRun,
   deleteAgent,
@@ -86,6 +88,49 @@ describe('comandos de la API', () => {
     });
     expect(invokeMock).toHaveBeenCalledWith('add_project', {
       path: '/tmp/proyecto',
+    });
+  });
+
+  it('crea un proyecto nuevo con su carpeta y nombre', async () => {
+    const project = makeProject({ fresh: true });
+    invokeMock.mockResolvedValueOnce(project);
+
+    await expect(createProject('/tmp/proyectos', 'Tienda')).resolves.toEqual(
+      project,
+    );
+    expect(invokeMock).toHaveBeenCalledWith('create_project', {
+      parent: '/tmp/proyectos',
+      name: 'Tienda',
+    });
+  });
+
+  it('crea el repositorio de GitHub de una ejecución con su nombre', async () => {
+    invokeMock.mockResolvedValueOnce(undefined);
+
+    await expect(createRepository('r1', 'mi-proyecto')).resolves.toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledWith('create_repository', {
+      id: 'r1',
+      name: 'mi-proyecto',
+    });
+  });
+
+  it('propaga el error estructurado de crear el proyecto o el repositorio', async () => {
+    invokeMock.mockRejectedValueOnce({
+      code: 'invalid',
+      message: 'El nombre no es válido.',
+    });
+    await expect(createProject('/tmp', '-malo')).rejects.toEqual({
+      code: 'invalid',
+      message: 'El nombre no es válido.',
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: 'busy',
+      message: 'Ya hay una subida en marcha.',
+    });
+    await expect(createRepository('r1', 'tienda')).rejects.toEqual({
+      code: 'busy',
+      message: 'Ya hay una subida en marcha.',
     });
   });
 
@@ -220,9 +265,13 @@ describe('comandos de la API', () => {
   it('inicia una ejecución con proyecto, petición y tipo', async () => {
     invokeMock.mockResolvedValueOnce('r1');
     invokeMock.mockResolvedValueOnce('r2');
+    invokeMock.mockResolvedValueOnce('r3');
 
     await expect(startRun('p1', 'Añade envío gratis')).resolves.toBe('r1');
     await expect(startRun('p1', 'El envío falla', 'bug')).resolves.toBe('r2');
+    await expect(
+      startRun('p1', 'Crea una tienda', 'project', 'full'),
+    ).resolves.toBe('r3');
     expect(invokeMock).toHaveBeenNthCalledWith(1, 'start_run', {
       projectId: 'p1',
       request: 'Añade envío gratis',
@@ -237,6 +286,15 @@ describe('comandos de la API', () => {
       request: 'El envío falla',
       kind: 'bug',
       depth: 'quick',
+      baseBranch: null,
+      skills: null,
+      agents: null,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'start_run', {
+      projectId: 'p1',
+      request: 'Crea una tienda',
+      kind: 'project',
+      depth: 'full',
       baseBranch: null,
       skills: null,
       agents: null,

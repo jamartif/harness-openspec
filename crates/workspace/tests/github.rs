@@ -7,9 +7,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use harness_workspace::{
-    create_pull, failed_check_logs, find_pull, github_repo, pull_comments, FailedCheck, GhCli,
-    GhReason, GitHubRepo, NewPull, PullChecks, PullCommentKind, PullComments, PullRequest,
-    PullReview, PullState,
+    create_github_repo, create_pull, failed_check_logs, find_pull, github_repo, pull_comments,
+    FailedCheck, GhCli, GhReason, GitHubRepo, NewPull, PullChecks, PullCommentKind, PullComments,
+    PullRequest, PullReview, PullState,
 };
 use serde_json::json;
 use tempfile::tempdir;
@@ -2675,4 +2675,118 @@ async fn failed_check_logs_cancelado_deja_de_leer_y_no_marca_error() {
     assert!(checks.iter().all(|check| !check.log_error));
     assert_empty_dir(&procs);
     assert_process_dead(&pid).await;
+}
+
+#[tokio::test]
+async fn create_github_repo_envia_argumentos_exactos_y_da_ok() {
+    let fake = FakeGh::new("exit 0\n");
+    let cli = fake.cli();
+    let procs = fake.procs();
+    let tmp = tempdir().unwrap();
+    let repo_path = tmp.path().join("repo con espacio");
+    let cancel = CancellationToken::new();
+    create_github_repo(&cli, &repo_path, "mi_repo-1.0", &cancel, Some(&procs))
+        .await
+        .unwrap();
+    assert_eq!(fake.calls(), 1);
+    assert_eq!(
+        fake.args(1),
+        vec![
+            "repo".to_owned(),
+            "create".to_owned(),
+            "mi_repo-1.0".to_owned(),
+            "--private".to_owned(),
+            format!("--source={}", repo_path.display()),
+            "--remote=origin".to_owned(),
+        ]
+    );
+    assert!(!fake.args(1).iter().any(|arg| arg == "--push"));
+    assert_eq!(
+        fake.env(1).get("PATH").map(String::as_str),
+        cli.search_path.to_str()
+    );
+    assert_eq!(
+        fake.env(1).get("GH_PROMPT_DISABLED").map(String::as_str),
+        Some("1")
+    );
+    fake.assert_clean_workdir(1);
+    assert_empty_dir(&procs);
+
+    let cien = "a".repeat(100);
+    let fake = FakeGh::new("exit 0\n");
+    create_github_repo(
+        &fake.cli(),
+        &repo_path,
+        &cien,
+        &CancellationToken::new(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fake.args(1)[2], cien);
+}
+
+#[tokio::test]
+async fn create_github_repo_avisa_de_nombre_ocupado() {
+    for text in [
+        "repository O/R already exists",
+        "GraphQL: Name ALREADY EXISTS on this account",
+    ] {
+        let fake = FakeGh::failing(text, 1);
+        let error = create_github_repo(
+            &fake.cli(),
+            Path::new("/tmp/repo"),
+            "R",
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.reason, GhReason::NameTaken, "{text}");
+        assert_eq!(fake.calls(), 1);
+    }
+}
+
+#[tokio::test]
+async fn create_github_repo_sin_sesion_es_auth() {
+    let fake = FakeGh::failing(
+        "To get started with GitHub CLI, please run:  gh auth login",
+        1,
+    );
+    let error = create_github_repo(
+        &fake.cli(),
+        Path::new("/tmp/repo"),
+        "R",
+        &CancellationToken::new(),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.reason, GhReason::Auth);
+    assert_eq!(fake.calls(), 1);
+}
+
+#[tokio::test]
+async fn create_github_repo_rechaza_nombre_no_valido_sin_lanzar_gh() {
+    let fake = FakeGh::new("exit 0\n");
+    let cli = fake.cli();
+    let cancel = CancellationToken::new();
+    let long = "a".repeat(101);
+    for name in [
+        "",
+        " ",
+        "-repo",
+        ".repo",
+        "a/b",
+        "a b",
+        "con-ñ",
+        long.as_str(),
+        "a\nb",
+    ] {
+        let error = create_github_repo(&cli, Path::new("/tmp/repo"), name, &cancel, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason, GhReason::Other, "{name:?}");
+    }
+    assert_eq!(fake.calls(), 0);
 }

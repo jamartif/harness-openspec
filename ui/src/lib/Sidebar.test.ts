@@ -175,6 +175,29 @@ describe('Sidebar', () => {
     ]);
   });
 
+  it('dice que la petición es de un proyecto nuevo', () => {
+    render(Sidebar, {
+      projects: [makeProject({ id: 'p1', name: 'Tienda' })],
+      runs: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          title: 'Primera versión',
+          kind: 'project',
+          phase: { name: 'awaitingResult' },
+        }),
+      ],
+      activeProjectId: null,
+      onSelectProject: vi.fn(),
+      onAddProject: vi.fn(),
+      onAgents: vi.fn(),
+    });
+
+    expect(
+      screen.getByRole('button', { name: /Primera versión/ }),
+    ).toHaveTextContent('Proyecto nuevo, Revisa el resultado');
+  });
+
   it('titula con la propuesta cuando existe y conserva tipo y estado accesibles', () => {
     render(Sidebar, {
       projects: [makeProject({ id: 'p1', name: 'Tienda' })],
@@ -221,6 +244,28 @@ describe('Sidebar', () => {
     expect(
       screen.getByRole('button', { name: 'Agentes y cuentas' }),
     ).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('muestra Crear proyecto debajo de Añadir proyecto y avisa al pulsarlo', async () => {
+    const user = userEvent.setup();
+    const onAddProject = vi.fn();
+    const onCreateProject = vi.fn();
+    render(Sidebar, {
+      projects: [],
+      activeProjectId: null,
+      onSelectProject: vi.fn(),
+      onAddProject,
+      onCreateProject,
+      onAgents: vi.fn(),
+    });
+
+    const add = screen.getByRole('button', { name: 'Añadir proyecto' });
+    const create = screen.getByRole('button', { name: 'Crear proyecto' });
+    expect(
+      add.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    await user.click(create);
+    expect(onCreateProject).toHaveBeenCalledTimes(1);
   });
 
   it('se oculta en ventana estrecha si está cerrada y se muestra al abrirla', () => {

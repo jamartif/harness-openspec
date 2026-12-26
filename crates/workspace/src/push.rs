@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use harness_runner::Ending;
+use harness_runner::{Ending, ProcessOutput};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -259,6 +259,22 @@ pub async fn list_remotes(repo: &Path) -> Vec<Remote> {
     remotes
 }
 
+fn invalid_ref_name(name: &str) -> bool {
+    name.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        || name.contains("..")
+        || name.contains(':')
+        || name.contains('~')
+        || name.contains('^')
+        || name.contains('?')
+        || name.contains('*')
+        || name.contains('[')
+        || name.contains('\\')
+        || name.contains("@{")
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.ends_with(".lock")
+}
+
 fn validate_target(target: &str) -> Result<(), PushError> {
     let invalid = || {
         PushError::new(
@@ -266,69 +282,50 @@ fn validate_target(target: &str) -> Result<(), PushError> {
             "La rama de destino no es un nombre válido.",
         )
     };
-    if !target.starts_with("harness/") || target.len() <= "harness/".len() {
-        return Err(invalid());
-    }
-    if target
-        .chars()
-        .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        return Err(invalid());
-    }
-    if target.contains("..")
-        || target.contains(':')
-        || target.contains('~')
-        || target.contains('^')
-        || target.contains('?')
-        || target.contains('*')
-        || target.contains('[')
-        || target.contains('\\')
-        || target.contains("@{")
-        || target.ends_with('/')
-        || target.ends_with('.')
-        || target.ends_with(".lock")
+    if !target.starts_with("harness/")
+        || target.len() <= "harness/".len()
+        || invalid_ref_name(target)
     {
         return Err(invalid());
     }
     Ok(())
 }
 
-/// Sube `refs/heads/<branch>` al remoto tal como está, sin forzar ni tocar
-/// etiquetas u otras ramas. Devuelve el commit que tenía la rama al subirla.
-pub async fn push_branch(
-    repo: &Path,
-    remote: &str,
-    branch: &str,
-    target: &str,
-    cancel: &CancellationToken,
-    proc_dir: Option<&Path>,
-) -> Result<String, PushError> {
-    if !branch.starts_with("harness/") || branch.len() <= "harness/".len() {
+fn validate_branch(branch: &str) -> Result<(), PushError> {
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || branch.starts_with('.')
+        || branch.starts_with('/')
+        || branch.contains("//")
+        || invalid_ref_name(branch)
+    {
         return Err(PushError::new(
             PushReason::Other,
-            "La rama no empieza por «harness/».",
+            "La rama no es un nombre válido.",
         ));
     }
-    validate_target(target)?;
-    if remote.is_empty() || remote.starts_with('-') {
-        return Err(PushError::new(
+    Ok(())
+}
+
+async fn check_remote(repo: &Path, remote: &str) -> Result<(), PushError> {
+    let missing = || {
+        PushError::new(
             PushReason::Other,
             "El remoto no está en la lista del repositorio.",
-        ));
+        )
+    };
+    if remote.is_empty() || remote.starts_with('-') {
+        return Err(missing());
     }
     let remotes = list_remotes(repo).await;
     if !remotes.iter().any(|candidate| candidate.name == remote) {
-        return Err(PushError::new(
-            PushReason::Other,
-            "El remoto no está en la lista del repositorio.",
-        ));
+        return Err(missing());
     }
-    if cancel.is_cancelled() {
-        return Err(PushError::new(PushReason::Cancelled, ""));
-    }
+    Ok(())
+}
 
+async fn resolve_branch(repo: &Path, branch: &str) -> Result<String, PushError> {
     let branch_ref = format!("refs/heads/{branch}");
-    let target_ref = format!("refs/heads/{target}");
     let commit = match run_source(
         repo,
         &[
@@ -354,7 +351,118 @@ pub async fn push_branch(
     if commit.is_empty() {
         return Err(PushError::new(PushReason::BranchMissing, ""));
     }
+    Ok(commit)
+}
 
+async fn run_git_output(
+    repo: &Path,
+    args: &[OsString],
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
+) -> Result<ProcessOutput, PushError> {
+    match run_source_output(repo, args, cancel, PUSH_TIMEOUT, proc_dir).await {
+        Ok(output) => Ok(output),
+        Err(WorkspaceError::Cancelled) => Err(PushError::new(PushReason::Cancelled, "")),
+        Err(err) => Err(PushError::new(PushReason::Other, err.to_string())),
+    }
+}
+
+fn combined_output(output: &ProcessOutput) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    format!("{stdout}\n{stderr}")
+}
+
+fn failure_from_ending(output: &ProcessOutput, combined: &str) -> Option<PushError> {
+    match output.ending {
+        Ending::Exited(Some(0)) => None,
+        Ending::TimedOut => Some(PushError::new(PushReason::TimedOut, combined)),
+        Ending::Cancelled => Some(PushError::new(PushReason::Cancelled, "")),
+        Ending::Stopped => Some(PushError::new(PushReason::Other, combined)),
+        Ending::Exited(_) => {
+            let reason = classify(combined);
+            Some(PushError::new(reason, combined))
+        }
+    }
+}
+
+/// Sube la rama base solo si el remoto todavía no tiene ninguna rama.
+/// Devuelve `true` si la ha subido y `false` si el remoto ya tenía ramas.
+pub async fn push_base_if_empty(
+    repo: &Path,
+    remote: &str,
+    branch: &str,
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
+) -> Result<bool, PushError> {
+    validate_branch(branch)?;
+    check_remote(repo, remote).await?;
+    if cancel.is_cancelled() {
+        return Err(PushError::new(PushReason::Cancelled, ""));
+    }
+
+    let list_args = vec![
+        OsString::from("ls-remote"),
+        OsString::from("--heads"),
+        OsString::from("--"),
+        OsString::from(remote),
+    ];
+    let list_output = run_git_output(repo, &list_args, cancel, proc_dir).await?;
+    let list_combined = combined_output(&list_output);
+    if let Some(err) = failure_from_ending(&list_output, &list_combined) {
+        return Err(err);
+    }
+    if String::from_utf8_lossy(&list_output.stdout)
+        .lines()
+        .any(|line| !line.trim().is_empty())
+    {
+        return Ok(false);
+    }
+
+    let _commit = resolve_branch(repo, branch).await?;
+    let branch_ref = format!("refs/heads/{branch}");
+    let args = vec![
+        OsString::from("push"),
+        OsString::from("--porcelain"),
+        OsString::from("--no-follow-tags"),
+        OsString::from("--recurse-submodules=no"),
+        OsString::from("--"),
+        OsString::from(remote),
+        OsString::from(format!("{branch_ref}:{branch_ref}")),
+    ];
+    let output = run_git_output(repo, &args, cancel, proc_dir).await?;
+    let combined = combined_output(&output);
+    if let Some(err) = failure_from_ending(&output, &combined) {
+        return Err(err);
+    }
+    Ok(true)
+}
+
+/// Sube `refs/heads/<branch>` al remoto tal como está, sin forzar ni tocar
+/// etiquetas u otras ramas. Devuelve el commit que tenía la rama al subirla.
+pub async fn push_branch(
+    repo: &Path,
+    remote: &str,
+    branch: &str,
+    target: &str,
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
+) -> Result<String, PushError> {
+    if !branch.starts_with("harness/") || branch.len() <= "harness/".len() {
+        return Err(PushError::new(
+            PushReason::Other,
+            "La rama no empieza por «harness/».",
+        ));
+    }
+    validate_target(target)?;
+    check_remote(repo, remote).await?;
+    if cancel.is_cancelled() {
+        return Err(PushError::new(PushReason::Cancelled, ""));
+    }
+
+    let commit = resolve_branch(repo, branch).await?;
+    let branch_ref = format!("refs/heads/{branch}");
+    let target_ref = format!("refs/heads/{target}");
     let args = vec![
         OsString::from("push"),
         OsString::from("--porcelain"),
@@ -364,28 +472,12 @@ pub async fn push_branch(
         OsString::from(remote),
         OsString::from(format!("{branch_ref}:{target_ref}")),
     ];
-    let output = match run_source_output(repo, &args, cancel, PUSH_TIMEOUT, proc_dir).await {
-        Ok(output) => output,
-        Err(WorkspaceError::Cancelled) => {
-            return Err(PushError::new(PushReason::Cancelled, ""));
-        }
-        Err(err) => {
-            return Err(PushError::new(PushReason::Other, err.to_string()));
-        }
-    };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = format!("{stdout}\n{stderr}");
-    match output.ending {
-        Ending::Exited(Some(0)) => Ok(commit),
-        Ending::TimedOut => Err(PushError::new(PushReason::TimedOut, combined)),
-        Ending::Cancelled => Err(PushError::new(PushReason::Cancelled, "")),
-        Ending::Stopped => Err(PushError::new(PushReason::Other, combined)),
-        Ending::Exited(_) => {
-            let reason = classify(&combined);
-            Err(PushError::new(reason, combined))
-        }
+    let output = run_git_output(repo, &args, cancel, proc_dir).await?;
+    let combined = combined_output(&output);
+    if let Some(err) = failure_from_ending(&output, &combined) {
+        return Err(err);
     }
+    Ok(commit)
 }
 
 #[cfg(test)]

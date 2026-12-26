@@ -25,6 +25,7 @@
   type Props = {
     run: Run;
     targets?: Remote[];
+    targetsLoaded?: boolean;
     pushing?: boolean;
     error?: string | null;
     pullRequestError?: string | null;
@@ -37,6 +38,7 @@
       remote: string,
       separate?: boolean,
     ) => Promise<boolean> | boolean | void;
+    onCreateRepository?: (id: string, name: string) => Promise<boolean>;
     onOpen: (target: PushedLinkTarget) => Promise<void> | void;
     onPullRequestDraft?: (id: string) => Promise<PullRequestDraft | null>;
     onCreatePullRequest?: (
@@ -64,6 +66,7 @@
   let {
     run,
     targets = [],
+    targetsLoaded = true,
     pushing = false,
     error = null,
     pullRequestError = null,
@@ -73,6 +76,7 @@
     noticeCount = 0,
     copyActions,
     onPush,
+    onCreateRepository,
     onOpen,
     onPullRequestDraft,
     onCreatePullRequest,
@@ -87,6 +91,14 @@
     return list.find((remote) => remote.name === 'origin')?.name ??
       list[0]?.name ??
       '';
+  }
+
+  function defaultRepositoryName(repo: string): string {
+    const clean = repo.replace(/[\\/]+$/, '');
+    const folder = clean.split(/[\\/]/).pop() ?? '';
+    const replaced = folder.replace(/[^A-Za-z0-9._-]/g, '-');
+    const trimmed = replaced.replace(/^[.-]+/, '');
+    return (trimmed === '' ? 'proyecto' : trimmed).slice(0, 100);
   }
 
   function targetsKey(list: Remote[]): string {
@@ -116,6 +128,9 @@
   let selectedComments = $state<string[]>([]);
   let correctionNote = $state('');
   let startingCorrection = $state(false);
+  let repoFormOpen = $state(false);
+  let repoName = $state('');
+  let creatingRepo = $state(false);
   let correctionRequestId = 0;
   let stateEpoch = 0;
 
@@ -142,6 +157,9 @@
     selectedComments = [];
     correctionNote = '';
     startingCorrection = false;
+    repoFormOpen = false;
+    repoName = '';
+    creatingRepo = false;
   }
 
   $effect(() => {
@@ -167,11 +185,27 @@
   });
 
   const pushed = $derived(run.pushed ?? null);
+  const isProject = $derived(run.kind === 'project');
   const github = $derived(isGitHubPushed(pushed));
   const savedPullRequest = $derived(
     github ? run.pullRequest ?? null : null,
   );
   const correctionInfo = $derived(run.corrects ?? null);
+  const repositoryMode = $derived(
+    isProject &&
+      pushed === null &&
+      correctionInfo === null &&
+      targetsLoaded &&
+      targets.length === 0,
+  );
+  const repositoryNote = $derived(
+    `Será privado. Se subirán ${run.project.baseBranch} y harness/${run.id}.`,
+  );
+  const projectEmptyRemoteNote = $derived(
+    isProject && (run.project.baseBranch ?? '').trim() !== ''
+      ? ` Si el remoto está vacío, se subirá también ${run.project.baseBranch.trim()}.`
+      : '',
+  );
   const notInstalled = $derived(draft?.problem === 'notInstalled');
   const prFormOpen = $derived(
     github && savedPullRequest === null && !notInstalled && formOpen,
@@ -223,6 +257,12 @@
       correctionNote,
     );
   });
+  $effect(() => {
+    if (pushed !== null || (targetsLoaded && targets.length > 0)) {
+      if (repoFormOpen) repoFormOpen = false;
+      if (creatingRepo) creatingRepo = false;
+    }
+  });
   const stateName = $derived.by(
     ():
       | 'question'
@@ -230,6 +270,7 @@
       | 'failed'
       | 'pushed'
       | 'delivered'
+      | 'repository'
       | 'correcting'
       | 'correctingPush'
       | 'correctingFailed' => {
@@ -239,6 +280,7 @@
         return 'correcting';
       }
       if (pushed) return 'pushed';
+      if (repositoryMode) return 'repository';
       if (pushing || sending) return 'pushing';
       if (errorInfo) return 'failed';
       if (targets.length > 0) return 'question';
@@ -260,6 +302,8 @@
         return '¿Subo también la rama?';
       case 'pushing':
         return 'Subiendo la rama…';
+      case 'repository':
+        return repoFormOpen ? 'Crear repositorio en GitHub' : 'Entregada';
       case 'pushed':
         if (savedPullRequest) {
           return correctionOpen
@@ -293,9 +337,12 @@
       case 'failed': {
         const name = currentRemote?.name ?? selectedRemote;
         const url = currentRemote?.url ?? '';
-        return url
-          ? `harness/${run.id} irá a ${name} (${url}). No se hace merge.`
-          : `harness/${run.id} irá a ${name}. No se hace merge.`;
+        return (
+          (url
+            ? `harness/${run.id} irá a ${name} (${url}). No se hace merge.`
+            : `harness/${run.id} irá a ${name}. No se hace merge.`) +
+          projectEmptyRemoteNote
+        );
       }
       default:
         return `harness/${run.id}`;
@@ -602,6 +649,53 @@
     selectedComments = [];
     correctionNote = '';
   }
+
+  async function focusRepositoryName(sentRunId: string, epoch: number) {
+    await tick();
+    if (destroyed || stateEpoch !== epoch || run.id !== sentRunId) return;
+    document.getElementById(`${uid}-repo-name`)?.focus();
+  }
+
+  async function openRepository() {
+    if (creatingRepo || pushing) return;
+    const sentRunId = run.id;
+    const epoch = stateEpoch;
+    repoName = defaultRepositoryName(run.project.repo);
+    repoFormOpen = true;
+    await focusRepositoryName(sentRunId, epoch);
+  }
+
+  async function cancelRepository() {
+    if (creatingRepo) return;
+    const sentRunId = run.id;
+    const epoch = stateEpoch;
+    repoFormOpen = false;
+    await tick();
+    if (destroyed || stateEpoch !== epoch || run.id !== sentRunId) return;
+    document.getElementById(`${uid}-repository`)?.focus();
+  }
+
+  async function submitRepository() {
+    if (creatingRepo || pushing || !onCreateRepository) return;
+    const name = repoName.trim();
+    if (name === '') return;
+    const sentRunId = run.id;
+    const epoch = stateEpoch;
+    creatingRepo = true;
+    let ok = false;
+    try {
+      ok = (await onCreateRepository(sentRunId, name)) !== false;
+    } catch {
+      ok = false;
+    } finally {
+      if (!destroyed && stateEpoch === epoch && run.id === sentRunId) {
+        creatingRepo = false;
+      }
+    }
+    if (!ok) return;
+    if (destroyed || stateEpoch !== epoch || run.id !== sentRunId) return;
+    repoFormOpen = false;
+  }
 </script>
 
 {#snippet barNotices()}
@@ -724,6 +818,25 @@
   </div>
 {/snippet}
 
+{#snippet repositoryFormContent()}
+  <div class="decision-form repository-form">
+    <div class="field">
+      <label for={`${uid}-repo-name`}>Nombre</label>
+      <input
+        id={`${uid}-repo-name`}
+        type="text"
+        value={repoName}
+        oninput={(event) => (repoName = event.currentTarget.value)}
+        disabled={creatingRepo || pushing}
+        aria-describedby={`${uid}-repo-note`}
+      />
+    </div>
+    <p id={`${uid}-repo-note`} class="hint repository-note">
+      {repositoryNote}
+    </p>
+  </div>
+{/snippet}
+
 {#snippet actionsContent()}
   {#if correctionOpen}
     <button
@@ -748,6 +861,34 @@
         disabled={startingCorrection || commentsLoading || !correctionCanStart}
       >
         Empezar corrección
+      </button>
+    {/if}
+  {:else if repositoryMode}
+    {#if repoFormOpen}
+      <button
+        type="button"
+        onclick={() => void cancelRepository()}
+        disabled={creatingRepo || pushing}
+      >
+        Cancelar
+      </button>
+      <button
+        type="button"
+        class="primary"
+        onclick={() => void submitRepository()}
+        disabled={creatingRepo || pushing || repoName.trim() === ''}
+      >
+        {creatingRepo ? 'Creando…' : 'Crear y subir'}
+      </button>
+    {:else}
+      <button
+        type="button"
+        class="primary"
+        id={`${uid}-repository`}
+        onclick={() => void openRepository()}
+        disabled={creatingRepo || pushing}
+      >
+        Crear repositorio en GitHub
       </button>
     {/if}
   {:else if stateName === 'correcting' || stateName === 'correctingFailed'}
@@ -788,7 +929,7 @@
       onclick={() => void submitPush()}
       disabled={!canPush}
     >
-      {stateName === 'failed' ? 'Reintentar' : 'Subir rama'}
+      {stateName === 'failed' && !isProject ? 'Reintentar' : 'Subir rama'}
     </button>
   {:else if stateName === 'pushing'}
     <button type="button" class="primary" disabled>Subir rama</button>
@@ -886,13 +1027,15 @@
   tone="done"
   noticeCount={totalNoticeCount}
   notices={hasNotices ? barNotices : undefined}
-  form={prFormOpen
-    ? formContent
-    : correctionOpen
-      ? commentsContent
-      : notInstalled && savedPullRequest === null
-        ? problemContent
-        : undefined}
+  form={repositoryMode && repoFormOpen
+    ? repositoryFormContent
+    : prFormOpen
+      ? formContent
+      : correctionOpen
+        ? commentsContent
+        : notInstalled && savedPullRequest === null
+          ? problemContent
+          : undefined}
   actions={actionsContent}
 />
 
@@ -915,6 +1058,24 @@
   .remote-field select {
     max-width: 100%;
     min-width: 0;
+  }
+
+  .repository-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+    padding-bottom: 12px;
+  }
+
+  .repository-form input {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .repository-note {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 
   :global(.decision-heading) {

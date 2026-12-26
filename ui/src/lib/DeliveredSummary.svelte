@@ -31,6 +31,11 @@
   const reproduction = $derived(run.reproduction ?? null);
   const counts = $derived(taskCounts(run));
   const agents = $derived(run.agents ?? []);
+  const projectNote = $derived(
+    run.kind === 'project'
+      ? `Hasta que fusiones la pull request, tu rama ${run.project.baseBranch} sigue casi vacía. Después de fusionarla, actualízala con git pull antes de pedir más cambios; o pide el siguiente partiendo de esta rama.`
+      : null,
+  );
 
   function formatNumber(value: number | null | undefined): string {
     return typeof value === 'number' ? integer(value) : 'desconocido';
@@ -80,6 +85,9 @@
       Nada se sube ni se fusiona sin que lo pidas.
     {/if}
   </p>
+  {#if projectNote}
+    <p class="branch-note project-note">{projectNote}</p>
+  {/if}
 
   {#if agents.length > 0}
     <section class="delivery-section" aria-labelledby="delivered-agents-title">

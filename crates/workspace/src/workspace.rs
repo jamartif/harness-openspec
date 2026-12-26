@@ -1144,7 +1144,7 @@ impl Drop for RemoveOnDrop {
     }
 }
 
-async fn read_source_config(source: &Path, key: &str) -> Option<String> {
+pub(crate) async fn read_source_config(source: &Path, key: &str) -> Option<String> {
     let output = run_source(
         source,
         &[

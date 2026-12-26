@@ -185,6 +185,7 @@ pub enum GhReason {
     TimedOut,
     Cancelled,
     Other,
+    NameTaken,
 }
 
 /// Error de `gh`, con el detalle ya limpio de credenciales y tokens.
@@ -342,6 +343,36 @@ async fn create_pull_with_timeout(
         Ending::Cancelled | Ending::TimedOut | Ending::Stopped => {
             Err(error_from_output(&output, &combined))
         }
+    }
+}
+
+/// Crea un repositorio privado en GitHub y lo añade como remoto `origin`.
+pub async fn create_github_repo(
+    cli: &GhCli,
+    repo: &Path,
+    name: &str,
+    cancel: &CancellationToken,
+    proc_dir: Option<&Path>,
+) -> Result<(), GhError> {
+    validate_repo_name(name)?;
+    let mut source = OsString::from("--source=");
+    source.push(repo.as_os_str());
+    let args = vec![
+        OsString::from("repo"),
+        OsString::from("create"),
+        OsString::from(name),
+        OsString::from("--private"),
+        source,
+        OsString::from("--remote=origin"),
+    ];
+    let output = run_gh(cli, args, None, cancel, proc_dir, GH_TIMEOUT).await?;
+    let combined = output_text(&output);
+    match output.ending {
+        Ending::Exited(Some(0)) => Ok(()),
+        Ending::Exited(_) if combined.to_lowercase().contains("already exists") => {
+            Err(GhError::new(GhReason::NameTaken, combined))
+        }
+        _ => Err(error_from_output(&output, &combined)),
     }
 }
 
@@ -1161,6 +1192,23 @@ fn validate_head(head: &str) -> Result<(), GhError> {
         return Err(GhError::new(
             GhReason::Other,
             "La rama no empieza por «harness/».",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_repo_name(name: &str) -> Result<(), GhError> {
+    let length = name.chars().count();
+    let valid = (1..=100).contains(&length)
+        && !name.starts_with('-')
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
+    if !valid {
+        return Err(GhError::new(
+            GhReason::Other,
+            "El nombre del repositorio no es válido.",
         ));
     }
     Ok(())

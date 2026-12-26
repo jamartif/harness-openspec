@@ -407,4 +407,25 @@ describe('DeliveredSummary: agentes', () => {
       screen.queryByRole('heading', { level: 3, name: 'Agentes' }),
     ).not.toBeInTheDocument();
   });
+
+  it('en un proyecto nuevo avisa de que la rama base sigue casi vacía tras fusionar', () => {
+    const first = render(DeliveredSummary, {
+      run: deliveredRun({
+        kind: 'project',
+        project: makeConfig({ repo: '/tmp/proyecto', baseBranch: 'main' }),
+      }),
+      commandsText,
+    });
+    expect(
+      screen.getByText(
+        'Hasta que fusiones la pull request, tu rama main sigue casi vacía. Después de fusionarla, actualízala con git pull antes de pedir más cambios; o pide el siguiente partiendo de esta rama.',
+      ),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    render(DeliveredSummary, { run: deliveredRun(), commandsText });
+    expect(
+      screen.queryByText(/sigue casi vacía/),
+    ).not.toBeInTheDocument();
+  });
 });

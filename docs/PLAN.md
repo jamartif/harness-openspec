@@ -523,6 +523,16 @@ Terminado: `correct-failed-checks`
 
 **Comprobado en la ventana** (25-12-2026) con una comprobación fallida real en el repositorio del harness: un agente corrigió el fallo y un comentario en la misma petición, y la comprobación pasó al subirla.
 
+#### 7.6 Crear proyectos desde cero
+
+Terminado: `create-new-project`
+
+- «Crear proyecto» crea la carpeta, el repositorio y un primer commit. La primera petición propone la tecnología, la estructura, una primera versión pequeña y los comandos, que se aprueban a la vez. No se ejecuta ninguno antes.
+- Los comandos de preparación se ejecutan en cada tarea y sus archivos de versiones entran en el commit. Al entregar, los comandos quedan guardados en el proyecto.
+- Si no hay remoto, la app crea un repositorio privado en GitHub, sube `main` y la rama, y sigue con la *pull request*. No fusiona nada en `main`.
+
+**Comprobado en la ventana** (26-12-2026) con un conversor de unidades en Node.js: con agentes reales, desde la carpeta vacía hasta la rama entregada, con sus 34 tests en verde. La creación del repositorio, la subida y la *pull request* se probaron con un `gh` simulado y un remoto local, no con GitHub real. La petición no necesitó comandos de preparación; esos solo están cubiertos por tests.
+
 #### Después
 
 - Publicar comentarios y estados, siempre con confirmación. Queda fuera de la 1.0.0: espera a que el usuario pruebe la lectura con una cuenta real.
@@ -547,6 +557,7 @@ Terminado: `correct-failed-checks`
 - `openspec/` se versiona dentro de cada proyecto.
 - Ariadna es el primer proyecto real.
 - El `README.md` está entero en inglés y se mantiene así; cita los textos de la interfaz en español, con su traducción. El plan, las especificaciones y la app siguen en español.
+- La app solo trabaja con OpenSpec. Se estudió Spec Kit y se descartó el 26-12-2026: no valida ni archiva las especificaciones, y las guarda por funcionalidad.
 - La app no crea *pull requests* en Azure DevOps: abre la página para crearla. Descartado por el usuario el 25-12-2026.
 - La app se hace con Tauri 2 + Rust + Svelte 5.
 - Hasta el MVP, las especificaciones y las PR las aprueba Claude tras la revisión EGM y la integración continua. El MVP es: elegir Ariadna, pedir una mejora o un bug, aprobar y recibir una rama verificada.

@@ -2248,6 +2248,7 @@ async fn recorrido_con_openspec_real_y_agente_falso() {
         no_reproduction_reason: None,
         sources: None,
         conflicts: None,
+        commands: None,
     };
     runner.reply_json("drafter", serde_json::to_value(draft).unwrap());
     runner.reply_json(

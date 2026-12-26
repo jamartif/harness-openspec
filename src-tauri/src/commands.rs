@@ -33,6 +33,23 @@ pub async fn add_project(manager: &RunManager, path: &str) -> Result<AddProjectR
     manager.add_project(path).await
 }
 
+pub async fn create_project(
+    manager: &RunManager,
+    parent: &str,
+    name: &str,
+) -> Result<Project, AppError> {
+    manager.create_project(parent, name).await
+}
+
+pub async fn create_repository(
+    manager: &RunManager,
+    id: &str,
+    name: &str,
+    dirs: &SearchDirs,
+) -> Result<(), AppError> {
+    manager.create_repository(id, name, dirs).await
+}
+
 pub async fn project_branches(manager: &RunManager, id: &str) -> Result<ProjectBranches, AppError> {
     manager.project_branches(id).await
 }
@@ -408,6 +425,24 @@ pub async fn tauri_add_project(
     path: String,
 ) -> Result<AddProjectResult, AppError> {
     add_project(manager.inner(), &path).await
+}
+
+#[tauri::command(rename = "create_project")]
+pub async fn tauri_create_project(
+    manager: State<'_, RunManager>,
+    parent: String,
+    name: String,
+) -> Result<Project, AppError> {
+    create_project(manager.inner(), &parent, &name).await
+}
+
+#[tauri::command(rename = "create_repository")]
+pub async fn tauri_create_repository(
+    manager: State<'_, RunManager>,
+    id: String,
+    name: String,
+) -> Result<(), AppError> {
+    create_repository(manager.inner(), &id, &name, &SearchDirs::from_system()).await
 }
 
 #[tauri::command(rename = "project_branches")]

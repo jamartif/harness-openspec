@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import icon from './assets/icon.png';
   import AgentPanel from './lib/AgentPanel.svelte';
+  import NewProject from './lib/NewProject.svelte';
   import ProjectAgents from './lib/ProjectAgents.svelte';
   import ProjectDrift from './lib/ProjectDrift.svelte';
   import ProjectSettings from './lib/ProjectSettings.svelte';
@@ -24,6 +25,7 @@
 
   type View =
     | { kind: 'home' }
+    | { kind: 'new-project' }
     | { kind: 'project'; projectId: string }
     | { kind: 'settings'; projectId: string; detectOnOpen: boolean }
     | { kind: 'run'; projectId: string; runId: string }
@@ -301,6 +303,34 @@
     closeMenuToTitle();
   }
 
+  function handleCreateProject() {
+    addError = null;
+    view = { kind: 'new-project' };
+    closeMenuToTitle();
+  }
+
+  async function focusRequestText() {
+    await tick();
+    if (destroyed) return;
+    document.querySelector<HTMLTextAreaElement>('#request-text')?.focus();
+  }
+
+  function handleProjectCreated(project: Project) {
+    if (destroyed) return;
+    addError = null;
+    projects = sortProjects([
+      ...projects.filter((item) => item.id !== project.id),
+      project,
+    ]);
+    view = { kind: 'project', projectId: project.id };
+    void focusRequestText();
+  }
+
+  function handleCancelNewProject() {
+    addError = null;
+    view = defaultView();
+  }
+
   function handleSelectAgents() {
     addError = null;
     view = { kind: 'agents' };
@@ -375,8 +405,7 @@
   /** La petición ya está en los borradores: se abre el proyecto con el foco en ella. */
   async function handlePreparedRequest(projectId: string) {
     handleBackToProject(projectId);
-    await tick();
-    document.querySelector<HTMLTextAreaElement>('#request-text')?.focus();
+    await focusRequestText();
   }
 
   function handleBackFromRun() {
@@ -433,6 +462,7 @@
     onSelectProject={handleSelectProject}
     onSelectRun={(projectId, runId) => handleOpenRun(projectId, runId)}
     onAddProject={() => void handleAddProject()}
+    onCreateProject={handleCreateProject}
     onAgents={handleSelectAgents}
   />
 
@@ -473,6 +503,11 @@
             Reintentar
           </button>
         </div>
+      {:else if view.kind === 'new-project'}
+        <NewProject
+          onCreated={handleProjectCreated}
+          onCancel={handleCancelNewProject}
+        />
       {:else if view.kind === 'agents'}
         <section class="screen agents-screen" aria-labelledby="agents-title">
           <h1 id="agents-title" tabindex="-1">Agentes y cuentas</h1>
@@ -562,14 +597,23 @@
             <li>Lees el plan, en lenguaje llano, y lo apruebas o pides cambios.</li>
             <li>Revisas el resultado y recibes una rama nueva, sin push ni merge.</li>
           </ol>
-          <button
-            type="button"
-            class="primary"
-            onclick={() => void handleAddProject()}
-            disabled={adding}
-          >
-            Añadir proyecto
-          </button>
+          <div class="welcome-actions">
+            <button
+              type="button"
+              class="primary"
+              onclick={() => void handleAddProject()}
+              disabled={adding}
+            >
+              Añadir proyecto
+            </button>
+            <button
+              type="button"
+              onclick={handleCreateProject}
+              disabled={adding}
+            >
+              Crear proyecto
+            </button>
+          </div>
         </section>
       {:else}
         <section class="screen welcome" aria-labelledby="select-title">
@@ -676,6 +720,12 @@
 
   .welcome-steps li {
     margin-bottom: 0.35rem;
+  }
+
+  .welcome-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   @media (max-width: 560px) {

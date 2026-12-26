@@ -16,7 +16,7 @@ use crate::checks::{
 use crate::findings::{extended_tests, is_test_path, modified_tests};
 use crate::model::{
     AttemptRecord, CheckResult, CoreError, EventKind, Finding, Phase, Reproduction, ResultSummary,
-    Role, Run, RunAgent, Task,
+    Role, Run, RunAgent, RunKind, Task,
 };
 use crate::openspec::OpenSpec;
 use crate::prompts::{
@@ -452,6 +452,55 @@ async fn finish_attempt(
     let is_reproduction = !task.reproduces.is_empty();
     let timeout = std::time::Duration::from_secs(run.project.check_timeout_secs);
     let search_path = engine.search_path()?;
+    if run.kind == RunKind::Project {
+        for command in &run.project.setup {
+            if cancel.is_cancelled() {
+                return Err(PhaseError::Cancelled);
+            }
+            let outcome = match run_command(
+                &ws.work(),
+                command,
+                timeout,
+                &search_path,
+                cancel,
+                Some(procs),
+            )
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(CoreError::Cancelled) => return Err(PhaseError::Cancelled),
+                Err(err) => {
+                    return Ok(AttemptOutcome::Failed(format!(
+                        "La preparación «{command}» falló: {err}"
+                    )))
+                }
+            };
+            if !outcome.passed || outcome.timed_out {
+                let header = format!("La preparación «{command}» falló:");
+                let output = outcome.output_tail.trim_end_matches('\n');
+                let text = if output.is_empty() {
+                    header
+                } else {
+                    let prefix = format!("{header}\n");
+                    let budget = OUTPUT_TAIL_CHARS.saturating_sub(prefix.chars().count());
+                    format!("{prefix}{}", tail_chars(output, budget))
+                };
+                return Ok(AttemptOutcome::Failed(text));
+            }
+        }
+        let warnings = ws.sanitize_edits().await.map_err(|err| {
+            ws_help(
+                "No se pudieron sanear las ediciones tras la preparación",
+                err,
+            )
+        })?;
+        for warning in warnings {
+            engine.event(&run.id, EventKind::Warning, &warning)?;
+        }
+        if cancel.is_cancelled() {
+            return Err(PhaseError::Cancelled);
+        }
+    }
     apply_fixes(engine, run, ws, timeout, &search_path, cancel, procs).await?;
     if cancel.is_cancelled() {
         return Err(PhaseError::Cancelled);

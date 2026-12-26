@@ -15,6 +15,7 @@
     onSelectProject: (id: string) => void;
     onSelectRun?: (projectId: string, runId: string) => void;
     onAddProject: () => void;
+    onCreateProject?: () => void;
     onAgents: () => void;
   };
 
@@ -30,6 +31,7 @@
     onSelectProject,
     onSelectRun,
     onAddProject,
+    onCreateProject,
     onAgents,
   }: Props = $props();
 
@@ -54,6 +56,7 @@
   }
 
   function kindLabel(run: RunSummary): string {
+    if (run.kind === 'project') return 'Proyecto nuevo';
     return run.kind === 'bug' ? 'Bug' : 'Cambio';
   }
 </script>
@@ -123,6 +126,14 @@
       <button
         type="button"
         class="sidebar-action"
+        onclick={() => onCreateProject?.()}
+        disabled={adding}
+      >
+        Crear proyecto
+      </button>
+      <button
+        type="button"
+        class="sidebar-action"
         class:active={agentsActive}
         aria-current={agentsActive ? 'page' : undefined}
         onclick={onAgents}
@@ -155,13 +166,17 @@
     min-height: 0;
   }
 
+  /* Solo se desplaza la lista: las acciones quedan siempre a la vista. */
   .projects {
+    position: relative;
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
     flex-direction: column;
     gap: 12px;
     min-width: 0;
+    min-height: 96px;
     margin-bottom: 18px;
+    overflow-y: auto;
   }
 
   .empty {
@@ -172,6 +187,7 @@
 
   .project-group {
     display: flex;
+    flex: none;
     flex-direction: column;
     gap: 2px;
     min-width: 0;

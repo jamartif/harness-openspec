@@ -195,6 +195,10 @@ export function getRequestDepthDraft(projectId: string): Depth {
     : 'quick';
 }
 
+export function hasRequestDepthDraft(projectId: string): boolean {
+  return getProjectDraft(projectId, 'requestDepth') !== '';
+}
+
 export function setRequestDepthDraft(projectId: string, depth: Depth): void {
   setProjectDraft(projectId, 'requestDepth', depth);
 }
