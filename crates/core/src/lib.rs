@@ -39,20 +39,20 @@ pub use model::{
     DEFAULT_CHECK_TIMEOUT_SECS,
 };
 pub use openspec::{
-    available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftOutput,
-    DraftReproduction, DraftRules, DraftSpec, DraftStage, DraftTask, OpenSpec,
+    available_change_id, check_draft, draft_schema, normalize_files, write_draft, DraftCommands,
+    DraftOutput, DraftReproduction, DraftRules, DraftSpec, DraftStage, DraftTask, OpenSpec,
     REPRODUCTION_TASK_TITLE,
 };
 pub use prompts::{
     draft, draft_bug, draft_bug_with_documents, draft_feedback_from_comment,
-    draft_feedback_from_findings, draft_feedback_from_validation, draft_with_documents,
-    draft_with_scope, drift, format_approved_scope, format_base, format_checks, format_documents,
-    format_files, format_scope_documents, implement, implement_failure, render, reproduce,
-    reproduction_note, review, review_agent_diff, review_agent_diff_with_context,
-    review_agent_spec, review_agent_spec_with_context, review_design_full,
-    review_design_full_follow_up, review_design_full_with_context, review_reproduction,
-    review_with_context, review_with_follow_up, scope, scope_feedback_from_comment,
-    search_documents,
+    draft_feedback_from_findings, draft_feedback_from_validation, draft_project,
+    draft_with_documents, draft_with_scope, drift, format_approved_scope, format_base,
+    format_checks, format_documents, format_files, format_scope_documents, implement,
+    implement_failure, render, reproduce, reproduction_note, review, review_agent_diff,
+    review_agent_diff_with_context, review_agent_spec, review_agent_spec_with_context,
+    review_design_full, review_design_full_follow_up, review_design_full_with_context,
+    review_reproduction, review_with_context, review_with_follow_up, scope,
+    scope_feedback_from_comment, scope_project, search_documents,
 };
 pub use pull_request::pull_request_text;
 pub use spec_changes::{check_delta_targets, spec_changes, SpecChange, SpecChangeKind};

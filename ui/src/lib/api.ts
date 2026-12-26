@@ -308,6 +308,7 @@ export type Project = {
   name: string;
   config: ProjectConfig;
   models: Models;
+  fresh?: boolean;
   skills?: ActiveSkill[];
   agents?: ProjectAgent[];
   azureDevops?: AzureTarget | null;
@@ -339,7 +340,7 @@ export type ChangedFile = {
   binary: boolean;
 };
 
-export type RunKind = 'change' | 'bug';
+export type RunKind = 'change' | 'bug' | 'project';
 
 export type Depth = 'quick' | 'full';
 
@@ -913,6 +914,20 @@ export async function pickFolder(): Promise<string | null> {
 
 export async function addProject(path: string): Promise<AddProjectResult> {
   return call<AddProjectResult>('add_project', { path });
+}
+
+export async function createProject(
+  parent: string,
+  name: string,
+): Promise<Project> {
+  return call<Project>('create_project', { parent, name });
+}
+
+export async function createRepository(
+  id: string,
+  name: string,
+): Promise<void> {
+  return call<void>('create_repository', { id, name });
 }
 
 export async function projectBranches(id: string): Promise<ProjectBranches> {

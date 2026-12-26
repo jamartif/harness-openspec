@@ -9,10 +9,13 @@ import {
   clearRunDrafts,
   getProjectDraft,
   getRequestBranchDraft,
+  getRequestDepthDraft,
   getRequestDraft,
   getRequestKindDraft,
   getRunDraft,
+  hasRequestDepthDraft,
   setProjectDraft,
+  setRequestDepthDraft,
   setRequestDraft,
   setRequestKindDraft,
   setRunDraft,
@@ -56,6 +59,19 @@ describe('borradores', () => {
     expect(getRequestBranchDraft('p1')).toBe('dev');
     clearRequestBranchDraft('p1');
     expect(getRequestBranchDraft('p1')).toBe('');
+  });
+
+  it('distingue la profundidad sin borrador de la guardada como rápida', () => {
+    expect(hasRequestDepthDraft('p1')).toBe(false);
+    expect(getRequestDepthDraft('p1')).toBe('quick');
+
+    setRequestDepthDraft('p1', 'quick');
+    expect(hasRequestDepthDraft('p1')).toBe(true);
+    expect(getRequestDepthDraft('p1')).toBe('quick');
+
+    setRequestDepthDraft('p1', 'full');
+    expect(hasRequestDepthDraft('p1')).toBe(true);
+    expect(getRequestDepthDraft('p1')).toBe('full');
   });
 
   it('separa borradores de proyecto y de ejecución', () => {

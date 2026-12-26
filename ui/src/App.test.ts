@@ -20,6 +20,7 @@ const {
   listProjectsMock,
   pickFolderMock,
   addProjectMock,
+  createProjectMock,
   listRunsMock,
   startRunMock,
   getRunMock,
@@ -38,6 +39,7 @@ const {
   listProjectsMock: vi.fn(),
   pickFolderMock: vi.fn(),
   addProjectMock: vi.fn(),
+  createProjectMock: vi.fn(),
   listRunsMock: vi.fn(),
   startRunMock: vi.fn(),
   getRunMock: vi.fn(),
@@ -61,6 +63,7 @@ vi.mock('./lib/api', async (importOriginal) => {
     listProjects: listProjectsMock,
     pickFolder: pickFolderMock,
     addProject: addProjectMock,
+    createProject: createProjectMock,
     listRuns: listRunsMock,
     startRun: startRunMock,
     getRun: getRunMock,
@@ -120,6 +123,7 @@ beforeEach(() => {
   listProjectsMock.mockReset();
   pickFolderMock.mockReset();
   addProjectMock.mockReset();
+  createProjectMock.mockReset();
   listRunsMock.mockReset();
   startRunMock.mockReset();
   getRunMock.mockReset();
@@ -1419,5 +1423,66 @@ describe('App: skills', () => {
     expect(
       screen.getByRole('button', { name: 'Configuración' }),
     ).toBeInTheDocument();
+  });
+});
+
+describe('App: crear proyecto', () => {
+  it('desde la bienvenida crea el proyecto, lo abre y enfoca la petición', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p9', name: 'Tienda', fresh: true });
+    listProjectsMock.mockResolvedValueOnce([]);
+    pickFolderMock.mockResolvedValueOnce('/tmp/proyectos');
+    createProjectMock.mockResolvedValueOnce(project);
+    render(App);
+
+    await screen.findByRole('heading', {
+      name: 'Cambia tus proyectos sin usar la terminal',
+    });
+    const main = screen.getByRole('main');
+    expect(
+      within(main).getByRole('button', { name: 'Añadir proyecto' }),
+    ).toBeInTheDocument();
+    await user.click(
+      within(main).getByRole('button', { name: 'Crear proyecto' }),
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Crear proyecto', level: 1 }),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Nombre'), 'Tienda');
+    await user.click(screen.getByRole('button', { name: 'Elegir carpeta' }));
+    await user.click(
+      within(screen.getByRole('main')).getByRole('button', {
+        name: 'Crear proyecto',
+      }),
+    );
+
+    expect(createProjectMock).toHaveBeenCalledWith('/tmp/proyectos', 'Tienda');
+    expect(
+      await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Tienda' }),
+    ).toHaveAttribute('aria-current', 'page');
+    const textarea = await screen.findByLabelText('¿Qué quieres construir?');
+    await waitFor(() => expect(textarea).toHaveFocus());
+  });
+
+  it('desde la barra lateral abre el formulario y Cancelar vuelve al proyecto', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Tienda' });
+    listProjectsMock.mockResolvedValueOnce([project]);
+    render(App);
+
+    await screen.findByRole('heading', { name: 'Tienda', level: 1 });
+    await user.click(screen.getByRole('button', { name: 'Crear proyecto' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Crear proyecto', level: 1 }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Tienda', level: 1 }),
+    ).toBeInTheDocument();
+    expect(createProjectMock).not.toHaveBeenCalled();
   });
 });

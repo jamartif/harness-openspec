@@ -35,6 +35,8 @@ fn main() {
             commands::tauri_list_projects,
             commands::tauri_pick_folder,
             commands::tauri_add_project,
+            commands::tauri_create_project,
+            commands::tauri_create_repository,
             commands::tauri_project_branches,
             commands::tauri_suggest_commands,
             commands::tauri_update_project,

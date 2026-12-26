@@ -223,6 +223,28 @@ describe('Sidebar', () => {
     ).toHaveAttribute('aria-current', 'page');
   });
 
+  it('muestra Crear proyecto debajo de Añadir proyecto y avisa al pulsarlo', async () => {
+    const user = userEvent.setup();
+    const onAddProject = vi.fn();
+    const onCreateProject = vi.fn();
+    render(Sidebar, {
+      projects: [],
+      activeProjectId: null,
+      onSelectProject: vi.fn(),
+      onAddProject,
+      onCreateProject,
+      onAgents: vi.fn(),
+    });
+
+    const add = screen.getByRole('button', { name: 'Añadir proyecto' });
+    const create = screen.getByRole('button', { name: 'Crear proyecto' });
+    expect(
+      add.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    await user.click(create);
+    expect(onCreateProject).toHaveBeenCalledTimes(1);
+  });
+
   it('se oculta en ventana estrecha si está cerrada y se muestra al abrirla', () => {
     const props = {
       projects: [makeProject({ id: 'p1', name: 'Tienda' })],

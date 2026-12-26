@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-use harness_workspace::{list_remotes, push_branch, PushReason};
+use harness_workspace::{list_remotes, push_base_if_empty, push_branch, PushReason};
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
 
@@ -148,6 +148,11 @@ async fn push_local_child() {
         return;
     }
     subir_y_repetir().await;
+    base_vacia_sube_solo_esa_rama().await;
+    base_con_ramas_no_sube_nada().await;
+    base_remoto_no_listado_o_inexistente().await;
+    base_autenticacion_del_remoto().await;
+    base_rama_inexistente().await;
     no_forzar_ni_subir_etiquetas().await;
     rechazo_si_el_remoto_tiene_otro_contenido().await;
     subir_a_otra_rama_y_hacerla_avanzar().await;
@@ -192,6 +197,145 @@ async fn subir_y_repetir() {
         )
         .trim(),
         format!("refs/heads/harness/1 {commit}")
+    );
+}
+
+async fn base_vacia_sube_solo_esa_rama() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    let commit = commit_file(&repo, "a.txt", "uno\n", "inicial");
+    git_ok(&repo, &["branch", "otra", "main"]);
+    git_ok(&repo, &["tag", "v1", "main"]);
+    git_ok(&repo, &["config", "push.followTags", "true"]);
+    git_ok(&repo, &["config", "push.default", "matching"]);
+    let bare = tmp.path().join("remoto.git");
+    let bare_url = init_bare(&bare);
+    git_ok(&repo, &["remote", "add", "origin", &bare_url]);
+    git_ok(&repo, &["config", "remote.origin.push", "+refs/*:refs/*"]);
+    let cancel = CancellationToken::new();
+
+    let pushed = push_base_if_empty(&repo, "origin", "main", &cancel, None)
+        .await
+        .unwrap();
+    assert!(pushed);
+    assert_eq!(
+        git_ok(
+            &bare,
+            &["for-each-ref", "--format=%(refname) %(objectname)"]
+        )
+        .trim(),
+        format!("refs/heads/main {commit}")
+    );
+}
+
+async fn base_con_ramas_no_sube_nada() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    commit_file(&repo, "a.txt", "uno\n", "inicial");
+    let bare = tmp.path().join("remoto.git");
+    let bare_url = init_bare(&bare);
+    git_ok(&repo, &["remote", "add", "origin", &bare_url]);
+    git_ok(
+        &repo,
+        &["push", "-q", "origin", "main:refs/heads/existente"],
+    );
+    let before = git_ok(
+        &bare,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    );
+    commit_file(&repo, "a.txt", "dos\n", "avance");
+    let cancel = CancellationToken::new();
+
+    let pushed = push_base_if_empty(&repo, "origin", "main", &cancel, None)
+        .await
+        .unwrap();
+    assert!(!pushed);
+    let after = git_ok(
+        &bare,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    );
+    assert_eq!(after, before);
+    assert!(!after.contains("refs/heads/main"));
+}
+
+async fn base_remoto_no_listado_o_inexistente() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    commit_file(&repo, "a.txt", "uno\n", "inicial");
+    let bare = tmp.path().join("remoto.git");
+    let bare_url = init_bare(&bare);
+    git_ok(&repo, &["remote", "add", "origin", &bare_url]);
+    let missing = tmp.path().join("no-existe.git");
+    git_ok(&repo, &["remote", "add", "roto", missing.to_str().unwrap()]);
+    let cancel = CancellationToken::new();
+    for remote in ["", "--algo", "no-existe"] {
+        let err = push_base_if_empty(&repo, remote, "main", &cancel, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, PushReason::Other, "{remote:?}");
+    }
+    let err = push_base_if_empty(&repo, "roto", "main", &cancel, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, PushReason::Network);
+    assert!(!err.detail.contains("ls-remote"));
+    assert_eq!(
+        git_ok(&bare, &["for-each-ref", "--format=%(refname)"]).trim(),
+        ""
+    );
+}
+
+async fn base_autenticacion_del_remoto() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    commit_file(&repo, "a.txt", "uno\n", "inicial");
+    let bare = tmp.path().join("remoto.git");
+    let bare_url = init_bare(&bare);
+    git_ok(&repo, &["remote", "add", "origin", &bare_url]);
+    let real_git = git_bin();
+    let wrapper_dir = tmp.path().join("bin");
+    fs::create_dir_all(&wrapper_dir).unwrap();
+    let wrapper = wrapper_dir.join("git");
+    let script = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"ls-remote\" ]; then\n    printf '%s\\n' \"fatal: Authentication failed for 'https://usuario:token@github.com/O/R.git/'\" >&2\n    exit 1\n  fi\ndone\nexec {} \"$@\"\n",
+        shell_quote(&real_git.to_string_lossy())
+    );
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs = vec![wrapper_dir];
+    dirs.extend(std::env::split_paths(&original_path));
+    std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+    let err = push_base_if_empty(&repo, "origin", "main", &CancellationToken::new(), None)
+        .await
+        .unwrap_err();
+    std::env::set_var("PATH", original_path);
+    assert_eq!(err.reason, PushReason::Auth);
+    assert!(!err.detail.contains("usuario"));
+    assert!(!err.detail.contains("token"));
+    assert!(err.detail.contains("https://github.com/O/R.git/"));
+}
+
+async fn base_rama_inexistente() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo, "main");
+    commit_file(&repo, "a.txt", "uno\n", "inicial");
+    let bare = tmp.path().join("remoto.git");
+    let bare_url = init_bare(&bare);
+    git_ok(&repo, &["remote", "add", "origin", &bare_url]);
+    let cancel = CancellationToken::new();
+    let err = push_base_if_empty(&repo, "origin", "no-existe", &cancel, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, PushReason::BranchMissing);
+    assert_eq!(
+        git_ok(&bare, &["for-each-ref", "--format=%(refname)"]).trim(),
+        ""
     );
 }
 
@@ -595,6 +739,32 @@ async fn validacion_sin_ejecutar_push() {
             .await
             .unwrap_err();
         assert_eq!(err.reason, PushReason::Other, "{target:?}");
+    }
+    for branch in [
+        "",
+        "main con espacio",
+        "main\nsalto",
+        "main..x",
+        "main:x",
+        "main~x",
+        "main^x",
+        "main?x",
+        "main*x",
+        "main[x",
+        "main\\x",
+        "main@{x",
+        "main//x",
+        "main/",
+        "main.",
+        "main.lock",
+        "-main",
+        ".main",
+        "/main",
+    ] {
+        let err = push_base_if_empty(&repo, "origin", branch, &cancel, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, PushReason::Other, "{branch:?}");
     }
     assert_eq!(fs::read_to_string(&log).unwrap_or_default(), log_before);
     let push_blocks = |text: &str| {

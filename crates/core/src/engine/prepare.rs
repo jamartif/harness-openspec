@@ -103,81 +103,89 @@ pub(super) async fn prepare(
         .map_err(|err| ws_help("No se pudo restaurar la copia privada", err))?;
     let search_path = engine.search_path()?;
     let timeout = Duration::from_secs(run.project.check_timeout_secs);
-
-    for command in &run.project.setup {
-        let outcome = run_command(
-            &ws.work(),
-            command,
-            timeout,
-            &search_path,
-            cancel,
-            Some(procs),
-        )
-        .await
-        .map_err(|err| command_help("No se pudo ejecutar la preparación", err))?;
-        if !outcome.passed {
-            let detail = if outcome.output_tail.is_empty() {
-                format!("el comando de preparación «{command}» falló sin salida")
-            } else {
-                outcome.output_tail
-            };
-            return Err(PhaseError::help("La preparación falló", detail));
-        }
+    let is_project = run.kind == RunKind::Project;
+    if is_project {
+        run.baseline.clear();
     }
 
-    reset_with_warning(
-        engine,
-        &run.id,
-        &ws,
-        &base_commit,
-        "La preparación cambió archivos que se descartan",
-    )
-    .await?;
-
-    let checks_pending = run.kind == RunKind::Change && !run.project.checks.is_empty();
-    if run.project.checks.is_empty() {
-        engine.event(
-            &run.id,
-            EventKind::Warning,
-            "El proyecto no define comprobaciones; no se verificará nada",
-        )?;
-    } else if !checks_pending {
-        let results = run_checks(
-            &ws.work(),
-            &run.project.checks,
-            &[],
-            timeout,
-            &search_path,
-            cancel,
-            Some(procs),
-        )
-        .await
-        .map_err(|err| command_help("No se pudieron ejecutar las comprobaciones", err))?;
-        run.baseline = results;
-        let failed: Vec<&str> = run
-            .baseline
-            .iter()
-            .filter(|result| !result.passed)
-            .map(|result| result.name.as_str())
-            .collect();
-        if !failed.is_empty() {
-            engine.event(
-                &run.id,
-                EventKind::Warning,
-                &format!("Comprobaciones que ya fallaban: {}", failed.join(", ")),
-            )?;
+    if !is_project {
+        for command in &run.project.setup {
+            let outcome = run_command(
+                &ws.work(),
+                command,
+                timeout,
+                &search_path,
+                cancel,
+                Some(procs),
+            )
+            .await
+            .map_err(|err| command_help("No se pudo ejecutar la preparación", err))?;
+            if !outcome.passed {
+                let detail = if outcome.output_tail.is_empty() {
+                    format!("el comando de preparación «{command}» falló sin salida")
+                } else {
+                    outcome.output_tail
+                };
+                return Err(PhaseError::help("La preparación falló", detail));
+            }
         }
-    }
 
-    if !checks_pending {
         reset_with_warning(
             engine,
             &run.id,
             &ws,
             &base_commit,
-            "Las comprobaciones generaron archivos que se descartan",
+            "La preparación cambió archivos que se descartan",
         )
         .await?;
+    }
+
+    let checks_pending = run.kind == RunKind::Change && !run.project.checks.is_empty();
+    if !is_project {
+        if run.project.checks.is_empty() {
+            engine.event(
+                &run.id,
+                EventKind::Warning,
+                "El proyecto no define comprobaciones; no se verificará nada",
+            )?;
+        } else if !checks_pending {
+            let results = run_checks(
+                &ws.work(),
+                &run.project.checks,
+                &[],
+                timeout,
+                &search_path,
+                cancel,
+                Some(procs),
+            )
+            .await
+            .map_err(|err| command_help("No se pudieron ejecutar las comprobaciones", err))?;
+            run.baseline = results;
+            let failed: Vec<&str> = run
+                .baseline
+                .iter()
+                .filter(|result| !result.passed)
+                .map(|result| result.name.as_str())
+                .collect();
+            if !failed.is_empty() {
+                engine.event(
+                    &run.id,
+                    EventKind::Warning,
+                    &format!("Comprobaciones que ya fallaban: {}", failed.join(", ")),
+                )?;
+            }
+        }
+
+        if !checks_pending {
+            reset_with_warning(
+                engine,
+                &run.id,
+                &ws,
+                &base_commit,
+                "Las comprobaciones generaron archivos que se descartan",
+            )
+            .await?;
+        }
     }
 
     let config_path = ws.work().join("openspec/config.yaml");

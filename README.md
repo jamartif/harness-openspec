@@ -41,6 +41,17 @@ If a task fails twice and you have chosen an **escalation model**, that model tr
 
 Pink always marks what is waiting for your decision, and the Dock icon shows how many runs are waiting for you.
 
+### New projects
+
+With «Crear proyecto» (create project) you choose a name and a folder; the app creates the folder, a git repository and a first commit, and asks what you want to build.
+
+1. An agent proposes the technology, the structure, a small first version and the setup and check commands, taking into account the tools installed on your Mac. It goes through the same reviews as any change.
+2. You see every command before approving. None of them runs until you do.
+3. The first task leaves a skeleton that works and has tests; the rest build on it. After each task the app runs the setup commands and the checks.
+4. You get the branch. If the project isn't on GitHub, «Crear repositorio en GitHub» creates a **private** repository, pushes `main` and the branch, and lets you create the pull request. The app never merges it.
+
+The approved commands are saved in the project, and from then on you can request changes and bug fixes. Merge the pull request and update your local `main` with `git pull` first, because requests start from your local branch.
+
 ### Skills
 
 On each project's «Skills» screen you choose which **skills** accompany the agents: those you already have in Claude (including its plugins), Codex, Copilot or OpenCode, those in the repository, and those you create or import. None is enabled on its own. You see its content, origin and size, and choose whether it is for drafting, implementing or reviewing (or has no role, reserved for the custom agents that select it). The app supplies the text, so the same skill works with any CLI and grants no new permissions; its scripts are not run. The copy you enabled is used until you decide to update it.
@@ -63,7 +74,7 @@ Each project's «Especificaciones» (specifications) screen compares what its sp
 
 You can pause or close the app midway: when you return, «Continuar» (continue) repeats only the interrupted step. Data is stored in `~/Library/Application Support/es.javiermartinez.harness-openspec`.
 
-To run changes you need `git`, `openspec` 2.4.x and the CLIs you choose, signed in: **Claude**, **Codex**, **GitHub Copilot** and **OpenCode**. You can use a different one for drafting, reviewing and implementing. Every change uses quota from your accounts. To create pull requests on GitHub you also need `gh`, signed in.
+To run changes you need `git`, `openspec` 2.4.x and the CLIs you choose, signed in: **Claude**, **Codex**, **GitHub Copilot** and **OpenCode**. You can use a different one for drafting, reviewing and implementing. Every change uses quota from your accounts. To create repositories and pull requests on GitHub you also need `gh`, signed in.
 
 **Risk:** the checks run agent-written code with your permissions, without a sandbox, and the project's code is sent to the providers of the models you choose.
 

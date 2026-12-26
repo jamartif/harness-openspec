@@ -14,7 +14,9 @@ use harness_core::{
 };
 use harness_knowledge::{load, Unreadable};
 use harness_work_items::{AzureTarget, JiraTarget};
-use harness_workspace::{inspect_source, source_files, WorkspaceError};
+use harness_workspace::{
+    create_repo_folder, inspect_source, source_files, NewRepoError, WorkspaceError,
+};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -30,6 +32,9 @@ pub struct Project {
     pub name: String,
     pub config: ProjectConfig,
     pub models: Models,
+    /// Creado por la app y todavía sin su primera versión entregada.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
     #[serde(default)]
     pub skills: Vec<ActiveSkill>,
     #[serde(default)]
@@ -254,6 +259,7 @@ impl ProjectStore {
                 token_limit: None,
             },
             models: Models::default(),
+            fresh: false,
             skills: Vec::new(),
             agents: Vec::new(),
             azure_devops: None,
@@ -265,6 +271,41 @@ impl ProjectStore {
             project,
             existing: false,
         })
+    }
+
+    /// Crea la carpeta con su repositorio y la da de alta como proyecto nuevo.
+    pub async fn create(&self, parent: &str, name: &str) -> Result<Project, AppError> {
+        let parent = parent.trim();
+        if parent.is_empty() {
+            return Err(AppError::invalid_simple(
+                "Elige la carpeta donde crear el proyecto.",
+            ));
+        }
+        let repo = create_repo_folder(Path::new(parent), name)
+            .await
+            .map_err(new_repo_error)?;
+        let added = self.add(&repo.to_string_lossy()).await?;
+        self.modify(&added.project.id, |project| {
+            project.fresh = true;
+            Ok(())
+        })
+    }
+
+    /// Guarda los comandos aprobados en la primera versión de un proyecto nuevo.
+    pub fn finish_first_version(&self, config: &ProjectConfig) -> Result<bool, AppError> {
+        let Some(project) = self.find_by_repo(&config.repo)? else {
+            return Ok(false);
+        };
+        if !project.fresh {
+            return Ok(false);
+        }
+        self.modify(&project.id, |project| {
+            project.config.setup = config.setup.clone();
+            project.config.checks = config.checks.clone();
+            project.fresh = false;
+            Ok(())
+        })?;
+        Ok(true)
     }
 
     pub async fn branches(&self, id: &str) -> Result<ProjectBranches, AppError> {
@@ -464,6 +505,7 @@ impl ProjectStore {
                 token_limit,
             },
             models,
+            fresh: stored.fresh,
             skills: stored.skills.clone(),
             agents: stored.agents.clone(),
             azure_devops: stored.azure_devops.clone(),
@@ -476,6 +518,7 @@ impl ProjectStore {
             return Err(AppError::not_found("No se encontró el proyecto indicado."));
         };
         // Las skills, los agentes y las integraciones pueden haber cambiado mientras se validaban los demás campos.
+        updated.fresh = slot.fresh;
         updated.skills = slot.skills.clone();
         updated.agents = slot.agents.clone();
         updated.azure_devops = slot.azure_devops.clone();
@@ -657,6 +700,31 @@ fn source_error_text(err: &WorkspaceError) -> String {
         WorkspaceError::Git(detail) => format!("Git falló: {detail}"),
         WorkspaceError::Io(err) => format!("error de archivos: {err}"),
         WorkspaceError::Cancelled => "la operación se canceló".to_owned(),
+    }
+}
+
+fn new_repo_error(err: NewRepoError) -> AppError {
+    match err {
+        NewRepoError::InvalidName => AppError::invalid_simple(
+            "El nombre no es válido: hasta 100 caracteres, sin barras ni dos puntos, y sin empezar por punto o guion.",
+        ),
+        NewRepoError::ParentMissing => {
+            AppError::invalid_simple("La carpeta donde crear el proyecto no existe.")
+        }
+        NewRepoError::InsideRepository(root) => AppError::invalid_simple(format!(
+            "Esa carpeta pertenece al repositorio {}. Elige otra que no esté dentro de un repositorio.",
+            root.display()
+        )),
+        NewRepoError::NotEmpty(path) => AppError::invalid_simple(format!(
+            "{} ya existe y tiene contenido. Elige otro nombre u otra carpeta.",
+            path.display()
+        )),
+        NewRepoError::Io(err) => {
+            AppError::other(format!("No se pudo crear el proyecto: {err}."))
+        }
+        NewRepoError::Git(detail) => {
+            AppError::other(format!("Git no pudo crear el repositorio.\n{detail}"))
+        }
     }
 }
 

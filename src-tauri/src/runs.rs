@@ -13,10 +13,10 @@ use harness_core::{
     ScopeDecision, Store, UsageReport,
 };
 use harness_workspace::{
-    branch_commit, create_pull, failed_check_logs, find_pull, github_repo, list_remotes,
-    pull_comments, push_branch, strip_credentials, web_links, FailedCheck, GhCli, GhError,
-    GhReason, GitHubRepo, NewPull, PullComment, PullRequest, PullState, PushReason, Remote,
-    WebLinks,
+    branch_commit, create_github_repo, create_pull, failed_check_logs, find_pull, github_repo,
+    list_remotes, pull_comments, push_base_if_empty, push_branch, strip_credentials, web_links,
+    FailedCheck, GhCli, GhError, GhReason, GitHubRepo, NewPull, PullComment, PullRequest,
+    PullState, PushError, PushReason, Remote, WebLinks,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -500,6 +500,9 @@ fn gh_error(error: GhError, repo: &str) -> AppError {
         }
         GhReason::TimedOut => "GitHub ha tardado demasiado en responder.".to_owned(),
         GhReason::Cancelled => "Se ha cancelado la consulta a GitHub.".to_owned(),
+        GhReason::NameTaken => {
+            format!("Ya tienes un repositorio «{repo}» en GitHub. Elige otro nombre.")
+        }
         GhReason::Other => "GitHub ha rechazado la petición.".to_owned(),
     };
     let detail = error.detail.trim();
@@ -627,6 +630,14 @@ fn bump_changes(inner: &Inner) {
     inner.changes.send_modify(|version| {
         *version = version.wrapping_add(1);
     });
+}
+
+/// Al entregar la primera versión de un proyecto nuevo, sus comandos pasan a la configuración.
+fn finish_first_version(inner: &Inner, run: &Run) -> Result<(), AppError> {
+    if run.kind == RunKind::Project && run.phase == Phase::Delivered {
+        inner.projects.finish_first_version(&run.project)?;
+    }
+    Ok(())
 }
 
 fn is_working_phase(phase: &Phase) -> bool {
@@ -789,7 +800,9 @@ impl RunManager {
         tokio::spawn(async move {
             let result = inner.engine.advance(&id, &cancel, &|_| {}).await;
             let error = match result {
-                Ok(_) => None,
+                Ok(run) => finish_first_version(&inner, &run)
+                    .err()
+                    .map(|err| err.message),
                 Err(CoreError::Cancelled) => None,
                 Err(err) => Some(AppError::from(err).message),
             };
@@ -809,6 +822,12 @@ impl RunManager {
         let result = self.inner.projects.add(path).await?;
         bump_changes(&self.inner);
         Ok(result)
+    }
+
+    pub async fn create_project(&self, parent: &str, name: &str) -> Result<Project, AppError> {
+        let project = self.inner.projects.create(parent, name).await?;
+        bump_changes(&self.inner);
+        Ok(project)
     }
 
     pub async fn project_branches(&self, id: &str) -> Result<ProjectBranches, AppError> {
@@ -1165,7 +1184,14 @@ impl RunManager {
 
     /// Recorre las ejecuciones antes de aceptar comandos y devuelve las entregadas por limpiar.
     pub fn recover(&self) -> Vec<String> {
-        self.inner.engine.recover()
+        let delivered = self.inner.engine.recover();
+        // La app pudo cerrarse entre la entrega y el guardado de los comandos.
+        if let Ok((runs, _)) = self.inner.store.list() {
+            for run in &runs {
+                let _ = finish_first_version(&self.inner, run);
+            }
+        }
+        delivered
     }
 
     /// Canal que avisa de cada cambio de estado de las ejecuciones.
@@ -1360,9 +1386,98 @@ impl RunManager {
             return Err(AppError::wrong_phase(PUSH_WRONG_PHASE));
         }
         let guard = self.start_push(id)?;
-        let target = format!("harness/{}", run.id);
-        self.push_delivered(&run, remote, &target, None, &guard)
+        self.push_first(&run, remote, &guard).await
+    }
+
+    /// Sube la rama a su propio nombre. En un proyecto nuevo, antes sube la de partida si el
+    /// remoto está vacío: sin ella no se podría crear la pull request.
+    async fn push_first(&self, run: &Run, remote: &str, guard: &PushGuard) -> Result<(), AppError> {
+        if run.kind == RunKind::Project {
+            let base = &run.project.base_branch;
+            let proc_dir = self.inner.store.procs_dir(&run.id).ok();
+            let pushed = push_base_if_empty(
+                &run.project.repo,
+                remote,
+                base,
+                &guard.token,
+                proc_dir.as_deref(),
+            )
             .await
+            .map_err(|error| self.push_failure(&run.id, remote, error))?;
+            if pushed {
+                let _ = self.inner.store.append_event(
+                    &run.id,
+                    EventKind::Info,
+                    &format!("Rama {base} subida a {}", strip_credentials(remote)),
+                );
+            }
+        }
+        let target = format!("harness/{}", run.id);
+        self.push_delivered(run, remote, &target, None, guard).await
+    }
+
+    /// Crea en GitHub el repositorio privado de un proyecto nuevo y sube sus dos ramas.
+    pub async fn create_repository(
+        &self,
+        id: &str,
+        name: &str,
+        dirs: &SearchDirs,
+    ) -> Result<(), AppError> {
+        let run = self.inner.store.load(id)?;
+        if run.phase != Phase::Delivered {
+            return Err(AppError::wrong_phase(PUSH_WRONG_PHASE));
+        }
+        if run.kind != RunKind::Project {
+            return Err(AppError::other(
+                "Solo se puede crear el repositorio de un proyecto nuevo.",
+            ));
+        }
+        let name = name.trim();
+        let guard = self.start_push(id)?;
+        if !list_remotes(&run.project.repo).await.is_empty() {
+            return Err(AppError::other(
+                "El proyecto ya tiene un remoto. Usa «Subir rama».",
+            ));
+        }
+        let cli = required_gh(dirs, name)?;
+        let proc_dir = self.inner.store.procs_dir(id).ok();
+        if let Err(error) = create_github_repo(
+            &cli,
+            &run.project.repo,
+            name,
+            &guard.token,
+            proc_dir.as_deref(),
+        )
+        .await
+        {
+            let error = gh_error(error, name);
+            let reason = error.message.lines().next().unwrap_or_default().to_owned();
+            let _ = self
+                .inner
+                .store
+                .append_event(id, EventKind::Warning, &reason);
+            return Err(error);
+        }
+        let _ = self.inner.store.append_event(
+            id,
+            EventKind::Info,
+            &format!("Repositorio privado «{name}» creado en GitHub"),
+        );
+        self.push_first(&run, "origin", &guard).await
+    }
+
+    fn push_failure(&self, id: &str, remote: &str, error: PushError) -> AppError {
+        let reason_message = push_reason_message(remote, error.reason);
+        let _ = self
+            .inner
+            .store
+            .append_event(id, EventKind::Warning, &reason_message);
+        let detail = error.detail.trim();
+        if detail.is_empty() {
+            AppError::other(reason_message)
+        } else {
+            AppError::other(format!("{reason_message}\n{detail}"))
+        }
     }
 
     /// Sube una corrección a la rama de su pull request o, con `separate`, a la suya.
@@ -1468,20 +1583,7 @@ impl RunManager {
                 self.save_pushed(id, remote, &commit, at, links, pull).await;
                 Ok(())
             }
-            Err(error) => {
-                let reason_message = push_reason_message(remote, error.reason);
-                let _ = self
-                    .inner
-                    .store
-                    .append_event(id, EventKind::Warning, &reason_message);
-                let detail = error.detail.trim();
-                let message = if detail.is_empty() {
-                    reason_message
-                } else {
-                    format!("{reason_message}\n{detail}")
-                };
-                Err(AppError::other(message))
-            }
+            Err(error) => Err(self.push_failure(id, remote, error)),
         }
     }
 
@@ -1886,6 +1988,13 @@ impl RunManager {
             ));
         }
         let project = self.inner.projects.get(project_id)?;
+        if project.fresh != (kind == RunKind::Project) {
+            return Err(AppError::invalid_simple(if project.fresh {
+                "Este proyecto es nuevo: cuenta primero qué quieres construir."
+            } else {
+                "Este proyecto ya tiene su primera versión: pide un cambio o un bug."
+            }));
+        }
         let base_branch = match base_branch {
             Some(branch) => {
                 let branches = self.project_branches(project_id).await?;
@@ -4961,6 +5070,163 @@ mod tests {
         puente_dos_subidas_bloqueo_y_pushing().await;
         puente_cierre_cancela_y_reinicia().await;
         puente_open_pushed_sin_enlaces().await;
+        puente_proyecto_nuevo_hasta_el_repositorio().await;
+    }
+
+    async fn puente_proyecto_nuevo_hasta_el_repositorio() {
+        let env = TestEnv::new();
+        let parent = env.tmp_path().join("proyectos");
+        fs::create_dir_all(&parent).unwrap();
+        let parent = parent.to_string_lossy().into_owned();
+        let project = commands::create_project(&env.manager, &parent, "Mi tienda")
+            .await
+            .unwrap();
+        assert!(project.fresh);
+        assert_eq!(project.name, "Mi tienda");
+        assert_eq!(project.config.base_branch, "main");
+        let repo = project.config.repo.clone();
+        let first = git_ok(&repo, &["rev-parse", "main"]).trim().to_owned();
+        let err = commands::create_project(&env.manager, &parent, "Mi tienda")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(
+            commands::list_projects(&env.manager).await.unwrap().len(),
+            1
+        );
+
+        // Hasta tener la primera versión solo admite ese tipo de petición.
+        let start = |kind| {
+            commands::start_run(
+                &env.manager,
+                &project.id,
+                "Una tienda",
+                kind,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        for kind in [RunKind::Change, RunKind::Bug] {
+            assert_eq!(start(kind).await.unwrap_err().code, ErrorCode::Invalid);
+        }
+
+        let mut draft = draft_json(
+            "primera-version",
+            "Primera versión",
+            vec![task_json("Esqueleto", "Créalo.", &["app.js"])],
+        );
+        draft["commands"] = json!({
+            "setup": ["echo 1 > versiones.lock"],
+            "checks": [{"name": "tests", "command": "test -f app.js", "fix": null}]
+        });
+        env.runner.reply_json("drafter", draft);
+        env.push_happy_reviews();
+        let id = start(RunKind::Project).await.unwrap();
+        wait_phase(&env.manager, &id, Phase::AwaitingSpec).await;
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+        assert_eq!(view.run.project.checks[0].name, "tests");
+        let saved = env.manager.projects().get(&project.id).unwrap();
+        assert!(saved.fresh && saved.config.checks.is_empty());
+
+        env.runner.push(
+            "implementer",
+            FakeStep::Act {
+                action: Arc::new(|req| {
+                    fs::write(req.cwd.join("app.js"), "export const total = 1;\n").unwrap();
+                }),
+                reply: Ok(agent_reply_json(json!({"ok": true}))),
+            },
+        );
+        env.runner
+            .reply_json("diff", review_json("Se puede entregar.", vec![]));
+        commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::Approve { tree: view.tree },
+        )
+        .await
+        .unwrap();
+        wait_phase(&env.manager, &id, Phase::AwaitingResult).await;
+        let gh = FakeGh::new(&env, "gh-falso", "exit 1");
+        let err = commands::create_repository(&env.manager, &id, "mi-tienda", &gh.dirs)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::WrongPhase);
+        let view = commands::approval_view(&env.manager, &id).await.unwrap();
+        commands::decide_run(
+            &env.manager,
+            &id,
+            DecisionInput::Approve { tree: view.tree },
+        )
+        .await
+        .unwrap();
+        wait_phase(&env.manager, &id, Phase::Delivered).await;
+        wait_until_idle(&env.manager, &id).await;
+
+        let saved = env.manager.projects().get(&project.id).unwrap();
+        assert!(!saved.fresh);
+        assert_eq!(saved.config.setup, vec!["echo 1 > versiones.lock"]);
+        assert_eq!(saved.config.checks[0].command, "test -f app.js");
+        assert_eq!(
+            start(RunKind::Project).await.unwrap_err().code,
+            ErrorCode::Invalid
+        );
+        assert_eq!(git_ok(&repo, &["rev-parse", "main"]).trim(), first);
+        let branch = format!("harness/{id}");
+        assert_eq!(
+            git_ok(&repo, &["show", &format!("{branch}:versiones.lock")]).trim(),
+            "1"
+        );
+
+        // Si la app se cerró antes de guardar los comandos, se guardan al arrancar.
+        env.manager
+            .projects()
+            .modify(&project.id, |project| {
+                project.fresh = true;
+                project.config.checks.clear();
+                Ok(())
+            })
+            .unwrap();
+        env.manager.recover();
+        let saved = env.manager.projects().get(&project.id).unwrap();
+        assert!(!saved.fresh && saved.config.checks.len() == 1);
+
+        // Un nombre ocupado no deja remoto ni sube nada.
+        gh.script("echo 'Name already exists on this account' >&2; exit 1");
+        let err = commands::create_repository(&env.manager, &id, "mi-tienda", &gh.dirs)
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("Ya tienes un repositorio «mi-tienda»"));
+        assert!(git_ok(&repo, &["remote"]).trim().is_empty());
+
+        // El repositorio se crea y la subida falla: «Subir rama» completa las dos.
+        let bare = init_bare(&env, "github.git");
+        let missing = env.tmp_path().join("no-existe.git");
+        gh.script(&format!(
+            "git -C '{}' remote add origin '{}'",
+            repo.display(),
+            missing.display()
+        ));
+        commands::create_repository(&env.manager, &id, "mi-tienda", &gh.dirs)
+            .await
+            .unwrap_err();
+        assert!(env.store.load(&id).unwrap().pushed.is_none());
+        git_ok(&repo, &["remote", "set-url", "origin", &bare]);
+        commands::push_run(&env.manager, &id, "origin")
+            .await
+            .unwrap();
+        let heads = git_ok(&repo, &["ls-remote", "--heads", &bare]);
+        assert_eq!(heads.lines().count(), 2, "{heads}");
+        assert!(heads.contains(&format!("{first}\trefs/heads/main")));
+        assert!(heads.contains(&format!("refs/heads/{branch}")));
+        assert!(env.store.load(&id).unwrap().pushed.is_some());
+
+        let err = commands::create_repository(&env.manager, &id, "otro", &gh.dirs)
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("ya tiene un remoto"));
     }
 
     async fn puente_objetivos_y_fase() {

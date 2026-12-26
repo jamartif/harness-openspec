@@ -28,14 +28,15 @@ use crate::openspec::{
 };
 use crate::prompts::{
     draft_bug_with_documents, draft_feedback_from_comment, draft_feedback_from_findings,
-    draft_feedback_from_validation, draft_with_scope, format_approved_scope, format_base,
-    format_documents, search_documents as search_documents_prompt,
+    draft_feedback_from_validation, draft_project, draft_with_scope, format_approved_scope,
+    format_base, format_documents, search_documents as search_documents_prompt,
 };
 use crate::spec_changes::check_delta_targets;
 
 use super::baseline::PendingBaseline;
 use super::calls::{agent_help, CallReply};
 use super::skills;
+use super::tools::installed_tools;
 use super::{Engine, PhaseError, PhaseResult};
 
 const PREVIOUS_REPLY_CHARS: usize = 20_000;
@@ -567,6 +568,7 @@ async fn attempt_draft(
     schema: &serde_json::Value,
     rules: &DraftRules,
     snapshots: &BTreeMap<String, Snapshot>,
+    tools: &str,
     retry: Option<&(String, String)>,
     cancel: &CancellationToken,
     procs: &Path,
@@ -596,7 +598,9 @@ async fn attempt_draft(
         .and_then(format_approved_scope)
         .unwrap_or_default();
     let base = format_base(&run.project.base_branch, run.base_commit.as_deref());
-    let prompt = if run.kind == RunKind::Bug {
+    let prompt = if run.kind == RunKind::Project {
+        draft_project(&run.request, &feedback, &documents, &scope, tools)
+    } else if run.kind == RunKind::Bug {
         let checks = passing_checks(run, rules);
         draft_bug_with_documents(
             &run.request,
@@ -788,6 +792,29 @@ async fn attempt_draft(
         return Err(PhaseError::Cancelled);
     }
 
+    if run.kind == RunKind::Project {
+        if let Some(commands) = &draft.commands {
+            run.project.setup = commands
+                .setup
+                .iter()
+                .map(|command| command.trim().to_owned())
+                .collect();
+            run.project.checks = commands
+                .checks
+                .iter()
+                .map(|check| Check {
+                    name: check.name.trim().to_owned(),
+                    command: check.command.trim().to_owned(),
+                    fix: check
+                        .fix
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|fix| !fix.is_empty())
+                        .map(str::to_owned),
+                })
+                .collect();
+        }
+    }
     let (diagnosis, no_reproduction_reason) = if run.kind == RunKind::Bug {
         (
             draft.diagnosis,
@@ -885,6 +912,12 @@ pub(super) async fn drafting(
         }
         let schema = draft_schema(run.kind, has_documents);
         let rules = draft_rules(run);
+        let tools = if run.kind == RunKind::Project {
+            let search_path = engine.search_path().unwrap_or_default();
+            installed_tools(&engine.dirs, &search_path, cancel).await
+        } else {
+            String::new()
+        };
 
         let mut retry: Option<(String, String)> = None;
         let mut need_reset = false;
@@ -907,6 +940,7 @@ pub(super) async fn drafting(
                 &schema,
                 &rules,
                 snapshots,
+                &tools,
                 retry.as_ref(),
                 cancel,
                 procs,

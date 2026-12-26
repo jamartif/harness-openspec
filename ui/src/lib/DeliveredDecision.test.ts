@@ -1570,3 +1570,184 @@ describe('DeliveredDecision: corregir comentarios', () => {
     );
   });
 });
+
+describe('DeliveredDecision: repositorio de un proyecto nuevo', () => {
+  function projectRun(overrides: Partial<Run> = {}): Run {
+    return deliveredRun({
+      kind: 'project',
+      project: makeConfig({ repo: '/tmp/mi proyecto', baseBranch: 'main' }),
+      ...overrides,
+    });
+  }
+
+  it('solo ofrece Crear repositorio en GitHub en un proyecto sin remotos ya leídos', () => {
+    const loaded = renderDecision({
+      run: projectRun(),
+      targets: [],
+      targetsLoaded: true,
+    });
+    expect(
+      screen.getByRole('button', { name: 'Crear repositorio en GitHub' }),
+    ).toBeInTheDocument();
+    loaded.unmount();
+
+    const loading = renderDecision({
+      run: projectRun(),
+      targets: [],
+      targetsLoaded: false,
+    });
+    expect(
+      screen.queryByRole('button', { name: 'Crear repositorio en GitHub' }),
+    ).not.toBeInTheDocument();
+    loading.unmount();
+
+    const change = renderDecision({
+      run: deliveredRun(),
+      targets: [],
+      targetsLoaded: true,
+    });
+    expect(
+      screen.queryByRole('button', { name: 'Crear repositorio en GitHub' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Subir rama' }),
+    ).not.toBeInTheDocument();
+    change.unmount();
+
+    renderDecision({
+      run: projectRun(),
+      targets: [origin],
+      targetsLoaded: true,
+    });
+    expect(
+      screen.queryByRole('button', { name: 'Crear repositorio en GitHub' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Subir rama' }),
+    ).toBeInTheDocument();
+  });
+
+  it('abre el formulario con el nombre saneado, la nota privada y el foco', async () => {
+    const user = userEvent.setup();
+    const onCreateRepository = vi.fn().mockResolvedValue(true);
+    renderDecision({
+      run: projectRun(),
+      targets: [],
+      targetsLoaded: true,
+      onCreateRepository,
+    });
+
+    const open = screen.getByRole('button', {
+      name: 'Crear repositorio en GitHub',
+    });
+    await user.click(open);
+
+    const name = await screen.findByLabelText('Nombre');
+    expect(name).toHaveValue('mi-proyecto');
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(
+      screen.getByText('Será privado. Se subirán main y harness/r1.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Crear y subir' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }));
+    expect(screen.queryByLabelText('Nombre')).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Crear repositorio en GitHub' }),
+      ).toHaveFocus(),
+    );
+  });
+
+  it('Crear y subir envía el nombre editado y cierra el formulario', async () => {
+    const user = userEvent.setup();
+    const onCreateRepository = vi.fn().mockResolvedValue(true);
+    renderDecision({
+      run: projectRun(),
+      targets: [],
+      targetsLoaded: true,
+      onCreateRepository,
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Crear repositorio en GitHub' }),
+    );
+    const name = await screen.findByLabelText('Nombre');
+    await user.clear(name);
+    await user.type(name, 'tienda-nueva');
+    await user.click(screen.getByRole('button', { name: 'Crear y subir' }));
+
+    await waitFor(() =>
+      expect(onCreateRepository).toHaveBeenCalledWith('r1', 'tienda-nueva'),
+    );
+    expect(screen.queryByLabelText('Nombre')).not.toBeInTheDocument();
+  });
+
+  it('si falla conserva el nombre y muestra el error como el de la subida', async () => {
+    const user = userEvent.setup();
+    const onCreateRepository = vi.fn().mockResolvedValue(false);
+    const base = {
+      run: projectRun(),
+      targets: [] as Remote[],
+      targetsLoaded: true,
+      pushing: false,
+      error: null as string | null,
+      onPush: vi.fn(),
+      onOpen: vi.fn(),
+      onCreateRepository,
+    };
+    const view = render(DeliveredDecision, base);
+
+    await user.click(
+      screen.getByRole('button', { name: 'Crear repositorio en GitHub' }),
+    );
+    const name = await screen.findByLabelText('Nombre');
+    await user.clear(name);
+    await user.type(name, 'tienda-ocupada');
+    await user.click(screen.getByRole('button', { name: 'Crear y subir' }));
+    await waitFor(() => expect(onCreateRepository).toHaveBeenCalledTimes(1));
+
+    await view.rerender({
+      ...base,
+      error: 'Ya existe un repositorio con ese nombre.\ngh: HTTP 422',
+    });
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Ya existe un repositorio con ese nombre.');
+    expect(alert).toHaveTextContent('Detalle de git');
+    expect(alert.querySelector('pre')?.textContent).toBe('gh: HTTP 422');
+    expect(screen.getByLabelText('Nombre')).toHaveValue('tienda-ocupada');
+    expect(screen.getByRole('button', { name: 'Crear y subir' })).not.toBeDisabled();
+  });
+
+  it('con remotos y sin subir añade la nota de la rama base y deja Subir rama', () => {
+    const first = renderDecision({
+      run: projectRun(),
+      targets: [origin],
+      targetsLoaded: true,
+    });
+    expect(
+      screen.getByText(
+        'harness/r1 irá a origin (https://github.com/equipo/proyecto.git). No se hace merge. Si el remoto está vacío, se subirá también main.',
+      ),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    renderDecision({
+      run: projectRun(),
+      targets: [origin],
+      targetsLoaded: true,
+      error: 'No se pudo subir la rama.\nfatal: rechazado',
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('No se pudo subir la rama.');
+    expect(
+      screen.getByText(
+        'harness/r1 irá a origin (https://github.com/equipo/proyecto.git). No se hace merge. Si el remoto está vacío, se subirá también main.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Subir rama' }),
+    ).toBeInTheDocument();
+  });
+});

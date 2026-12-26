@@ -30,6 +30,13 @@
 
   const change = $derived(run.change ?? null);
   const isBug = $derived(run.kind === 'bug');
+  const isProject = $derived(run.kind === 'project');
+  const projectSetup = $derived(
+    Array.isArray(run.project?.setup) ? run.project.setup : [],
+  );
+  const projectChecks = $derived(
+    Array.isArray(run.project?.checks) ? run.project.checks : [],
+  );
   const diagnosis = $derived(change?.diagnosis ?? null);
   const overview = $derived.by(() => {
     const value = change?.overview;
@@ -249,6 +256,48 @@
     <p class="muted">La propuesta no tiene datos guardados.</p>
   {/if}
 
+  {#if isProject}
+    <section
+      class="summary-block project-commands"
+      aria-labelledby={`${uid}-commands`}
+    >
+      <h2 id={`${uid}-commands`}>Comandos que ejecutará la app</h2>
+      <h3>Preparación</h3>
+      {#if projectSetup.length === 0}
+        <p class="muted">Sin comandos de preparación.</p>
+      {:else}
+        <ul class="project-command-list">
+          {#each projectSetup as command, index (index)}
+            <li>
+              <pre class="project-command"><code>{command}</code></pre>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <h3>Comprobaciones</h3>
+      {#if projectChecks.length === 0}
+        <p class="muted">Sin comprobaciones.</p>
+      {:else}
+        <ul class="project-check-list">
+          {#each projectChecks as check, index (index)}
+            <li class="project-check">
+              <p class="project-check-name">{check.name}</p>
+              <pre class="project-command"><code>{check.command}</code></pre>
+              {#if typeof check.fix === 'string' && check.fix.trim() !== ''}
+                <p class="project-check-fix-label">Arreglo</p>
+                <pre class="project-command"><code>{check.fix}</code></pre>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <p class="hint project-commands-note">
+        Al aprobar, se ejecutarán en tu Mac con tus permisos. Quedarán
+        guardados en el proyecto.
+      </p>
+    </section>
+  {/if}
+
   {#if knowledge}
     {#if conflicts.length > 0}
       <section class="assumptions" aria-label="Los documentos no coinciden">
@@ -407,6 +456,80 @@
   .answer-field p {
     margin: 0;
     font-size: 12.5px;
+  }
+
+  .project-commands {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .project-commands h2 {
+    margin: 0;
+  }
+
+  .project-commands h3 {
+    margin: 4px 0 0;
+    color: var(--tinta);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .project-command-list,
+  .project-check-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    min-width: 0;
+  }
+
+  .project-check {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .project-check-name {
+    margin: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .project-check-fix-label {
+    margin: 2px 0 0;
+    color: var(--tenue);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .project-command {
+    max-width: 100%;
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--cod);
+    color: var(--tinta);
+    font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    user-select: text;
+  }
+
+  .project-command code {
+    font: inherit;
+    white-space: inherit;
+    overflow-wrap: inherit;
+    word-break: inherit;
+  }
+
+  .project-commands-note {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 
   .knowledge-sources h2 {

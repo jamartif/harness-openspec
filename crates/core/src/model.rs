@@ -22,6 +22,7 @@ pub enum RunKind {
     #[default]
     Change,
     Bug,
+    Project,
 }
 
 /// Revisión elegida al pedir un cambio.
@@ -1137,6 +1138,10 @@ mod tests {
             json!("change")
         );
         assert_eq!(serde_json::to_value(RunKind::Bug).unwrap(), json!("bug"));
+        assert_eq!(
+            serde_json::to_value(RunKind::Project).unwrap(),
+            json!("project")
+        );
         assert_eq!(RunKind::default(), RunKind::Change);
     }
 

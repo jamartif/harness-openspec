@@ -12,14 +12,16 @@ use std::io;
 use harness_skills::Snapshot;
 
 use crate::model::{
-    Change, Check, CheckResult, CoreError, Finding, KnowledgeFragment, ReviewKind, Run, RunSkill,
-    Scoping, Task,
+    Change, Check, CheckResult, CoreError, Finding, KnowledgeFragment, ReviewKind, Run, RunKind,
+    RunSkill, Scoping, Task,
 };
 use crate::openspec::DraftStage;
 
 const DRAFT: &str = include_str!("../prompts/draft.md");
 const DRIFT: &str = include_str!("../prompts/drift.md");
 const DRAFT_BUG: &str = include_str!("../prompts/draft-bug.md");
+const DRAFT_PROJECT: &str = include_str!("../prompts/draft-project.md");
+const SCOPE_PROJECT: &str = include_str!("../prompts/scope-project.md");
 const REVIEW_COMPREHENSION: &str = include_str!("../prompts/review-comprehension.md");
 const REVIEW_DESIGN: &str = include_str!("../prompts/review-design.md");
 const REVIEW_DESIGN_FULL: &str = include_str!("../prompts/review-design-full.md");
@@ -144,6 +146,44 @@ pub fn draft_with_scope(
             ("feedback", feedback),
             ("documents", documents),
             ("scope", scope),
+        ],
+    )
+}
+
+/// Prompt del redactor para la primera versión de un proyecto nuevo.
+pub fn draft_project(
+    request: &str,
+    feedback: &str,
+    documents: &str,
+    scope: &str,
+    tools: &str,
+) -> Result<String, CoreError> {
+    render(
+        DRAFT_PROJECT,
+        &[
+            ("request", request),
+            ("feedback", feedback),
+            ("documents", documents),
+            ("scope", scope),
+            ("tools", tools),
+        ],
+    )
+}
+
+/// Prompt del analista del alcance para un proyecto nuevo.
+pub fn scope_project(
+    request: &str,
+    feedback: &str,
+    documents: &str,
+    tools: &str,
+) -> Result<String, CoreError> {
+    render(
+        SCOPE_PROJECT,
+        &[
+            ("request", request),
+            ("feedback", feedback),
+            ("documents", documents),
+            ("tools", tools),
         ],
     )
 }
@@ -591,6 +631,9 @@ pub fn implement(
 
 /// Texto para `{{reproduction}}` en el prompt del implementador.
 pub fn reproduction_note(run: &Run, task: &Task) -> String {
+    if run.kind == RunKind::Project {
+        return project_note(run);
+    }
     let Some(reproduction) = &run.reproduction else {
         return String::new();
     };
@@ -636,6 +679,22 @@ pub fn reproduction_note(run: &Run, task: &Task) -> String {
             ));
         }
     }
+    text
+}
+
+fn project_note(run: &Run) -> String {
+    let mut text = String::from("Es la primera versión de un proyecto nuevo.");
+    if run.project.setup.is_empty() {
+        text.push_str(
+            " No hay comandos de preparación: las comprobaciones se ejecutarán tal cual.",
+        );
+    } else {
+        text.push_str(" Antes de comprobar se ejecutarán estos comandos de preparación:");
+        for command in &run.project.setup {
+            text.push_str(&format!("\n- {command}"));
+        }
+    }
+    text.push_str(" Crea los manifiestos con las dependencias que pide la tarea y no escribas a mano los archivos de versiones bloqueadas: los generará la preparación.");
     text
 }
 
@@ -1105,6 +1164,7 @@ mod tests {
         for text in [
             DRAFT,
             DRAFT_BUG,
+            DRAFT_PROJECT,
             REVIEW_COMPREHENSION,
             REVIEW_DESIGN,
             REVIEW_DESIGN_FULL,
@@ -1122,6 +1182,7 @@ mod tests {
             DRIFT,
             SEARCH_DOCUMENTS,
             REVIEW_FOLLOW_UP,
+            SCOPE_PROJECT,
         ] {
             assert!(!text.contains("EGM"));
             assert!(!text.contains("elephant-goldfish-model"));
@@ -1332,6 +1393,75 @@ mod tests {
                 review(kind).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn prompts_de_proyecto_incluyen_las_herramientas() {
+        let draft_prompt =
+            draft_project("Petición", "fb", "docs", "alcance", "- node: v20.11.0").unwrap();
+        for expected in [
+            "Petición",
+            "fb",
+            "docs",
+            "alcance",
+            "- node: v20.11.0",
+            "HERRAMIENTAS INSTALADAS EN SU EQUIPO",
+        ] {
+            assert!(draft_prompt.contains(expected), "falta {expected}");
+        }
+        assert!(!draft_prompt.contains("{{"));
+
+        let scope_prompt = scope_project("Petición", "fb", "docs", "- node: v20.11.0").unwrap();
+        for expected in [
+            "Petición",
+            "fb",
+            "docs",
+            "- node: v20.11.0",
+            "HERRAMIENTAS INSTALADAS EN SU EQUIPO",
+        ] {
+            assert!(scope_prompt.contains(expected), "falta {expected}");
+        }
+        assert!(!scope_prompt.contains("{{"));
+    }
+
+    #[test]
+    fn nota_de_proyecto_para_el_implementador() {
+        let run: Run = serde_json::from_value(serde_json::json!({
+            "id": "20261224-101112-a1b2",
+            "createdAt": "2026-12-24T10:11:12Z",
+            "request": "Petición",
+            "project": {
+                "repo": "/tmp/proyecto",
+                "baseBranch": "main",
+                "setup": ["npm install", "npm run preparar"],
+                "checks": [{"name": "tests", "command": "npm test"}]
+            },
+            "models": crate::model::Models::default(),
+            "kind": "project",
+            "phase": {"name": "implementing", "task": 0, "attempt": 1}
+        }))
+        .unwrap();
+        let task = sample_task();
+        let note = reproduction_note(&run, &task);
+        for expected in [
+            "proyecto nuevo",
+            "npm install",
+            "npm run preparar",
+            "manifiestos",
+            "no escribas a mano",
+            "versiones bloqueadas",
+        ] {
+            assert!(note.contains(expected), "falta {expected}: {note}");
+        }
+
+        let mut without_setup = run.clone();
+        without_setup.project.setup.clear();
+        let note = reproduction_note(&without_setup, &task);
+        assert!(note.contains("No hay comandos de preparación"), "{note}");
+
+        let mut normal = run.clone();
+        normal.kind = RunKind::Change;
+        assert_eq!(reproduction_note(&normal, &task), "");
     }
 
     #[test]

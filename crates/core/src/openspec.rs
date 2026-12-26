@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{CoreError, Diagnosis, KnowledgeFragment, Overview, RunKind, SourceUse};
+use crate::model::{Check, CoreError, Diagnosis, KnowledgeFragment, Overview, RunKind, SourceUse};
 
 /// Tiempo límite de cada llamada a OpenSpec.
 const OPENSPEC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -54,6 +54,16 @@ pub struct DraftOutput {
     pub sources: Option<Vec<SourceUse>>,
     #[serde(default)]
     pub conflicts: Option<Vec<String>>,
+    #[serde(default)]
+    pub commands: Option<DraftCommands>,
+}
+
+/// Comandos de preparación y comprobación propuestos para un proyecto nuevo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DraftCommands {
+    pub setup: Vec<String>,
+    pub checks: Vec<Check>,
 }
 
 /// Test y comprobaciones con los que un bug se reproduce.
@@ -213,6 +223,36 @@ pub fn draft_schema(kind: RunKind, with_documents: bool) -> Value {
             "items": { "type": "string" }
         });
     }
+    if kind == RunKind::Project {
+        schema["required"]
+            .as_array_mut()
+            .expect("required del esquema")
+            .push(Value::String("commands".to_owned()));
+        schema["properties"]["commands"] = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["setup", "checks"],
+            "properties": {
+                "setup": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                },
+                "checks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "command", "fix"],
+                        "properties": {
+                            "name": { "type": "string" },
+                            "command": { "type": "string" },
+                            "fix": { "type": ["string", "null"] }
+                        }
+                    }
+                }
+            }
+        });
+    }
     if kind == RunKind::Bug {
         schema["required"]
             .as_array_mut()
@@ -316,8 +356,69 @@ pub fn check_draft(draft: &DraftOutput, rules: &DraftRules) -> Vec<String> {
     if rules.kind == RunKind::Bug {
         check_bug_draft(draft, rules, &mut errors);
     }
+    if rules.kind == RunKind::Project {
+        check_project_draft(draft, &mut errors);
+    } else if draft.commands.is_some() {
+        errors.push("commands solo se admite en una petición de proyecto nuevo".to_owned());
+    }
 
     errors
+}
+
+fn check_project_draft(draft: &DraftOutput, errors: &mut Vec<String>) {
+    if draft.skip_specs {
+        errors.push("skipSpecs debe ser false en un proyecto nuevo".to_owned());
+    }
+    let Some(commands) = &draft.commands else {
+        errors.push(
+            "falta commands: un proyecto nuevo necesita los comandos de preparación y comprobación"
+                .to_owned(),
+        );
+        return;
+    };
+    if commands.setup.len() > 5 {
+        errors.push("commands.setup admite como mucho 5 comandos".to_owned());
+    }
+    for (index, command) in commands.setup.iter().enumerate() {
+        let number = index + 1;
+        if command.trim().is_empty() {
+            errors.push(format!("el comando de preparación {number} está vacío"));
+        } else if command.contains(['\r', '\n']) {
+            errors.push(format!(
+                "el comando de preparación {number} debe ocupar una sola línea"
+            ));
+        }
+    }
+    if commands.checks.is_empty() {
+        errors.push("commands.checks debe incluir al menos una comprobación".to_owned());
+    } else if commands.checks.len() > 8 {
+        errors.push("commands.checks admite como mucho 8 comprobaciones".to_owned());
+    }
+    let mut seen = HashSet::new();
+    for (index, check) in commands.checks.iter().enumerate() {
+        let number = index + 1;
+        let name = check.name.trim();
+        let label = if name.is_empty() {
+            format!("la comprobación {number}")
+        } else {
+            format!("la comprobación «{name}»")
+        };
+        if name.is_empty() {
+            errors.push(format!("la comprobación {number} no tiene nombre"));
+        } else if !seen.insert(name) {
+            errors.push(format!("la comprobación «{name}» está repetida"));
+        }
+        if check.command.trim().is_empty() {
+            errors.push(format!("{label} no tiene orden"));
+        } else if check.command.contains(['\r', '\n']) {
+            errors.push(format!("{label} debe ejecutar una orden de una sola línea"));
+        }
+        if let Some(fix) = &check.fix {
+            if !fix.trim().is_empty() && fix.contains(['\r', '\n']) {
+                errors.push(format!("el arreglo de {label} debe ocupar una sola línea"));
+            }
+        }
+    }
 }
 
 fn check_draft_sources(
@@ -705,6 +806,11 @@ pub fn write_draft(
     } else {
         base_proposal
     };
+    if rules.kind == RunKind::Project {
+        if let Some(commands) = &draft.commands {
+            proposal = proposal_with_commands(&proposal, commands);
+        }
+    }
     if let Some(fragments) = &rules.fragments {
         if let Some(sources) = &draft.sources {
             append_sources(&mut proposal, sources, fragments);
@@ -803,6 +909,110 @@ fn append_sources(proposal: &mut String, sources: &[SourceUse], fragments: &[Kno
     for line in lines {
         proposal.push_str(&line);
     }
+}
+
+fn max_backtick_run(text: &str) -> usize {
+    let mut longest = 0usize;
+    let mut current = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            current += 1;
+            longest = longest.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    longest
+}
+
+fn code_block(text: &str) -> String {
+    let fence = "`".repeat((max_backtick_run(text) + 1).max(3));
+    format!("{fence}sh\n{}\n{fence}", text.trim())
+}
+
+fn commands_section(commands: &DraftCommands) -> String {
+    let mut text = String::from("## Commands\n\n### Preparación\n\n");
+    if commands.setup.is_empty() {
+        text.push_str("Ninguna.\n");
+    } else {
+        for command in &commands.setup {
+            text.push_str(&code_block(command));
+            text.push_str("\n\n");
+        }
+    }
+    text.push_str("### Comprobaciones\n\n");
+    for check in &commands.checks {
+        let name = sanitize_inline(check.name.trim());
+        text.push_str(&format!("**{name}**\n\nOrden:\n\n"));
+        text.push_str(&code_block(&check.command));
+        text.push_str("\n\nArreglo:\n\n");
+        match check
+            .fix
+            .as_deref()
+            .map(str::trim)
+            .filter(|fix| !fix.is_empty())
+        {
+            Some(fix) => text.push_str(&code_block(fix)),
+            None => text.push_str("Ninguno."),
+        }
+        text.push_str("\n\n");
+    }
+    while text.ends_with("\n\n") {
+        text.pop();
+    }
+    text
+}
+
+fn is_level_two_heading(line: &str) -> bool {
+    let content = line.trim_end_matches(['\r', '\n']);
+    content.trim_end() == "## Commands" || content.starts_with("# ") || content.starts_with("## ")
+}
+
+fn proposal_with_commands(proposal: &str, commands: &DraftCommands) -> String {
+    let section = commands_section(commands);
+    let mut offset = 0usize;
+    let mut start = None;
+    for line in proposal.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\r', '\n']);
+        if content.trim_end() == "## Commands" {
+            start = Some(offset);
+            break;
+        }
+        offset += line.len();
+    }
+    let Some(start) = start else {
+        let mut text = proposal.trim_end_matches('\n').to_owned();
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&section);
+        text.push('\n');
+        return text;
+    };
+    let mut end = proposal.len();
+    let mut offset = start;
+    let mut first = true;
+    for line in proposal[start..].split_inclusive('\n') {
+        if first {
+            first = false;
+        } else if is_level_two_heading(line) {
+            end = offset;
+            break;
+        }
+        offset += line.len();
+    }
+    let mut text = String::new();
+    text.push_str(&proposal[..start]);
+    text.push_str(&section);
+    text.push('\n');
+    if end < proposal.len() {
+        let rest = &proposal[end..];
+        if !rest.starts_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(rest);
+    }
+    text
 }
 
 fn sanitize_inline(text: &str) -> String {
@@ -1231,6 +1441,7 @@ mod tests {
             no_reproduction_reason: None,
             sources: None,
             conflicts: None,
+            commands: None,
         }
     }
 
@@ -1416,6 +1627,7 @@ mod tests {
             no_reproduction_reason: None,
             sources: None,
             conflicts: None,
+            commands: None,
         };
         let value = serde_json::to_value(&draft).unwrap();
         assert_eq!(value["changeId"], "cambio");
@@ -2578,6 +2790,255 @@ mod tests {
         let proposal4 =
             fs::read_to_string(work.join("openspec/changes/sin-docs/proposal.md")).unwrap();
         assert_eq!(proposal4, discarded.proposal);
+    }
+
+    fn project_rules() -> DraftRules {
+        DraftRules {
+            kind: RunKind::Project,
+            ..DraftRules::default()
+        }
+    }
+
+    fn project_draft() -> DraftOutput {
+        let mut draft = valid_draft();
+        draft.commands = Some(DraftCommands {
+            setup: vec!["npm install".to_owned(), "npm run preparar".to_owned()],
+            checks: vec![
+                Check {
+                    name: "tests".to_owned(),
+                    command: "npm test".to_owned(),
+                    fix: Some("npm run format".to_owned()),
+                },
+                Check {
+                    name: "lint".to_owned(),
+                    command: "npm run lint".to_owned(),
+                    fix: None,
+                },
+            ],
+        });
+        draft
+    }
+
+    #[test]
+    fn check_draft_de_proyecto_exige_y_valida_los_comandos() {
+        let rules = project_rules();
+        assert!(check_draft(&project_draft(), &rules).is_empty());
+
+        let mut no_commands = project_draft();
+        no_commands.commands = None;
+        assert!(check_draft(&no_commands, &rules)
+            .iter()
+            .any(|error| error.contains("commands")));
+
+        let mut no_checks = project_draft();
+        no_checks.commands.as_mut().unwrap().checks.clear();
+        assert!(check_draft(&no_checks, &rules)
+            .iter()
+            .any(|error| error.contains("al menos una comprobación")));
+
+        let mut too_many = project_draft();
+        too_many.commands.as_mut().unwrap().checks = (0..9)
+            .map(|index| Check {
+                name: format!("c{index}"),
+                command: "exit 0".to_owned(),
+                fix: None,
+            })
+            .collect();
+        assert!(check_draft(&too_many, &rules)
+            .iter()
+            .any(|error| error.contains("como mucho 8")));
+
+        let mut too_many_setup = project_draft();
+        too_many_setup.commands.as_mut().unwrap().setup =
+            (0..6).map(|index| format!("echo {index}")).collect();
+        assert!(check_draft(&too_many_setup, &rules)
+            .iter()
+            .any(|error| error.contains("como mucho 5")));
+
+        let mut repeated = project_draft();
+        repeated.commands.as_mut().unwrap().checks[1].name = "tests".to_owned();
+        assert!(check_draft(&repeated, &rules)
+            .iter()
+            .any(|error| error.contains("repetida")));
+
+        let mut blank_name = project_draft();
+        blank_name.commands.as_mut().unwrap().checks[0].name = "  ".to_owned();
+        assert!(check_draft(&blank_name, &rules)
+            .iter()
+            .any(|error| error.contains("no tiene nombre")));
+
+        let mut blank_command = project_draft();
+        blank_command.commands.as_mut().unwrap().checks[0].command = " \n ".to_owned();
+        assert!(check_draft(&blank_command, &rules)
+            .iter()
+            .any(|error| error.contains("no tiene orden")));
+
+        let mut multiline_check = project_draft();
+        multiline_check.commands.as_mut().unwrap().checks[0].command =
+            "npm test\nnpm run lint".to_owned();
+        assert!(check_draft(&multiline_check, &rules)
+            .iter()
+            .any(|error| error.contains("una sola línea")));
+
+        let mut multiline_setup = project_draft();
+        multiline_setup.commands.as_mut().unwrap().setup[0] = "npm install\necho fin".to_owned();
+        assert!(check_draft(&multiline_setup, &rules)
+            .iter()
+            .any(|error| error.contains("una sola línea")));
+
+        let mut multiline_fix = project_draft();
+        multiline_fix.commands.as_mut().unwrap().checks[0].fix = Some("uno\ndos".to_owned());
+        assert!(check_draft(&multiline_fix, &rules)
+            .iter()
+            .any(|error| error.contains("una sola línea")));
+
+        let mut skip_specs = project_draft();
+        skip_specs.skip_specs = true;
+        skip_specs.specs.clear();
+        assert!(check_draft(&skip_specs, &rules)
+            .iter()
+            .any(|error| error.contains("skipSpecs")));
+
+        let mut no_tasks = project_draft();
+        no_tasks.tasks.clear();
+        assert!(check_draft(&no_tasks, &rules)
+            .iter()
+            .any(|error| error.contains("al menos una tarea")));
+
+        let mut computed = valid_draft();
+        computed.commands = Some(DraftCommands {
+            setup: Vec::new(),
+            checks: Vec::new(),
+        });
+        assert!(check_draft(&computed, &change_rules())
+            .iter()
+            .any(|error| error.contains("commands")));
+        let mut bug = bug_draft();
+        bug.commands = Some(DraftCommands {
+            setup: Vec::new(),
+            checks: Vec::new(),
+        });
+        assert!(check_draft(&bug, &bug_rules(DraftStage::Fresh, &["tests"]))
+            .iter()
+            .any(|error| error.contains("commands")));
+    }
+
+    #[test]
+    fn draft_output_lee_commands_con_fix_null() {
+        let mut value = serde_json::to_value(project_draft()).unwrap();
+        value["commands"]["checks"][1]["fix"] = Value::Null;
+        let parsed: DraftOutput = serde_json::from_value(value).unwrap();
+        let commands = parsed.commands.as_ref().unwrap();
+        assert_eq!(commands.setup[0], "npm install");
+        assert_eq!(commands.checks[1].fix, None);
+        assert!(check_draft(&parsed, &project_rules()).is_empty());
+    }
+
+    #[test]
+    fn draft_schema_de_proyecto_exige_commands_estricto() {
+        let project = draft_schema(RunKind::Project, false);
+        let required: Vec<&str> = project["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert!(required.contains(&"commands"));
+        let commands = &project["properties"]["commands"];
+        assert_eq!(commands["type"], "object");
+        assert_eq!(commands["additionalProperties"], false);
+        assert_eq!(commands["required"], json!(["setup", "checks"]));
+        assert_eq!(commands["properties"]["setup"]["type"], "array");
+        assert_eq!(commands["properties"]["setup"]["items"]["type"], "string");
+        let check = &commands["properties"]["checks"]["items"];
+        assert_eq!(check["type"], "object");
+        assert_eq!(check["additionalProperties"], false);
+        assert_eq!(check["required"], json!(["name", "command", "fix"]));
+        let fix_types: Vec<&str> = check["properties"]["fix"]["type"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert!(fix_types.contains(&"string"));
+        assert!(fix_types.contains(&"null"));
+        assert_eq!(check["properties"]["name"]["type"], "string");
+        assert_eq!(check["properties"]["command"]["type"], "string");
+
+        for kind in [RunKind::Change, RunKind::Bug] {
+            let schema = draft_schema(kind, false);
+            assert!(schema["properties"].get("commands").is_none(), "{kind:?}");
+            let required = schema["required"].as_array().unwrap();
+            assert!(
+                !required.iter().any(|value| value == "commands"),
+                "{kind:?}"
+            );
+        }
+        let with_documents = draft_schema(RunKind::Project, true);
+        let required: Vec<&str> = with_documents["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        for key in ["commands", "sources", "conflicts"] {
+            assert!(required.contains(&key), "falta {key}");
+        }
+    }
+
+    #[test]
+    fn write_draft_de_proyecto_anade_y_sustituye_la_seccion_commands() {
+        let temp = tempdir().unwrap();
+        let work = temp.path();
+        let mut draft = project_draft();
+        draft.commands.as_mut().unwrap().checks[0].command =
+            "echo ```fin``` && npm test".to_owned();
+        draft.proposal = concat!(
+            "## Why\n\n",
+            "Motivo.\n\n",
+            "## Commands\n\n",
+            "```sh\nviejo-comando\n```\n\n",
+            "## Impact\n\n",
+            "- `src/app.js`.\n"
+        )
+        .to_owned();
+        let rules = project_rules();
+        write_draft(work, "proyecto", None, &draft, &rules).unwrap();
+        let proposal =
+            fs::read_to_string(work.join("openspec/changes/proyecto/proposal.md")).unwrap();
+        assert_eq!(proposal.matches("## Commands").count(), 1, "{proposal}");
+        assert!(!proposal.contains("viejo-comando"), "{proposal}");
+        assert!(proposal.contains("### Preparación"), "{proposal}");
+        assert!(proposal.contains("### Comprobaciones"), "{proposal}");
+        assert!(proposal.contains("npm install"), "{proposal}");
+        assert!(proposal.contains("npm run preparar"), "{proposal}");
+        assert!(proposal.contains("**tests**"), "{proposal}");
+        assert!(proposal.contains("npm run format"), "{proposal}");
+        assert!(proposal.contains("**lint**"), "{proposal}");
+        assert!(proposal.contains("Ninguno."), "{proposal}");
+        assert!(proposal.contains("````sh\n"), "{proposal}");
+        assert!(
+            proposal.contains("````sh\necho ```fin``` && npm test\n````"),
+            "{proposal}"
+        );
+        let commands_at = proposal.find("## Commands").unwrap();
+        let impact_at = proposal.find("## Impact").unwrap();
+        assert!(commands_at < impact_at, "{proposal}");
+        assert!(proposal[impact_at..].starts_with("## Impact\n\n- `src/app.js`."));
+    }
+
+    #[test]
+    fn write_draft_de_proyecto_sin_seccion_previa_la_anade_al_final() {
+        let temp = tempdir().unwrap();
+        let work = temp.path();
+        let draft = project_draft();
+        let rules = project_rules();
+        write_draft(work, "proyecto-nuevo", None, &draft, &rules).unwrap();
+        let proposal =
+            fs::read_to_string(work.join("openspec/changes/proyecto-nuevo/proposal.md")).unwrap();
+        assert!(proposal.starts_with(&draft.proposal), "{proposal}");
+        assert_eq!(proposal.matches("## Commands").count(), 1, "{proposal}");
+        assert!(proposal.trim_end().ends_with("Ninguno."), "{proposal}");
     }
 
     #[test]

@@ -23,6 +23,7 @@
     getRequestDepthDraft,
     getRequestDraft,
     getRequestKindDraft,
+    hasRequestDepthDraft,
     setRequestBranchDraft,
     setRequestDepthDraft,
     setRequestDraft,
@@ -76,10 +77,15 @@
     return value.jira ? `${value.jira.site}/${value.jira.projectKey}` : null;
   }
 
+  function defaultRequestDepthFor(value: Project): Depth {
+    if (value.fresh === true && !hasRequestDepthDraft(value.id)) return 'full';
+    return getRequestDepthDraft(value.id);
+  }
+
   const initialProject = untrack(() => project);
   let requestText = $state(getRequestDraft(initialProject.id));
   let requestKind = $state<RequestKind>(getRequestKindDraft(initialProject.id));
-  let requestDepth = $state<Depth>(getRequestDepthDraft(initialProject.id));
+  let requestDepth = $state<Depth>(defaultRequestDepthFor(initialProject));
   // Vacía mientras no se elige otra: vale la de la configuración.
   let chosenBranch = $state(getRequestBranchDraft(initialProject.id));
   let branches = $state<string[]>([]);
@@ -107,14 +113,26 @@
     void loadBranches(currentProjectId);
   });
 
-  const isBug = $derived(requestKind === 'bug');
+  const isFresh = $derived(project.fresh === true);
+  const isBug = $derived(!isFresh && requestKind === 'bug');
   const requestLabel = $derived(
-    isBug ? '¿Qué falla?' : '¿Qué quieres cambiar?',
+    isFresh
+      ? '¿Qué quieres construir?'
+      : isBug
+        ? '¿Qué falla?'
+        : '¿Qué quieres cambiar?',
   );
   const requestHelp = $derived(
-    isBug
-      ? 'Cuenta qué falla: qué esperabas, qué ocurre y cómo provocarlo.'
-      : 'Describe el cambio que quieres.',
+    isFresh
+      ? 'Cuenta qué quieres construir, para quién y qué debe hacer la primera versión. Si tienes decidida la tecnología, dila.'
+      : isBug
+        ? 'Cuenta qué falla: qué esperabas, qué ocurre y cómo provocarlo.'
+        : 'Describe el cambio que quieres.',
+  );
+  const projectSummary = $derived(
+    isFresh
+      ? `Rama habitual: ${project.config.baseBranch}. Proyecto nuevo`
+      : `Rama habitual: ${project.config.baseBranch}. ${project.config.checks.length} ${project.config.checks.length === 1 ? 'comprobación' : 'comprobaciones'}`,
   );
   const configDirty = $derived(hasDirtyConfigDraft(project));
   const activeSkills = $derived(project.skills ?? []);
@@ -160,7 +178,7 @@
         currentProjectId = incoming.id;
         requestText = getRequestDraft(incoming.id);
         requestKind = getRequestKindDraft(incoming.id);
-        requestDepth = getRequestDepthDraft(incoming.id);
+        requestDepth = defaultRequestDepthFor(incoming);
         chosenBranch = getRequestBranchDraft(incoming.id);
         requestError = null;
         visibleFinished = 10;
@@ -208,7 +226,16 @@
 
   // La app no cambia de rama por lo que diga el texto: lo avisa antes de empezar.
   const mentionedBranch = $derived(
-    otherBranchMentioned(requestText, branchOptions, requestBranch),
+    isFresh
+      ? null
+      : otherBranchMentioned(requestText, branchOptions, requestBranch),
+  );
+  const requestDescribedBy = $derived(
+    [
+      ...(isFresh ? ['request-project-hint'] : []),
+      'request-cmd-hint',
+      ...(requestError ? ['request-error'] : []),
+    ].join(' '),
   );
 
   function updateRequest(value: string) {
@@ -263,10 +290,12 @@
   async function applyImportedWorkItem(imported: ImportedWorkItem) {
     requestText = imported.requestText;
     setRequestDraft(project.id, imported.requestText);
-    const kind: RequestKind =
-      imported.item.suggestedKind === 'bug' ? 'bug' : 'change';
-    requestKind = kind;
-    setRequestKindDraft(project.id, kind);
+    if (!isFresh) {
+      const kind: RequestKind =
+        imported.item.suggestedKind === 'bug' ? 'bug' : 'change';
+      requestKind = kind;
+      setRequestKindDraft(project.id, kind);
+    }
     openProvider = null;
     await tick();
     document.querySelector<HTMLTextAreaElement>('#request-text')?.focus();
@@ -319,10 +348,13 @@
     requestError = null;
     // El usuario puede cambiar de proyecto mientras se envía.
     const projectId = project.id;
-    const kind = requestKind;
+    const fresh = isFresh;
+    const kind: RequestKind | 'project' = fresh ? 'project' : requestKind;
     const depth: Depth = kind === 'bug' ? 'quick' : requestDepth;
     const baseBranch =
-      requestBranch === project.config.baseBranch ? null : requestBranch;
+      fresh || requestBranch === project.config.baseBranch
+        ? null
+        : requestBranch;
     const skills = selectedSkillsPayload();
     const agents = selectedAgentsPayload();
     try {
@@ -368,7 +400,11 @@
   }
 
   function kindLabel(run: RunSummary): string {
-    return run.kind === 'bug' ? 'Bug' : 'Cambio';
+    return run.kind === 'project'
+      ? 'Proyecto nuevo'
+      : run.kind === 'bug'
+        ? 'Bug'
+        : 'Cambio';
   }
 
   function displayedRuns(group: { name: RunGroup; runs: RunSummary[] }) {
@@ -382,13 +418,7 @@
     <div class="project-heading">
       <h1 id="project-title" tabindex="-1">{project.name}</h1>
       <p class="repo-path" title={project.config.repo}>{project.config.repo}</p>
-      <p class="project-summary">
-        Rama habitual: {project.config.baseBranch}. {project.config.checks
-          .length}
-        {project.config.checks.length === 1
-          ? 'comprobación'
-          : 'comprobaciones'}
-      </p>
+      <p class="project-summary">{projectSummary}</p>
     </div>
     <div class="head-actions">
       <button type="button" onclick={() => onOpenDrift?.()}>
@@ -448,8 +478,14 @@
       placeholder={requestHelp}
       oninput={(event) => updateRequest(event.currentTarget.value)}
       onkeydown={handleRequestKeydown}
-      aria-describedby="request-cmd-hint"
+      aria-describedby={requestDescribedBy}
     ></textarea>
+    {#if isFresh}
+      <p id="request-project-hint" class="hint">
+        Propondrá la tecnología, la estructura y los comandos. No se ejecuta
+        nada hasta que lo apruebes.
+      </p>
+    {/if}
     {#if mentionedBranch}
       <div class="notice warning branch-mismatch" role="status">
         <p>
@@ -462,7 +498,9 @@
       </div>
     {/if}
     {#if requestError}
-      <p class="notice error request-error" role="alert">{requestError}</p>
+      <p id="request-error" class="notice error request-error" role="alert">
+        {requestError}
+      </p>
     {/if}
     {#if activeSkills.length > 0}
       <fieldset class="request-skills">
@@ -503,29 +541,31 @@
       </fieldset>
     {/if}
     <div class="request-footer">
-      <fieldset class="request-kind">
-        <legend class="visually-hidden">Tipo de petición</legend>
-        <label class="kind-option" class:selected={requestKind === 'change'}>
-          <input
-            type="radio"
-            name="request-kind"
-            value="change"
-            checked={requestKind === 'change'}
-            onchange={() => updateKind('change')}
-          />
-          <span>Cambio</span>
-        </label>
-        <label class="kind-option" class:selected={requestKind === 'bug'}>
-          <input
-            type="radio"
-            name="request-kind"
-            value="bug"
-            checked={requestKind === 'bug'}
-            onchange={() => updateKind('bug')}
-          />
-          <span>Bug</span>
-        </label>
-      </fieldset>
+      {#if !isFresh}
+        <fieldset class="request-kind">
+          <legend class="visually-hidden">Tipo de petición</legend>
+          <label class="kind-option" class:selected={requestKind === 'change'}>
+            <input
+              type="radio"
+              name="request-kind"
+              value="change"
+              checked={requestKind === 'change'}
+              onchange={() => updateKind('change')}
+            />
+            <span>Cambio</span>
+          </label>
+          <label class="kind-option" class:selected={requestKind === 'bug'}>
+            <input
+              type="radio"
+              name="request-kind"
+              value="bug"
+              checked={requestKind === 'bug'}
+              onchange={() => updateKind('bug')}
+            />
+            <span>Bug</span>
+          </label>
+        </fieldset>
+      {/if}
       {#if !isBug}
         <fieldset class="request-kind">
           <legend class="visually-hidden">Revisión</legend>
@@ -554,19 +594,21 @@
           </label>
         </fieldset>
       {/if}
-      <label class="branch-field" for="request-branch">
-        <span>Partir de</span>
-        <select
-          id="request-branch"
-          title={requestBranch}
-          value={requestBranch}
-          onchange={(event) => updateBranch(event.currentTarget.value)}
-        >
-          {#each branchOptions as branch (branch)}
-            <option value={branch}>{branch}</option>
-          {/each}
-        </select>
-      </label>
+      {#if !isFresh}
+        <label class="branch-field" for="request-branch">
+          <span>Partir de</span>
+          <select
+            id="request-branch"
+            title={requestBranch}
+            value={requestBranch}
+            onchange={(event) => updateBranch(event.currentTarget.value)}
+          >
+            {#each branchOptions as branch (branch)}
+              <option value={branch}>{branch}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
       <span id="request-cmd-hint" class="cmd-hint">Cmd+Intro</span>
       <button
         type="submit"
@@ -585,14 +627,14 @@
     {/if}
   </form>
 
-  {#if configDirty || project.config.checks.length === 0}
+  {#if configDirty || (!isFresh && project.config.checks.length === 0)}
     <div class="project-notices">
       {#if configDirty}
         <p class="notice warning" role="status">
           Hay cambios de configuración sin guardar: no se usarán.
         </p>
       {/if}
-      {#if project.config.checks.length === 0}
+      {#if !isFresh && project.config.checks.length === 0}
         <p class="notice warning" role="status">
           Este proyecto no tiene comprobaciones: el cambio no se verificará.
         </p>

@@ -14,6 +14,7 @@ import {
   getRequestKindDraft,
   setProjectDraft,
   setRequestBranchDraft,
+  setRequestDepthDraft,
   setRequestDraft,
   setRequestKindDraft,
 } from './drafts';
@@ -1883,5 +1884,134 @@ describe('ProjectView: Jira', () => {
     expect(
       screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
     ).toBeInTheDocument();
+  });
+});
+
+describe('ProjectView: proyecto nuevo', () => {
+  it('oculta tipo, rama y avisos de comprobaciones y envía project con revisión completa por defecto', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', name: 'Nueva tienda', fresh: true });
+    startRunMock.mockResolvedValueOnce('r1');
+    const { onOpenRun } = renderView({ project });
+
+    expect(screen.queryByRole('radio', { name: 'Cambio' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Bug' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Partir de')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        'Este proyecto no tiene comprobaciones: el cambio no se verificará.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText('Rama habitual: main. Proyecto nuevo'),
+    ).toBeInTheDocument();
+
+    const textarea = screen.getByLabelText('¿Qué quieres construir?');
+    expect(textarea).toHaveAttribute(
+      'placeholder',
+      'Cuenta qué quieres construir, para quién y qué debe hacer la primera versión. Si tienes decidida la tecnología, dila.',
+    );
+    expect(
+      screen.getByText(
+        'Propondrá la tecnología, la estructura y los comandos. No se ejecuta nada hasta que lo apruebes.',
+      ),
+    ).toBeInTheDocument();
+    expect(textarea.getAttribute('aria-describedby')).toContain(
+      'request-project-hint',
+    );
+    expect(screen.getByRole('radio', { name: 'Completa' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Rápida' })).not.toBeChecked();
+
+    await user.type(textarea, 'Una tienda para vender café');
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        'p1',
+        'Una tienda para vender café',
+        'project',
+        'full',
+        null,
+        null,
+        null,
+      ),
+    );
+    expect(onOpenRun).toHaveBeenCalledWith('r1');
+    expect(getRequestKindDraft('p1')).toBe('change');
+  });
+
+  it('respeta la revisión guardada en el borrador', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({ id: 'p1', fresh: true });
+    setRequestDepthDraft('p1', 'quick');
+    startRunMock.mockResolvedValueOnce('r1');
+    renderView({ project });
+
+    expect(screen.getByRole('radio', { name: 'Rápida' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Completa' })).not.toBeChecked();
+    await user.type(
+      screen.getByLabelText('¿Qué quieres construir?'),
+      'Un blog',
+    );
+    await user.click(screen.getByRole('button', { name: 'Empezar' }));
+
+    await waitFor(() =>
+      expect(startRunMock).toHaveBeenCalledWith(
+        'p1',
+        'Un blog',
+        'project',
+        'quick',
+        null,
+        null,
+        null,
+      ),
+    );
+  });
+
+  it('la importación en un proyecto nuevo solo rellena el texto', async () => {
+    const user = userEvent.setup();
+    const project = makeProject({
+      id: 'p1',
+      fresh: true,
+      azureDevops: { organization: 'org', project: 'proyecto' },
+    });
+    const imported = azureImported();
+    workItemsStatusMock.mockResolvedValueOnce(azureConnected());
+    searchWorkItemsMock.mockResolvedValueOnce([azureSummary()]);
+    getWorkItemMock.mockResolvedValueOnce(imported);
+    renderView({ project });
+
+    await user.click(
+      screen.getByRole('button', { name: 'Importar de Azure DevOps' }),
+    );
+    await user.click(
+      await screen.findByRole('button', { name: /#42.*El envío falla/ }),
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Usar como petición' }),
+    );
+
+    const textarea = screen.getByLabelText('¿Qué quieres construir?');
+    expect(textarea).toHaveValue(imported.requestText);
+    expect(getRequestDraft('p1')).toBe(imported.requestText);
+    expect(getRequestKindDraft('p1')).toBe('change');
+    expect(screen.queryByRole('radio', { name: 'Bug' })).not.toBeInTheDocument();
+    expect(startRunMock).not.toHaveBeenCalled();
+  });
+
+  it('al dejar de ser nuevo vuelve el selector normal', async () => {
+    const project = makeProject({ id: 'p1', fresh: true });
+    const view = renderView({ project });
+    expect(screen.queryByRole('radio', { name: 'Bug' })).not.toBeInTheDocument();
+
+    await view.rerender({
+      ...view.props,
+      project: makeProject({ id: 'p1', fresh: false }),
+    });
+
+    expect(screen.getByRole('radio', { name: 'Cambio' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Bug' })).toBeInTheDocument();
+    expect(screen.getByLabelText('¿Qué quieres cambiar?')).toBeInTheDocument();
+    expect(screen.getByLabelText('Partir de')).toBeInTheDocument();
   });
 });

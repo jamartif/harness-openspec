@@ -45,6 +45,7 @@ const {
   listModelsMock,
   pushTargetsMock,
   pushRunMock,
+  createRepositoryMock,
   openPushedMock,
   pullRequestDraftMock,
   createPullRequestMock,
@@ -65,6 +66,7 @@ const {
   listModelsMock: vi.fn(),
   pushTargetsMock: vi.fn(),
   pushRunMock: vi.fn(),
+  createRepositoryMock: vi.fn(),
   openPushedMock: vi.fn(),
   pullRequestDraftMock: vi.fn(),
   createPullRequestMock: vi.fn(),
@@ -90,6 +92,7 @@ vi.mock('./api', async (importOriginal) => {
     listModels: listModelsMock,
     pushTargets: pushTargetsMock,
     pushRun: pushRunMock,
+    createRepository: createRepositoryMock,
     openPushed: openPushedMock,
     pullRequestDraft: pullRequestDraftMock,
     createPullRequest: createPullRequestMock,
@@ -259,6 +262,7 @@ beforeEach(() => {
   listModelsMock.mockReset();
   pushTargetsMock.mockReset();
   pushRunMock.mockReset();
+  createRepositoryMock.mockReset();
   openPushedMock.mockReset();
   pullRequestDraftMock.mockReset();
   createPullRequestMock.mockReset();
@@ -278,6 +282,7 @@ beforeEach(() => {
   dismissFindingsMock.mockResolvedValue(undefined);
   pushTargetsMock.mockResolvedValue([]);
   pushRunMock.mockResolvedValue(undefined);
+  createRepositoryMock.mockResolvedValue(undefined);
   openPushedMock.mockResolvedValue(undefined);
   pullRequestDraftMock.mockResolvedValue({
     title: 'Añadir envío gratis',
@@ -5297,5 +5302,169 @@ describe('RunView: correcciones de pull request', () => {
     await waitFor(() =>
       expect(pushRunMock).toHaveBeenLastCalledWith('r1', 'upstream', true),
     );
+  });
+});
+
+describe('RunView: proyecto nuevo', () => {
+  const origin = {
+    name: 'origin',
+    url: 'https://github.com/equipo/tienda.git',
+  };
+
+  function projectRun(overrides: Partial<Run> = {}): Run {
+    return makeRun({
+      id: 'r1',
+      kind: 'project',
+      phase: { name: 'delivered' },
+      project: makeConfig({ repo: '/tmp/tienda', baseBranch: 'main' }),
+      ...overrides,
+    });
+  }
+
+  it('no enseña Al empezar ni el aviso de comprobaciones que faltan, y usa Proyecto nuevo', async () => {
+    const run = projectRun({
+      phase: { name: 'awaitingSpec' },
+      change: makeChange(1),
+      baseline: [
+        {
+          name: 'tests',
+          passed: false,
+          failedBefore: false,
+          outputTail: 'fallo',
+          durationMs: 1,
+        },
+      ],
+      baselinePending: true,
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeSpecView({ run }));
+    const view = renderRun({ projectName: 'Tienda' });
+
+    await screen.findByRole('button', { name: 'Aprobar propuesta' });
+    expect(screen.getByText(/Proyecto nuevo en Tienda/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole('tab', { name: /Comprobaciones/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'Al empezar' }),
+    ).not.toBeInTheDocument();
+    expect(
+      view.container.querySelector('[data-notice="baseline"]'),
+    ).toBeNull();
+  });
+
+  it('no avisa de resultado sin verificar en un proyecto nuevo', async () => {
+    const run = projectRun({
+      phase: { name: 'awaitingResult' },
+      change: makeChange(1),
+      result: makeResultSummary({ checks: [] }),
+      diffReviews: [],
+    });
+    getRunMock.mockResolvedValueOnce(
+      makeRunDetails({ run, working: false }),
+    );
+    approvalViewMock.mockResolvedValueOnce(makeResultView({ run }));
+    renderRun();
+
+    await screen.findByRole('button', { name: 'Crear la rama' });
+    expect(
+      screen.queryByText('Este resultado no se ha verificado'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('no ofrece crear repositorio hasta leer los remotos', async () => {
+    const pending = deferred<{ name: string; url: string }[]>();
+    pushTargetsMock.mockReset();
+    pushTargetsMock.mockReturnValueOnce(pending.promise);
+    getRunMock.mockResolvedValue(
+      makeRunDetails({ run: projectRun(), working: false }),
+    );
+    renderRun();
+
+    await waitFor(() => expect(pushTargetsMock).toHaveBeenCalledTimes(1));
+    expect(
+      screen.queryByRole('button', { name: 'Crear repositorio en GitHub' }),
+    ).not.toBeInTheDocument();
+
+    pending.resolve([]);
+    expect(
+      await screen.findByRole('button', { name: 'Crear repositorio en GitHub' }),
+    ).toBeInTheDocument();
+  });
+
+  it('crea el repositorio, vuelve a leer los remotos y sigue con Crear pull request', async () => {
+    const user = userEvent.setup();
+    const pushed = {
+      remote: 'origin',
+      commit: 'abc123',
+      at: '2026-12-24T10:00:00Z',
+      links: {
+        branch: 'https://github.com/equipo/tienda/tree/harness/r1',
+        pullRequest:
+          'https://github.com/equipo/tienda/compare/main...harness/r1',
+      },
+    };
+    pushTargetsMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([origin]);
+    getRunMock
+      .mockResolvedValueOnce(
+        makeRunDetails({ run: projectRun(), working: false }),
+      )
+      .mockResolvedValue(
+        makeRunDetails({ run: projectRun({ pushed }), working: false }),
+      );
+    renderRun();
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Crear repositorio en GitHub' }),
+    );
+    const name = await screen.findByLabelText('Nombre');
+    expect(name).toHaveValue('tienda');
+    await user.click(screen.getByRole('button', { name: 'Crear y subir' }));
+
+    await waitFor(() =>
+      expect(createRepositoryMock).toHaveBeenCalledWith('r1', 'tienda'),
+    );
+    await waitFor(() => expect(pushTargetsMock).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByRole('button', { name: 'Crear pull request' }),
+    ).toBeInTheDocument();
+  });
+
+  it('si la subida falla tras crear el repositorio relee los remotos y deja Subir rama', async () => {
+    const user = userEvent.setup();
+    pushTargetsMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([origin]);
+    getRunMock.mockResolvedValue(
+      makeRunDetails({ run: projectRun(), working: false }),
+    );
+    createRepositoryMock.mockRejectedValueOnce({
+      code: 'other',
+      message: 'No se pudo subir la rama.\nfatal: rechazado',
+    });
+    renderRun();
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Crear repositorio en GitHub' }),
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Crear y subir' }),
+    );
+
+    await waitFor(() =>
+      expect(createRepositoryMock).toHaveBeenCalledWith('r1', 'tienda'),
+    );
+    await waitFor(() => expect(pushTargetsMock).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByRole('button', { name: 'Subir rama' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No se pudo subir la rama.',
+    );
+    expect(screen.queryByLabelText('Nombre')).not.toBeInTheDocument();
   });
 });

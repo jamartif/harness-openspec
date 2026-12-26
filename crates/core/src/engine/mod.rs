@@ -14,6 +14,7 @@ mod review_common;
 mod review_diff;
 mod scope;
 mod skills;
+mod tools;
 mod view;
 
 use std::collections::BTreeMap;
@@ -201,7 +202,7 @@ impl Engine {
             // Un bug ya tiene diagnóstico y reproducción: siempre es rápida.
             depth: match new.kind {
                 RunKind::Bug => Depth::Quick,
-                RunKind::Change => new.depth,
+                RunKind::Change | RunKind::Project => new.depth,
             },
             scoping: None,
             pushed: None,
@@ -712,7 +713,7 @@ impl Engine {
         if let Some(project) = project {
             if from_preparing {
                 run.project = project;
-            } else {
+            } else if run.kind != RunKind::Project {
                 for check in &mut run.project.checks {
                     if let Some(current) = project.checks.iter().find(|current| {
                         current.name == check.name && current.command == check.command

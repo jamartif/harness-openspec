@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import SpecSummary from './SpecSummary.svelte';
-import { makeRun } from '../test/fixtures';
+import { makeConfig, makeRun } from '../test/fixtures';
 import type { Change, Knowledge, SpecChange } from './api';
 
 function makeChange(overrides: Partial<Change> = {}): Change {
@@ -718,6 +718,80 @@ describe('SpecSummary', () => {
     ).not.toBeInTheDocument();
     expect(
       screen.queryByText(/dato sin comprobar/),
+    ).not.toBeInTheDocument();
+  });
+
+  it('en un proyecto nuevo muestra preparación y comprobaciones completas con su nota', () => {
+    const longCommand =
+      'npm run una-orden-muy-larga -- --con-muchas-opciones ' +
+      'x'.repeat(180) +
+      ' --y-mas-opciones';
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'project',
+        project: makeConfig({
+          setup: ['npm ci', 'npm run preparar'],
+          checks: [
+            {
+              name: 'tests',
+              command: longCommand,
+              fix: 'npm run arreglar-tests -- --todas',
+            },
+            { name: 'lint', command: 'npm run lint' },
+          ],
+        }),
+        change: makeChange({
+          overview: {
+            why: 'Para empezar la tienda.',
+            what: 'Se crea la base.',
+          },
+        }),
+      }),
+      documents: [
+        { path: 'proposal.md', content: '## Commands\n\nTexto.' },
+      ],
+    });
+
+    expect(
+      screen.getByRole('heading', { name: 'Comandos que ejecutará la app' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Preparación' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Comprobaciones' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('npm ci')).toBeInTheDocument();
+    expect(screen.getByText('npm run preparar')).toBeInTheDocument();
+    expect(screen.getByText('tests')).toBeInTheDocument();
+    expect(screen.getByText('lint')).toBeInTheDocument();
+    const command = screen.getByText(longCommand);
+    expect(command.tagName === 'CODE' || command.closest('code')).toBeTruthy();
+    expect(command.closest('pre')).not.toBeNull();
+    expect(
+      screen.getByText('npm run arreglar-tests -- --todas'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Al aprobar, se ejecutarán en tu Mac con tus permisos. Quedarán guardados en el proyecto.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('no muestra comandos de proyecto en un cambio normal', () => {
+    render(SpecSummary, {
+      run: makeRun({
+        kind: 'change',
+        project: makeConfig({
+          setup: ['npm ci'],
+          checks: [{ name: 'tests', command: 'npm test' }],
+        }),
+        change: makeChange({
+          overview: { why: 'Motivo.', what: 'Plan.' },
+        }),
+      }),
+    });
+
+    expect(
+      screen.queryByRole('heading', { name: 'Comandos que ejecutará la app' }),
     ).not.toBeInTheDocument();
   });
 });

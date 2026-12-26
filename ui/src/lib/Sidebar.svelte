@@ -15,6 +15,7 @@
     onSelectProject: (id: string) => void;
     onSelectRun?: (projectId: string, runId: string) => void;
     onAddProject: () => void;
+    onCreateProject?: () => void;
     onAgents: () => void;
   };
 
@@ -30,6 +31,7 @@
     onSelectProject,
     onSelectRun,
     onAddProject,
+    onCreateProject,
     onAgents,
   }: Props = $props();
 
@@ -119,6 +121,14 @@
         disabled={adding}
       >
         Añadir proyecto
+      </button>
+      <button
+        type="button"
+        class="sidebar-action"
+        onclick={() => onCreateProject?.()}
+        disabled={adding}
+      >
+        Crear proyecto
       </button>
       <button
         type="button"

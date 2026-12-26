@@ -4,6 +4,7 @@
     CLI_NAMES,
     approvalView,
     createPullRequest,
+    createRepository,
     decideRun,
     decideScope,
     discardRun,
@@ -148,6 +149,7 @@
   let correctionError = $state<string | null>(null);
   let refreshingPullRequest = $state(false);
   let pushRemotes = $state<Remote[]>([]);
+  let pushTargetsLoaded = $state(false);
   let nowMs = $state(Date.now());
   let copyMessage = $state<string | null>(null);
   let copyError = $state<string | null>(null);
@@ -342,11 +344,15 @@
     if (usesResultChecks && run.result) {
       return { checks: run.result.checks ?? [], source: 'result' as const };
     }
+    if (run.kind === 'project') {
+      return { checks: [], source: 'baseline' as const };
+    }
     return { checks: run.baseline ?? [], source: 'baseline' as const };
   });
 
   const checksPending = $derived(
-    run?.baselinePending === true &&
+    run?.kind !== 'project' &&
+      run?.baselinePending === true &&
       checksInfo.source === 'baseline' &&
       checksInfo.checks.length === 0,
   );
@@ -447,9 +453,11 @@
     if (!run) return { prefix: '', branch: '', suffix: '' };
     const kind = run.corrects
       ? `Corrige la pull request #${run.corrects.number} de ${run.corrects.repo}`
-      : run.kind === 'bug'
-        ? 'Bug'
-        : 'Cambio';
+      : run.kind === 'project'
+        ? 'Proyecto nuevo'
+        : run.kind === 'bug'
+          ? 'Bug'
+          : 'Cambio';
     const where = projectName?.trim() ? ` en ${projectName.trim()}` : '';
     const branch = (run.project?.baseBranch ?? '').trim();
     const when = relativeTime(run.createdAt, nowMs);
@@ -589,9 +597,10 @@
         }
 
         if (run.phase.name === 'awaitingSpec') {
-          const failingBaseline = (run.baseline ?? []).filter(
-            (check) => !check.passed,
-          );
+          const failingBaseline =
+            run.kind === 'project'
+              ? []
+              : (run.baseline ?? []).filter((check) => !check.passed);
           if (failingBaseline.length > 0) {
             const names = failingBaseline
               .map((check) => check.name)
@@ -691,7 +700,10 @@
             });
           }
 
-          if ((run.result?.checks?.length ?? 0) === 0) {
+          if (
+            run.kind !== 'project' &&
+            (run.result?.checks?.length ?? 0) === 0
+          ) {
             list.push({
               key: 'unverified',
               tone: 'warning',
@@ -822,35 +834,45 @@
     void loadApproval(gen, next.id);
   }
 
+  async function loadPushTargets(id: string, gen: number) {
+    const requestId = ++pushTargetsRequestId;
+    try {
+      const list = await pushTargets(id);
+      if (
+        destroyed ||
+        gen !== generation ||
+        requestId !== pushTargetsRequestId ||
+        id !== currentRunId
+      ) {
+        return;
+      }
+      pushRemotes = Array.isArray(list) ? list : [];
+      pushTargetsLoaded = true;
+    } catch {
+      if (
+        destroyed ||
+        gen !== generation ||
+        requestId !== pushTargetsRequestId ||
+        id !== currentRunId
+      ) {
+        return;
+      }
+      pushRemotes = [];
+      pushTargetsLoaded = false;
+    }
+  }
+
+  function reloadPushTargets(id: string, gen: number) {
+    pushTargetsRequestedFor = id;
+    void loadPushTargets(id, gen);
+  }
+
   function maybeLoadPushTargets(next: Run, gen: number) {
     if (next.phase.name !== 'delivered' || next.pushed || next.corrects) return;
     if (pushTargetsRequestedFor === next.id) return;
     const id = next.id;
     pushTargetsRequestedFor = id;
-    const requestId = ++pushTargetsRequestId;
-    void pushTargets(id)
-      .then((list) => {
-        if (
-          destroyed ||
-          gen !== generation ||
-          requestId !== pushTargetsRequestId ||
-          id !== currentRunId
-        ) {
-          return;
-        }
-        pushRemotes = list;
-      })
-      .catch(() => {
-        if (
-          destroyed ||
-          gen !== generation ||
-          requestId !== pushTargetsRequestId ||
-          id !== currentRunId
-        ) {
-          return;
-        }
-        pushRemotes = [];
-      });
+    void loadPushTargets(id, gen);
   }
 
   function retryApproval() {
@@ -1157,6 +1179,7 @@
     refreshingPullRequest = false;
     autoRefreshCheckedFor = null;
     pushRemotes = [];
+    pushTargetsLoaded = false;
     pushTargetsRequestedFor = null;
     pushTargetsRequestId += 1;
     nowMs = Date.now();
@@ -1587,6 +1610,34 @@
       if (!destroyed && gen === generation && id === currentRunId) {
         pushError = toAppError(error).message;
         pushInFlight = false;
+      }
+      return false;
+    }
+  }
+
+  async function handleCreateRepository(
+    id: string,
+    name: string,
+  ): Promise<boolean> {
+    if (pushInFlight || pushingFromDetails || !run || id !== currentRunId) {
+      return false;
+    }
+    const gen = generation;
+    pushInFlight = true;
+    pushError = null;
+    try {
+      await createRepository(id, name);
+      if (!destroyed && gen === generation && id === currentRunId) {
+        pushSettled = true;
+        reloadPushTargets(id, gen);
+        requestCycle(gen, { invalidateCycle: true });
+      }
+      return true;
+    } catch (error) {
+      if (!destroyed && gen === generation && id === currentRunId) {
+        pushError = toAppError(error).message;
+        pushInFlight = false;
+        reloadPushTargets(id, gen);
       }
       return false;
     }
@@ -2120,6 +2171,7 @@
       <DeliveredDecision
         {run}
         targets={pushRemotes}
+        targetsLoaded={pushTargetsLoaded}
         pushing={pushInFlight || pushingFromDetails}
         error={pushError}
         pullRequestError={pullRequestError}
@@ -2129,6 +2181,7 @@
         notices={barNoticesSnippet}
         copyActions={deliveredActions}
         onPush={handlePush}
+        onCreateRepository={handleCreateRepository}
         onOpen={handleOpenPushed}
         onPullRequestDraft={handlePullRequestDraft}
         onCreatePullRequest={handleCreatePullRequest}
