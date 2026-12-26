@@ -531,7 +531,7 @@ Terminado: `create-new-project`
 - Los comandos de preparación se ejecutan en cada tarea y sus archivos de versiones entran en el commit. Al entregar, los comandos quedan guardados en el proyecto.
 - Si no hay remoto, la app crea un repositorio privado en GitHub, sube `main` y la rama, y sigue con la *pull request*. No fusiona nada en `main`.
 
-COMPROBADO_AQUI
+**Comprobado en la ventana** (26-12-2026) con un conversor de unidades en Node.js: con agentes reales, desde la carpeta vacía hasta la rama entregada, con sus 34 tests en verde. La creación del repositorio, la subida y la *pull request* se probaron con un `gh` simulado y un remoto local, no con GitHub real. La petición no necesitó comandos de preparación; esos solo están cubiertos por tests.
 
 #### Después
 

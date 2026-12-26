@@ -878,7 +878,7 @@
         onclick={() => void submitRepository()}
         disabled={creatingRepo || pushing || repoName.trim() === ''}
       >
-        Crear y subir
+        {creatingRepo ? 'Creando…' : 'Crear y subir'}
       </button>
     {:else}
       <button

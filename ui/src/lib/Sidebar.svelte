@@ -56,6 +56,7 @@
   }
 
   function kindLabel(run: RunSummary): string {
+    if (run.kind === 'project') return 'Proyecto nuevo';
     return run.kind === 'bug' ? 'Bug' : 'Cambio';
   }
 </script>
@@ -165,13 +166,17 @@
     min-height: 0;
   }
 
+  /* Solo se desplaza la lista: las acciones quedan siempre a la vista. */
   .projects {
+    position: relative;
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
     flex-direction: column;
     gap: 12px;
     min-width: 0;
+    min-height: 96px;
     margin-bottom: 18px;
+    overflow-y: auto;
   }
 
   .empty {
@@ -182,6 +187,7 @@
 
   .project-group {
     display: flex;
+    flex: none;
     flex-direction: column;
     gap: 2px;
     min-width: 0;

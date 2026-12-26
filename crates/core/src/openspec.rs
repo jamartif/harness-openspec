@@ -933,7 +933,7 @@ fn code_block(text: &str) -> String {
 fn commands_section(commands: &DraftCommands) -> String {
     let mut text = String::from("## Commands\n\n### Preparación\n\n");
     if commands.setup.is_empty() {
-        text.push_str("Ninguna.\n");
+        text.push_str("Ninguna.\n\n");
     } else {
         for command in &commands.setup {
             text.push_str(&code_block(command));

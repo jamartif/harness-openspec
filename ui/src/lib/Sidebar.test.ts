@@ -175,6 +175,29 @@ describe('Sidebar', () => {
     ]);
   });
 
+  it('dice que la petición es de un proyecto nuevo', () => {
+    render(Sidebar, {
+      projects: [makeProject({ id: 'p1', name: 'Tienda' })],
+      runs: [
+        makeRunSummary({
+          id: 'r1',
+          projectId: 'p1',
+          title: 'Primera versión',
+          kind: 'project',
+          phase: { name: 'awaitingResult' },
+        }),
+      ],
+      activeProjectId: null,
+      onSelectProject: vi.fn(),
+      onAddProject: vi.fn(),
+      onAgents: vi.fn(),
+    });
+
+    expect(
+      screen.getByRole('button', { name: /Primera versión/ }),
+    ).toHaveTextContent('Proyecto nuevo, Revisa el resultado');
+  });
+
   it('titula con la propuesta cuando existe y conserva tipo y estado accesibles', () => {
     render(Sidebar, {
       projects: [makeProject({ id: 'p1', name: 'Tienda' })],
